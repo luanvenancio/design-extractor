@@ -1,7 +1,7 @@
 import { Worker, Job } from "bullmq";
 import { redisConnection } from "./db/redis";
 import { Harvester } from "./core/harvester";
-import { AIService } from "./core/ai_service";
+import { AIService, VisionService } from "./core/ai_service";
 import { db } from "./db/connection";
 import { sites } from "./db/schema";
 import type { PipelineError, Result, SiteSnapshot } from "./domain/types";
@@ -12,9 +12,7 @@ import { logger } from "./core/logger";
 import { synthesizeDesignDescription } from "./core/analysis";
 
 const QUEUE_NAME = "capture-jobs";
-
 const harvester = new Harvester();
-
 const publisher = container.workerRedisPublisher;
 publisher.connect();
 
@@ -55,6 +53,10 @@ const processor = async (job: Job) => {
     snapshot: captureResult.value,
   })
     .tap(async () =>
+      notifyProgress(jobId, "STATUS", { message: "Classifying image..." })
+    )
+    .chain(classifyImageStep)
+    .tap(async () =>
       notifyProgress(jobId, "STATUS", {
         message: "Synthesizing description...",
       })
@@ -84,21 +86,20 @@ const processor = async (job: Job) => {
     { siteId: pipelineResult.value.siteId },
     "[Worker] Job completed successfully."
   );
-  notifyProgress(job.id, "SUCCESS", { siteId: pipelineResult.value.siteId });
+  notifyProgress(jobId, "SUCCESS", { siteId: pipelineResult.value.siteId });
   return pipelineResult.value.siteId;
 };
 
 const worker = new Worker(QUEUE_NAME, processor, {
   connection: redisConnection,
   concurrency: 3,
-  limiter: {
-    max: 10,
-    duration: 1000,
-  },
 });
 
 worker.on("completed", (job: Job, returnvalue: any) => {
-  logger.info(`[Worker] Job ${job.id} completed. Site ID: ${returnvalue}`);
+  logger.info(
+    { jobId: job.id, siteId: returnvalue },
+    "[Worker] Job completed."
+  );
 });
 
 worker.on("failed", (job: Job | undefined, error: Error) => {
@@ -117,12 +118,48 @@ worker.on("failed", (job: Job | undefined, error: Error) => {
 
 logger.info({ queueName: QUEUE_NAME }, "[Worker] Worker started.");
 
+const classifyImageStep = async (
+  input: PipelineInput
+): Promise<Result<PipelineInput, PipelineError>> => {
+  if (!input.snapshot.screenshotPath) {
+    logger.warn(
+      { snapshotId: input.snapshot.id },
+      "No screenshot path, skipping image classification."
+    );
+    return ok(input);
+  }
+
+  const localImagePath = `public${input.snapshot.screenshotPath}`;
+
+  try {
+    logger.debug({ path: localImagePath }, "Classifying image style...");
+    const tags = await VisionService.classifyImage(localImagePath);
+    logger.debug({ tags }, "Image classification successful.");
+    return ok({
+      ...input,
+      snapshot: {
+        ...input.snapshot,
+        visualStyleTags: tags,
+      },
+    });
+  } catch (error) {
+    logger.error(
+      { err: error, snapshotId: input.snapshot.id },
+      "Image classification failed, but continuing process."
+    );
+  }
+  return ok(input);
+};
+
 const generateDescriptionStep = async (
   input: PipelineInput
 ): Promise<
   Result<PipelineInput & { designDescription: string }, PipelineError>
 > => {
-  console.log(`[Worker] Step: Synthesizing description...`);
+  logger.debug(
+    { snapshotId: input.snapshot.id },
+    "Step: Synthesizing description..."
+  );
   const designDescription = synthesizeDesignDescription(
     input.snapshot.signals,
     input.snapshot.meta.title
@@ -133,8 +170,11 @@ const generateDescriptionStep = async (
 const generateEmbeddingStep = async (
   input: PipelineInput & { designDescription: string }
 ): Promise<Result<PipelineOutput, PipelineError>> => {
+  logger.debug(
+    { snapshotId: input.snapshot.id },
+    "Step: Generating AI embedding..."
+  );
   try {
-    console.log(`[Worker] Step: Generating AI embedding...`);
     const embedding = await AIService.generateEmbedding(
       input.designDescription
     );
@@ -152,8 +192,11 @@ const generateEmbeddingStep = async (
 const persistDataStep = async (
   input: PipelineOutput
 ): Promise<Result<{ siteId: string }, PipelineError>> => {
+  logger.debug(
+    { snapshotId: input.snapshot.id },
+    "Step: Persisting to database..."
+  );
   try {
-    console.log(`[Worker] Step: Persisting to database...`);
     await db.insert(sites).values({
       id: input.snapshot.id,
       url: input.snapshot.url,

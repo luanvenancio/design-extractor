@@ -28,6 +28,7 @@ export class SiteRepository {
         title: sql<string>`${sites.jsonData}->'meta'->>'title'`,
         designDescription: sites.designDescription,
         image: sql<string>`${sites.jsonData}->>'screenshotPath'`,
+        video: sql<string>`${sites.jsonData}->>'videoPath'`,
         similarity: similarity,
       })
       .from(sites)
