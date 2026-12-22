@@ -1,0 +1,115 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "crypto";
+import { promises as fs } from "fs";
+import { ok, err, type Result } from "@shared/result";
+import type { Capture, CaptureStatus } from "@core/domain/capture";
+import type { SiteSnapshot } from "@core/domain/types";
+import { deriveSignals, SIGNALS_PRODUCER } from "@core/logic/signals";
+import { normalizeUrl } from "@core/logic/url";
+import type { BlobStore } from "./blob-store";
+
+export interface SaveCaptureInput {
+  readonly snapshot: SiteSnapshot;
+  /** The address as it was asked for. The stored `url` is its normalized form. */
+  readonly urlRaw?: string;
+  readonly screenshotPath: string;
+  readonly screenshotExtension?: string;
+  readonly screenshotSize?: { readonly width: number; readonly height: number };
+  readonly captureScale?: number;
+  readonly durationMs?: number;
+  readonly httpStatus?: number | null;
+  readonly status?: CaptureStatus;
+  readonly degradedReasons?: readonly string[];
+}
+
+export type DatabaseError = { readonly type: "DatabaseError"; readonly operation: string; readonly cause: unknown };
+
+export interface CaptureRepository {
+  readonly save: (input: SaveCaptureInput) => Promise<Result<Capture, DatabaseError>>;
+}
+
+/**
+ * What makes two captures of one address "the same page": the words and the design signals,
+ * never the id, the time or the working paths, which differ on every capture.
+ */
+export const contentHashOf = (snapshot: SiteSnapshot): string =>
+  createHash("sha256").update(JSON.stringify({ meta: snapshot.meta, signals: snapshot.signals })).digest("hex");
+
+/**
+ * Writes a harvested snapshot as an immutable Capture: pixels and the
+ * serialized snapshot go to the CAS, one row goes to `captures`, and the
+ * rule-based signals are stored as an enrichment (re-derivable, so never
+ * part of the capture itself).
+ */
+export const createCaptureRepository = (db: Database, blobs: BlobStore): CaptureRepository => ({
+  save: async ({
+    snapshot,
+    urlRaw,
+    screenshotPath,
+    screenshotExtension = "png",
+    screenshotSize = { width: 0, height: 0 },
+    captureScale = 1,
+    durationMs,
+    httpStatus = null,
+    status = "complete",
+    degradedReasons = [],
+  }) => {
+    try {
+      const screenshotAsset = await blobs.put(await fs.readFile(screenshotPath), screenshotExtension);
+      const domAsset = await blobs.put(Buffer.from(JSON.stringify(snapshot)), "json");
+
+      const capture: Capture = {
+        id: snapshot.id,
+        url: normalizeUrl(snapshot.url) ?? snapshot.url,
+        urlRaw: urlRaw ?? snapshot.url,
+        contentHash: contentHashOf(snapshot),
+        capturedAt: snapshot.timestamp.getTime(),
+        status,
+        degradedReasons,
+        screenshotAsset,
+        videoAsset: null,
+        domAsset,
+        screenshotWidth: screenshotSize.width,
+        screenshotHeight: screenshotSize.height,
+        captureScale,
+        durationMs: durationMs ?? null,
+        httpStatus,
+        regions: [],
+      };
+
+      db.transaction(() => {
+        db.run(
+          `INSERT INTO captures (id, url, url_raw, content_hash, captured_at, status, degraded_reasons, screenshot_asset, video_asset, dom_asset, regions_json, screenshot_width, screenshot_height, capture_scale, duration_ms, http_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            capture.id,
+            capture.url,
+            capture.urlRaw,
+            capture.contentHash,
+            capture.capturedAt,
+            capture.status,
+            JSON.stringify(capture.degradedReasons),
+            capture.screenshotAsset,
+            capture.videoAsset,
+            capture.domAsset,
+            JSON.stringify(capture.regions),
+            capture.screenshotWidth,
+            capture.screenshotHeight,
+            capture.captureScale,
+            capture.durationMs,
+            capture.httpStatus,
+          ],
+        );
+        db.run(
+          `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
+           VALUES (?, 'signals', ?, ?, ?, ?)`,
+          [capture.id, SIGNALS_PRODUCER.producer, SIGNALS_PRODUCER.version, Date.now(), JSON.stringify(deriveSignals(snapshot, status))],
+        );
+      })();
+
+      return ok(capture);
+    } catch (cause) {
+      return err({ type: "DatabaseError" as const, operation: "saveCapture", cause });
+    }
+  },
+});

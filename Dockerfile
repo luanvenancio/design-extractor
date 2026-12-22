@@ -1,23 +1,21 @@
-# --- Estágio Base ---
-# Instala todas as dependências, servirá de base para dev e prod
-FROM mcr.microsoft.com/playwright:v1.57.0-jammy AS base
+# Design Extractor: Bun server, the built UI, SQLite library in /data.
+# Node is here for the MCP server (mcp/server.mjs) and the browser is Playwright's Chromium.
+FROM mcr.microsoft.com/playwright:v1.57.0-jammy
+
 RUN npm install -g bun
 WORKDIR /app
+
+# Dependencies first, so they stay cached until a lockfile changes.
 COPY package.json bun.lock ./
-RUN bun install
+RUN bun install --frozen-lockfile
+COPY web/package.json web/bun.lock web/
+RUN bun install --cwd web --frozen-lockfile
 
-# --- Estágio de Desenvolvimento ---
-# Usa a base e define o comando de desenvolvimento
-FROM base AS development
+# The UI is built into public/, which the server serves.
 COPY . .
-EXPOSE 3000
-CMD ["bun", "--watch", "src/server.ts"]
+RUN bun run --cwd web build
 
-# --- Estágio de Produção ---
-# Constrói a partir da base, mas otimiza para produção
-FROM base AS production
-COPY . .
-# Remove as devDependencies para uma imagem final enxuta
-RUN bun install --production
+ENV PORT=3000 DATA_DIR=/data
+VOLUME /data
 EXPOSE 3000
 CMD ["bun", "src/server.ts"]

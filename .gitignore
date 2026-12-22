@@ -34,3 +34,14 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 .DS_Store
 
 bun.lock
+# built UI (web/ builds into public/)
+public/assets
+
+# captured libraries, local scratch and the throwaway prototype
+data/
+data-*/
+*.log
+.cleanup-backup/
+.fallow/
+.claude/
+prototype/

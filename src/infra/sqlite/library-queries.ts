@@ -1,0 +1,326 @@
+import type { Database } from "bun:sqlite";
+import type { CaptureFailure, CaptureStatus, ColorPalettePayload, PageType, SignalsPayload } from "@core/domain/capture";
+import { failureText, reasonText } from "@core/logic/reasons";
+
+/** One capture as the canvas needs it: enough to place and label a card, no pixels. */
+export interface CanvasCapture {
+  readonly kind: "capture";
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  readonly capturedAt: number;
+  readonly status: CaptureStatus;
+  readonly pageType: PageType | null;
+  /** Pixel size of the stored screenshot and its device scale; the ratio sizes the card before its picture arrives. */
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  /** How many captures this address has, this one included. */
+  readonly versions: number;
+  /** Set on a capture that is not the newest of its address: only the search brings these to the canvas. */
+  readonly older?: true;
+}
+
+export interface CanvasFailure {
+  readonly kind: "failure";
+  readonly id: string;
+  readonly url: string;
+  readonly attemptedAt: number;
+  readonly errorType: string;
+  readonly reason: string;
+}
+
+export interface CaptureDetail {
+  readonly id: string;
+  readonly url: string;
+  readonly urlRaw: string;
+  readonly title: string;
+  readonly seoDescription: string | null;
+  readonly capturedAt: number;
+  readonly durationMs: number | null;
+  readonly httpStatus: number | null;
+  readonly status: CaptureStatus;
+  readonly reasons: readonly { readonly code: string; readonly text: string }[];
+  readonly pageType: PageType | null;
+  readonly screenshot: { readonly width: number; readonly height: number; readonly scale: number };
+  readonly signals: SignalsPayload | null;
+  readonly palette: ColorPalettePayload | null;
+  readonly tags: readonly string[];
+  readonly description: string | null;
+}
+
+type CaptureRow = {
+  id: string;
+  url: string;
+  url_raw: string;
+  captured_at: number;
+  status: CaptureStatus;
+  degraded_reasons: string;
+  screenshot_asset: string;
+  screenshot_width: number;
+  screenshot_height: number;
+  capture_scale: number;
+  duration_ms: number | null;
+  http_status: number | null;
+  signals_json: string | null;
+  versions?: number;
+  latest_id?: string;
+  content_hash?: string;
+};
+
+const LATEST_SIGNALS = `(SELECT payload_json FROM enrichments e WHERE e.capture_id = c.id AND e.kind = 'signals' ORDER BY e.created_at DESC LIMIT 1)`;
+
+const parse = <T>(json: string | null): T | null => (json ? (JSON.parse(json) as T) : null);
+
+const toCanvasCapture = (row: CaptureRow): CanvasCapture => {
+  const signals = parse<SignalsPayload>(row.signals_json);
+  return {
+    kind: "capture",
+    id: row.id,
+    url: row.url,
+    title: signals?.title ?? "",
+    capturedAt: row.captured_at,
+    status: row.status,
+    pageType: signals?.pageType ?? null,
+    width: row.screenshot_width,
+    height: row.screenshot_height,
+    scale: row.capture_scale,
+    versions: row.versions ?? 1,
+    ...(row.latest_id && row.latest_id !== row.id ? { older: true as const } : {}),
+  };
+};
+
+const toCanvasFailure = (f: CaptureFailure): CanvasFailure => ({
+  kind: "failure",
+  id: f.id,
+  url: f.urlRaw,
+  attemptedAt: f.attemptedAt,
+  errorType: f.errorType,
+  reason: failureText(f.errorType, f.cause),
+});
+
+/** Versions of one address, and the newest of them: the canvas shows one card per address. */
+const VERSIONS = `(SELECT COUNT(*) FROM captures x WHERE x.url = c.url)`;
+const NEWEST = `(SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1)`;
+
+/** A very high safety cap, for absurd cases only (a loop re-adding one address). Normal use never meets it. */
+export const MAX_VERSIONS = 200;
+
+export const versionCount = (db: Database, url: string): number =>
+  (db.query(`SELECT COUNT(*) AS n FROM captures WHERE url = ?`).get(url) as { n: number }).n;
+
+export interface ListOptions {
+  /** Every version of every address, not just the newest of each. */
+  readonly all?: boolean | undefined;
+  /** Just these captures, whichever version they are. */
+  readonly ids?: readonly string[] | undefined;
+}
+
+/** One card per address (the newest capture), newest first. Reads the database only; no blob is opened. */
+export const listCaptures = (db: Database, { all, ids }: ListOptions = {}): CanvasCapture[] => {
+  const where = ids ? `WHERE c.id IN (${ids.map(() => "?").join(",") || "NULL"})` : all ? "" : `WHERE c.id = ${NEWEST}`;
+  return (
+    db
+      .query(
+        `SELECT c.id, c.url, c.url_raw, c.captured_at, c.status, c.degraded_reasons, c.screenshot_asset,
+                c.screenshot_width, c.screenshot_height, c.capture_scale, c.duration_ms, c.http_status,
+                ${LATEST_SIGNALS} AS signals_json, ${VERSIONS} AS versions, ${NEWEST} AS latest_id
+         FROM captures c ${where} ORDER BY c.captured_at DESC`,
+      )
+      .all(...(ids ?? [])) as CaptureRow[]
+  ).map(toCanvasCapture);
+};
+
+// ---------- history of one address ----------
+
+export interface VersionChanges {
+  /** Same content hash as the version before: nothing changed. */
+  readonly same: boolean;
+  readonly palette: { readonly added: readonly string[]; readonly removed: readonly string[] };
+  readonly fonts: readonly { readonly role: "Headings" | "Body"; readonly from: string | null; readonly to: string | null }[];
+  readonly pageHeight: { readonly from: number; readonly to: number } | null;
+  readonly contentWidth: { readonly from: number | null; readonly to: number | null } | null;
+}
+
+export interface HistoryVersion {
+  readonly id: string;
+  readonly capturedAt: number;
+  readonly status: CaptureStatus;
+  readonly title: string;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly palette: readonly string[];
+  readonly headingFont: string | null;
+  readonly bodyFont: string | null;
+  readonly pageHeight: number | null;
+  readonly contentWidth: number | null;
+  /** What differs from the version before it; null on the oldest. */
+  readonly changes: VersionChanges | null;
+}
+
+export interface History {
+  readonly url: string;
+  readonly count: number;
+  /** Newest first. */
+  readonly versions: readonly HistoryVersion[];
+}
+
+const rgb = (hex: string): [number, number, number] => {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+/** Two palette colours are the same when nobody would tell them apart side by side. */
+const near = (a: string, b: string) => {
+  const [r1, g1, b1] = rgb(a);
+  const [r2, g2, b2] = rgb(b);
+  return Math.hypot(r1 - r2, g1 - g2, b1 - b2) < 28;
+};
+
+type Plain = Omit<HistoryVersion, "changes">;
+
+export const diffVersions = (older: Plain | undefined, newer: Plain, sameHash: boolean): VersionChanges | null => {
+  if (!older) return null;
+  const fonts: VersionChanges["fonts"][number][] = [];
+  if (older.headingFont !== newer.headingFont) fonts.push({ role: "Headings", from: older.headingFont, to: newer.headingFont });
+  if (older.bodyFont !== newer.bodyFont) fonts.push({ role: "Body", from: older.bodyFont, to: newer.bodyFont });
+  return {
+    same: sameHash,
+    palette: {
+      added: newer.palette.filter((h) => !older.palette.some((o) => near(o, h))),
+      removed: older.palette.filter((h) => !newer.palette.some((o) => near(o, h))),
+    },
+    fonts,
+    pageHeight: older.pageHeight !== null && newer.pageHeight !== null && older.pageHeight !== newer.pageHeight ? { from: older.pageHeight, to: newer.pageHeight } : null,
+    contentWidth: older.contentWidth !== newer.contentWidth ? { from: older.contentWidth, to: newer.contentWidth } : null,
+  };
+};
+
+/** Every capture of the address that capture `id` belongs to, newest first, each with what changed since the one before. */
+export const getHistory = (db: Database, id: string): History | null => {
+  const row = db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null;
+  if (!row) return null;
+  const rows = db
+    .query(
+      `SELECT c.id, c.url, c.captured_at, c.status, c.screenshot_width, c.screenshot_height, c.capture_scale, c.content_hash,
+              ${LATEST_SIGNALS} AS signals_json,
+              (SELECT payload_json FROM enrichments e WHERE e.capture_id = c.id AND e.kind = 'color_palette' ORDER BY e.created_at DESC LIMIT 1) AS palette_json
+       FROM captures c WHERE c.url = ? ORDER BY c.captured_at DESC, c.rowid DESC`,
+    )
+    .all(row.url) as (CaptureRow & { palette_json: string | null })[];
+
+  const base: Plain[] = rows.map((r) => {
+    const signals = parse<SignalsPayload>(r.signals_json);
+    const palette = parse<ColorPalettePayload>(r.palette_json);
+    return {
+      id: r.id,
+      capturedAt: r.captured_at,
+      status: r.status,
+      title: signals?.title ?? "",
+      width: r.screenshot_width,
+      height: r.screenshot_height,
+      scale: r.capture_scale,
+      palette: (palette?.colors ?? []).slice(0, 8).map((c) => c.hex),
+      headingFont: signals?.headingFont.family ?? null,
+      bodyFont: signals?.bodyFont.family ?? null,
+      pageHeight: signals?.pageHeight ?? null,
+      contentWidth: signals?.mainContentWidth ?? null,
+    };
+  });
+  const versions: HistoryVersion[] = base.map((v, i) => ({
+    ...v,
+    changes: diffVersions(base[i + 1], v, rows[i + 1] !== undefined && rows[i]!.content_hash === rows[i + 1]!.content_hash),
+  }));
+  return { url: row.url, count: versions.length, versions };
+};
+
+/** Removes one capture and everything derived from it. The pictures in the blob store stay: other captures may share them. */
+export const deleteCapture = (db: Database, id: string): boolean =>
+  db.transaction(() => {
+    for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets"]) {
+      db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [id]);
+    }
+    return db.run(`DELETE FROM captures WHERE id = ?`, [id]).changes > 0;
+  })();
+
+export { toCanvasFailure };
+
+const latestPayload = <T>(db: Database, captureId: string, kind: string): T | null => {
+  const row = db
+    .query(`SELECT payload_json FROM enrichments WHERE capture_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1`)
+    .get(captureId, kind) as { payload_json: string } | null;
+  return row ? (JSON.parse(row.payload_json) as T) : null;
+};
+
+export const getCaptureDetail = (db: Database, id: string): CaptureDetail | null => {
+  const row = db
+    .query(
+      `SELECT c.*, ${LATEST_SIGNALS} AS signals_json FROM captures c WHERE c.id = ?`,
+    )
+    .get(id) as CaptureRow | null;
+  if (!row) return null;
+
+  const signals = parse<SignalsPayload>(row.signals_json);
+  const reasons = (JSON.parse(row.degraded_reasons) as string[]).map((code) => ({ code, text: reasonText(code) }));
+  const tags = latestPayload<{ tags: string[] }>(db, id, "visual_tags");
+  const description = latestPayload<{ text: string }>(db, id, "design_description");
+
+  return {
+    id: row.id,
+    url: row.url,
+    urlRaw: row.url_raw,
+    title: signals?.title ?? "",
+    seoDescription: signals?.seoDescription ?? null,
+    capturedAt: row.captured_at,
+    durationMs: row.duration_ms,
+    httpStatus: row.http_status,
+    status: row.status,
+    reasons,
+    pageType: signals?.pageType ?? null,
+    screenshot: { width: row.screenshot_width, height: row.screenshot_height, scale: row.capture_scale },
+    signals,
+    palette: latestPayload<ColorPalettePayload>(db, id, "color_palette"),
+    tags: tags?.tags ?? [],
+    description: description?.text ?? null,
+  };
+};
+
+export const getScreenshotAsset = (db: Database, id: string): string | null => {
+  const row = db.query(`SELECT screenshot_asset FROM captures WHERE id = ?`).get(id) as { screenshot_asset: string } | null;
+  return row?.screenshot_asset ?? null;
+};
+
+export interface FilterQuery {
+  readonly type?: string | undefined;
+  readonly status?: string | undefined;
+}
+
+/** Captures matching a filter alone, newest first. No text, so no model is needed. */
+export const filterCaptureIds = (db: Database, { type, status }: FilterQuery): string[] => {
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (type) {
+    clauses.push("f.page_type = ?");
+    params.push(type);
+  }
+  if (status) {
+    clauses.push("c.status = ?");
+    params.push(status);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  return (
+    db
+      .query(
+        `SELECT c.id FROM captures c LEFT JOIN search_facets f ON f.capture_id = c.id ${where} ORDER BY c.captured_at DESC`,
+      )
+      .all(...params) as { id: string }[]
+  ).map((r) => r.id);
+};
+
+export const captureStatuses = (db: Database, ids: readonly string[]): Map<string, CaptureStatus> => {
+  if (!ids.length) return new Map();
+  const rows = db
+    .query(`SELECT id, status FROM captures WHERE id IN (${ids.map(() => "?").join(",")})`)
+    .all(...ids) as { id: string; status: CaptureStatus }[];
+  return new Map(rows.map((r) => [r.id, r.status]));
+};

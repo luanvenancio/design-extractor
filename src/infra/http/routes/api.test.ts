@@ -1,0 +1,191 @@
+import { beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, existsSync, writeFileSync, mkdirSync } from "fs";
+import { tmpdir } from "os";
+import path from "path";
+import sharp from "sharp";
+import { makeSearchLibrary } from "@app/usecases/search-library.usecase";
+import type { Library } from "@infra/composition-root";
+import { colorPaletteProducer, designDescriptionProducer } from "@infra/search/producers";
+import { indexCapture, produceFor } from "@infra/search/reprocess";
+import { createFileBlobStore } from "@infra/sqlite/blob-store";
+import { createCaptureRepository } from "@infra/sqlite/capture-repository";
+import { openDatabase } from "@infra/sqlite/db";
+import { createFailureRepository } from "@infra/sqlite/failure-repository";
+import { createCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
+import { createApi } from "./api";
+
+const hints = { articles: 0, codeBlocks: 0, priceMatches: 0, cartControls: 0, forms: 0, headings: 3, images: 5, links: 20, words: 400 };
+
+const build = async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "api-"));
+  const derivedDir = path.join(dir, "derived");
+  mkdirSync(derivedDir);
+  const db = openDatabase(":memory:");
+  const blobs = createFileBlobStore(path.join(dir, "blobs"));
+  const failures = createFailureRepository(db);
+
+  // a 640 x 2400 page: dark header band on a light body, so the palette has two real colours
+  const shot = path.join(dir, "shot.jpg");
+  const band = await sharp({ create: { width: 640, height: 300, channels: 3, background: "#101010" } }).png().toBuffer();
+  await sharp({ create: { width: 640, height: 2400, channels: 3, background: "#f2f2f2" } })
+    .composite([{ input: band, top: 0, left: 0 }])
+    .jpeg()
+    .toFile(shot);
+
+  const saved = await createCaptureRepository(db, blobs).save({
+    snapshot: {
+      id: "cap-1",
+      url: "https://www.acme.example/pricing/?utm_source=x",
+      timestamp: new Date(1_700_000_000_000),
+      meta: { title: "Acme pricing for teams", seoDescription: "Plans for teams" },
+      designDescription: "",
+      signals: {
+        domDepth: 12,
+        nodeCount: 900,
+        pageHeight: 2400,
+        mainContentWidth: 640,
+        typographyRatio: 2.4,
+        interactiveElements: 30,
+        dominantColors: ["#f2f2f2", "#101010"],
+        headingFont: { family: "Inter", weight: 600 },
+        bodyFont: { family: "Inter", weight: 400 },
+        hints,
+      },
+    },
+    urlRaw: "https://www.acme.example/pricing/?utm_source=x",
+    screenshotPath: shot,
+    screenshotExtension: "jpg",
+    screenshotSize: { width: 640, height: 2400 },
+    captureScale: 2,
+    durationMs: 9000,
+    httpStatus: 200,
+    status: "partial",
+    degradedReasons: ["no_h1"],
+  });
+  if (saved._tag === "Err") throw saved.error.cause;
+  const row = { id: "cap-1", url: saved.value.url, dom_asset: saved.value.domAsset, screenshot_asset: saved.value.screenshotAsset };
+  await produceFor(db, row, designDescriptionProducer(blobs));
+  await produceFor(db, row, colorPaletteProducer(blobs));
+  indexCapture(db, "cap-1");
+
+  failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 });
+
+  const events: JobEvent[] = [];
+  const queue = createCaptureQueue({
+    db,
+    concurrency: 2,
+    run: async (url) => ({ kind: "failure", id: `f-${url}` }),
+    onEvent: (e) => events.push(e),
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  const library: Library = {
+    db,
+    blobs,
+    failures,
+    queue,
+    search: makeSearchLibrary({ db, failures, embed: async () => null, minVectorScore: 0.3 }),
+    derivedDir,
+    shutdown: async () => {},
+  };
+  return { api: createApi(library), library, events, derivedDir };
+};
+
+describe("api", () => {
+  let ctx: Awaited<ReturnType<typeof build>>;
+  beforeAll(async () => {
+    ctx = await build();
+  });
+
+  const get = (p: string) => ctx.api.request(p);
+
+  it("lists captures and failures together, newest first, with no pixels", async () => {
+    const body = (await (await get("/captures")).json()) as { data: Record<string, unknown>[]; meta: { count: number } };
+    expect(body.meta.count).toBe(2);
+    expect(body.data.map((d) => d.kind)).toEqual(["failure", "capture"]);
+    const capture = body.data[1]!;
+    expect(capture).toMatchObject({
+      id: "cap-1",
+      url: "https://acme.example/pricing",
+      title: "Acme pricing for teams",
+      status: "partial",
+      width: 640,
+      height: 2400,
+      scale: 2,
+    });
+    expect(body.data[0]).toMatchObject({ id: "fail-1", reason: "The address could not be found." });
+  });
+
+  it("returns one capture in full: reasons in words, palette with positions, signals", async () => {
+    const detail = (await (await get("/captures/cap-1")).json()) as any;
+    expect(detail.reasons).toEqual([{ code: "no_h1", text: expect.stringContaining("heading") }]);
+    expect(detail.durationMs).toBe(9000);
+    expect(detail.signals.headingFont.family).toBe("Inter");
+    expect(detail.palette.colors.length).toBeGreaterThanOrEqual(2);
+    for (const c of detail.palette.colors) {
+      expect(c.hex).toMatch(/^#[0-9a-f]{6}$/);
+      expect(c.x).toBeGreaterThanOrEqual(0);
+      expect(c.y).toBeLessThanOrEqual(1);
+    }
+    expect(detail.palette.buckets).toEqual(["light"]);
+    expect((await get("/captures/missing")).status).toBe(404);
+  });
+
+  it("serves the top of the page at a card width, never taller than 1.7 times its width, and keeps it", async () => {
+    const res = await get("/captures/cap-1/image?w=240");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    expect(meta.width).toBe(240);
+    expect(meta.height).toBe(Math.round(240 * 1.7));
+    expect(existsSync(ctx.derivedDir)).toBe(true);
+    expect((await get("/captures/cap-1/image?w=241")).status).toBe(400);
+    expect((await get("/captures/missing/image?w=240")).status).toBe(404);
+  });
+
+  it("serves the whole screenshot", async () => {
+    const res = await get("/captures/cap-1/screenshot");
+    const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    expect([meta.width, meta.height]).toEqual([640, 2400]);
+  });
+
+  it("answers a filter on its own without ranking, and words by text", async () => {
+    const byStatus = (await (await get("/search?status=partial")).json()) as any;
+    expect(byStatus.data).toEqual([{ id: "cap-1", kind: "capture", score: null, versions: 1, matched: 1 }]);
+
+    const failed = (await (await get("/search?status=failed")).json()) as any;
+    expect(failed.data).toEqual([{ id: "fail-1", kind: "failure", score: null }]);
+
+    const words = (await (await get("/search?q=pricing")).json()) as any;
+    expect(words.data[0]).toMatchObject({ id: "cap-1", kind: "capture" });
+    expect(words.data[0].score).toBeGreaterThan(0);
+
+    const none = (await (await get("/search?q=zebra")).json()) as any;
+    expect(none.data).toEqual([]);
+
+    expect((await get("/search")).status).toBe(400);
+    expect((await get("/search?type=nonsense")).status).toBe(400);
+  });
+
+  it("queues one job per valid link and says which it refused", async () => {
+    const res = await ctx.api.request("/captures", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ urls: ["linear.app", "https://stripe.com", "javascript:alert(1)"] }),
+    });
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as any;
+    expect(body.jobs.map((j: any) => j.url)).toEqual(["https://linear.app/", "https://stripe.com/"]);
+    expect(body.rejected).toEqual(["javascript:alert(1)"]);
+
+    const bad = await ctx.api.request("/captures", { method: "POST", body: JSON.stringify({ urls: ["nope"] }) });
+    expect(bad.status).toBe(400);
+  });
+
+  it("removes a failure once", async () => {
+    expect((await ctx.api.request("/failures/fail-1", { method: "DELETE" })).status).toBe(204);
+    expect((await ctx.api.request("/failures/fail-1", { method: "DELETE" })).status).toBe(404);
+  });
+});
+
+// keeps the unused-import linter honest about the helper used only for its side effect
+void writeFileSync;

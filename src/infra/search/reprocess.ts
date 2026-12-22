@@ -1,0 +1,206 @@
+import type { Database } from "bun:sqlite";
+import { Effect, Stream } from "effect";
+import type { EnrichmentKind, FontSignal } from "@core/domain/capture";
+import { DISPOSABLE_INDEX_TABLES, wipeDisposableIndexes } from "@infra/sqlite/schema";
+import { addressWords, facetText, fontStyle, fontText } from "./index-words";
+import { hexToHsl } from "./palette-match";
+
+export interface CaptureRow {
+  readonly id: string;
+  readonly url: string;
+  readonly dom_asset: string;
+  readonly screenshot_asset: string;
+  readonly status?: string;
+}
+
+export interface EnrichmentProducer<TPayload> {
+  readonly kind: EnrichmentKind;
+  readonly producer: string;
+  readonly producerVersion: string;
+  readonly compute: (capture: CaptureRow) => Promise<TPayload>;
+}
+
+/**
+ * Runs one producer on one capture and stores the result, unless a row for
+ * this exact (capture, kind, producer, producerVersion) already exists.
+ * Returns whether it wrote. Shared by the batch reprocess and the capture path.
+ */
+export const produceFor = async <TPayload>(
+  db: Database,
+  capture: CaptureRow,
+  producer: EnrichmentProducer<TPayload>,
+): Promise<boolean> => {
+  const existing = db
+    .query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`)
+    .get(capture.id, producer.kind, producer.producer, producer.producerVersion);
+  if (existing) return false;
+
+  const payload = await producer.compute(capture);
+  db.run(
+    `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
+  );
+  return true;
+};
+
+/**
+ * Re-derives one enrichment kind for every capture, without ever reading
+ * (or needing) the live site again — only `captures` and its CAS blobs are
+ * consulted. Writes are additive: a row already present for this exact
+ * (capture, kind, producer, producerVersion) is left alone, so re-running
+ * the same producer twice is a no-op, and swapping in a new producer
+ * version never clobbers the old one — both stay queryable side by side
+ * until rebuildSearchIndex() picks a winner.
+ *
+ * This is fatia 3 of the Effect migration from specs/nucleo-do-produto/06:
+ * a Stream-based batch job, decoupled from the live capture path, so a
+ * mistake here can't break ingestion.
+ */
+export const reprocessEnrichments = <TPayload>(
+  db: Database,
+  producer: EnrichmentProducer<TPayload>,
+  options?: { readonly concurrency?: number },
+): Effect.Effect<{ readonly processed: number; readonly skipped: number }, never> =>
+  Effect.gen(function* () {
+    const captures = db.query("SELECT id, url, dom_asset, screenshot_asset, status FROM captures").all() as CaptureRow[];
+
+    let processed = 0;
+    let skipped = 0;
+
+    yield* Stream.fromIterable(captures).pipe(
+      Stream.mapEffect(
+        (capture) =>
+          Effect.gen(function* () {
+            const wrote = yield* Effect.promise(() => produceFor(db, capture, producer));
+            if (!wrote) {
+              skipped += 1;
+              return;
+            }
+            processed += 1;
+          }),
+        { concurrency: options?.concurrency ?? 3 },
+      ),
+      Stream.runDrain,
+    );
+
+    return { processed, skipped };
+  });
+
+/**
+ * Writes one capture's rows in the search index from its latest enrichments.
+ * Replaces whatever the index held for it, so it is safe to call again after
+ * a new enrichment arrives.
+ */
+export const indexCapture = (db: Database, captureId: string): void => {
+  for (const table of DISPOSABLE_INDEX_TABLES) db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [captureId]);
+
+  const latest = (kind: EnrichmentKind) =>
+    db
+      .query(
+        `SELECT payload_json, producer FROM enrichments
+         WHERE capture_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(captureId, kind) as { payload_json: string; producer: string } | null;
+
+  const description = latest("design_description");
+  const tags = latest("visual_tags");
+  const signals = latest("signals");
+  const palette = latest("color_palette");
+  const textEmbedding = latest("text_embedding");
+  const visualEmbedding = latest("visual_embedding");
+
+  const signalsPayload = signals
+    ? (JSON.parse(signals.payload_json) as {
+        title?: string;
+        seoDescription?: string | null;
+        typographyRatio: number;
+        pageType: string | null;
+        headingFont?: FontSignal;
+        bodyFont?: FontSignal;
+      })
+    : null;
+  const palettePayload = palette ? (JSON.parse(palette.payload_json) as { buckets: string[] }) : null;
+  const capture = db.query("SELECT url FROM captures WHERE id = ?").get(captureId) as { url: string } | null;
+
+  if (description || tags || signals) {
+    const descriptionPayload = description ? (JSON.parse(description.payload_json) as { text: string }) : null;
+    const tagsPayload = tags ? (JSON.parse(tags.payload_json) as { tags: string[] }) : null;
+    db.run(
+      `INSERT INTO search_fts (capture_id, title, description, tags, annotations_text, address, fonts, facets, seo)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        captureId,
+        signalsPayload?.title ?? "",
+        descriptionPayload?.text ?? "",
+        (tagsPayload?.tags ?? []).join(", "),
+        "",
+        capture ? addressWords(capture.url) : "",
+        fontText(signalsPayload?.headingFont, signalsPayload?.bodyFont),
+        facetText(signalsPayload?.pageType ?? null, palettePayload?.buckets?.[0] ?? null),
+        signalsPayload?.seoDescription ?? "",
+      ],
+    );
+  }
+
+  if (textEmbedding) {
+    const payload = JSON.parse(textEmbedding.payload_json) as { vector: number[] };
+    db.run(`INSERT INTO search_vectors (capture_id, kind, producer, vector_json) VALUES (?, 'text', ?, ?)`, [
+      captureId,
+      textEmbedding.producer,
+      JSON.stringify(payload.vector),
+    ]);
+  }
+  if (visualEmbedding) {
+    const payload = JSON.parse(visualEmbedding.payload_json) as { vector: number[] };
+    db.run(`INSERT INTO search_vectors (capture_id, kind, producer, vector_json) VALUES (?, 'visual', ?, ?)`, [
+      captureId,
+      visualEmbedding.producer,
+      JSON.stringify(payload.vector),
+    ]);
+  }
+
+  if (signals || palette) {
+    db.run(
+      `INSERT INTO search_facets (capture_id, dominant_color_bucket, page_type, density_bucket, typography_ratio, updated_at, heading_font, body_font, font_style)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        captureId,
+        palettePayload?.buckets?.[0] ?? null,
+        signalsPayload?.pageType ?? null,
+        null,
+        signalsPayload?.typographyRatio ?? null,
+        Date.now(),
+        signalsPayload?.headingFont?.family ?? null,
+        signalsPayload?.bodyFont?.family ?? null,
+        fontStyle(signalsPayload?.headingFont?.family ?? signalsPayload?.bodyFont?.family),
+      ],
+    );
+    for (const color of (palette ? (JSON.parse(palette.payload_json) as { colors: { hex: string; share: number }[] }).colors : []) ?? []) {
+      const hsl = hexToHsl(color.hex);
+      if (hsl) {
+        db.run("INSERT INTO search_colors (capture_id, hex, share, hue, sat, light) VALUES (?, ?, ?, ?, ?, ?)", [
+          captureId,
+          color.hex,
+          color.share,
+          hsl.hue,
+          hsl.sat,
+          hsl.light,
+        ]);
+      }
+    }
+  }
+};
+
+/**
+ * Rebuilds search_fts / search_vectors / search_facets purely from the
+ * latest enrichment rows. Never touches captures/enrichments. Safe to call
+ * after wiping the index tables entirely, or after reprocessEnrichments
+ * added a new producer version for some kind.
+ */
+export const rebuildSearchIndex = (db: Database): { readonly indexed: number } => {
+  wipeDisposableIndexes(db);
+  const captureIds = (db.query("SELECT id FROM captures").all() as { id: string }[]).map((r) => r.id);
+  for (const id of captureIds) indexCapture(db, id);
+  return { indexed: captureIds.length };
+};

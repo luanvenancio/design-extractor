@@ -1,0 +1,278 @@
+export interface Fixture {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly tags: readonly string[];
+  readonly pageType: string;
+  readonly colorBucket: "light" | "dark" | "mixed";
+  readonly typographyRatio: number;
+}
+
+/**
+ * 28 synthetic captures standing in for a real corpus (there is no
+ * captured data yet — see specs/nucleo-do-produto/00-sessao.md). Chosen to
+ * cover the same design vocabulary the queries in queries.ts probe, plus a
+ * couple of deliberate near-duplicates (dashboard-dense-data vs
+ * saas-dashboard-dark) so ranking, not just retrieval, gets exercised.
+ */
+export const FIXTURES: readonly Fixture[] = [
+  {
+    id: "dark-saas-serif",
+    title: "Northwind Analytics",
+    description: "dark minimalist saas landing page with a serif headline",
+    tags: ["dark", "minimalist", "saas", "landing", "serif"],
+    pageType: "saas_landing",
+    colorBucket: "dark",
+    typographyRatio: 2.6,
+  },
+  {
+    id: "light-saas-sans",
+    title: "Brightflow",
+    description: "light corporate saas landing page in sans-serif",
+    tags: ["light", "corporate", "saas", "landing", "sans-serif"],
+    pageType: "saas_landing",
+    colorBucket: "light",
+    typographyRatio: 1.6,
+  },
+  {
+    id: "ecommerce-checkout-stepper",
+    title: "Kiln Goods checkout",
+    description: "clean minimalist ecommerce checkout flow",
+    tags: ["ecommerce", "checkout", "clean", "minimalist"],
+    pageType: "checkout",
+    colorBucket: "light",
+    typographyRatio: 1.3,
+  },
+  {
+    // Deliberate decoy: identical tags/pageType/color/ratio to
+    // ecommerce-checkout-stepper, on purpose. Nothing in the schema today
+    // (no per-component region tagging — ADR-1 not implemented yet)
+    // distinguishes "has a stepper" from "doesn't" — see q03 in queries.ts.
+    id: "ecommerce-checkout-plain",
+    title: "Kiln Goods checkout, single page",
+    // Same wording as ecommerce-checkout-stepper's description, minus
+    // nothing meaningful — that's the point: today's signal set has no
+    // way to say "this one has a stepper and that one doesn't".
+    description: "clean minimalist ecommerce checkout flow",
+    tags: ["ecommerce", "checkout", "clean", "minimalist"],
+    pageType: "checkout",
+    colorBucket: "light",
+    typographyRatio: 1.3,
+  },
+  {
+    id: "ecommerce-product-page",
+    title: "Kiln Goods product page",
+    description: "ecommerce product grid with large photography",
+    tags: ["ecommerce", "grid", "photography"],
+    pageType: "product",
+    colorBucket: "light",
+    typographyRatio: 1.4,
+  },
+  {
+    id: "portfolio-minimalist-grid",
+    title: "Studio Line",
+    description: "minimalist portfolio grid with generous whitespace",
+    tags: ["minimalist", "portfolio", "grid", "whitespace"],
+    pageType: "portfolio",
+    colorBucket: "light",
+    typographyRatio: 1.5,
+  },
+  {
+    id: "portfolio-maximalist-illustration",
+    title: "Studio Loud",
+    description: "colorful maximalist portfolio full of illustration",
+    tags: ["colorful", "maximalist", "portfolio", "illustration"],
+    pageType: "portfolio",
+    colorBucket: "mixed",
+    typographyRatio: 2.0,
+  },
+  {
+    id: "dashboard-dense-data",
+    title: "Ledger",
+    description: "dense technical dashboard, monochrome, packed with data",
+    tags: ["dense-data", "dashboard", "technical", "monochrome"],
+    pageType: "dashboard",
+    colorBucket: "light",
+    typographyRatio: 1.1,
+  },
+  {
+    id: "saas-dashboard-dark",
+    title: "Ledger Dark",
+    description: "dark saas dashboard, technical, monochrome accents",
+    tags: ["dark", "saas", "dashboard", "technical", "monochrome"],
+    pageType: "dashboard",
+    colorBucket: "dark",
+    typographyRatio: 1.1,
+  },
+  {
+    id: "blog-editorial-serif",
+    title: "The Long Read",
+    description: "editorial blog with elegant serif typography",
+    tags: ["editorial", "blog", "serif", "elegant"],
+    pageType: "blog",
+    colorBucket: "light",
+    typographyRatio: 1.9,
+  },
+  {
+    id: "blog-tech-sans",
+    title: "Devlog",
+    description: "technical blog, clean sans-serif, no frills",
+    tags: ["technical", "blog", "sans-serif", "clean"],
+    pageType: "blog",
+    colorBucket: "light",
+    typographyRatio: 1.3,
+  },
+  {
+    id: "onboarding-playful",
+    title: "Welcome to Lumen",
+    description: "playful onboarding flow, warm illustration style",
+    tags: ["playful", "onboarding", "warm", "illustration"],
+    pageType: "onboarding",
+    colorBucket: "mixed",
+    typographyRatio: 1.6,
+  },
+  {
+    id: "onboarding-corporate",
+    title: "Enterprise setup wizard",
+    description: "corporate onboarding, clean and technical",
+    tags: ["corporate", "onboarding", "clean", "technical"],
+    pageType: "onboarding",
+    colorBucket: "light",
+    typographyRatio: 1.2,
+  },
+  {
+    id: "empty-state-friendly",
+    title: "No results yet",
+    description: "friendly empty state with a warm illustration",
+    tags: ["friendly", "empty-state", "warm", "illustration"],
+    pageType: "empty_state",
+    colorBucket: "light",
+    typographyRatio: 1.4,
+  },
+  {
+    id: "empty-state-plain",
+    title: "Nothing here",
+    description: "plain minimalist empty state, monochrome",
+    tags: ["minimalist", "empty-state", "monochrome"],
+    pageType: "empty_state",
+    colorBucket: "light",
+    typographyRatio: 1.2,
+  },
+  {
+    id: "pricing-page-clean",
+    title: "Simple pricing",
+    description: "clean minimalist saas pricing page",
+    tags: ["clean", "minimalist", "saas", "pricing"],
+    pageType: "pricing",
+    colorBucket: "light",
+    typographyRatio: 1.5,
+  },
+  {
+    id: "pricing-page-dense",
+    title: "Enterprise plans",
+    description: "dense corporate pricing page, technical comparison table",
+    tags: ["dense-data", "corporate", "pricing", "technical"],
+    pageType: "pricing",
+    colorBucket: "light",
+    typographyRatio: 1.1,
+  },
+  {
+    id: "landing-brutalist",
+    title: "RAW",
+    description: "bold brutalist monochrome landing page",
+    tags: ["bold", "brutalist", "monochrome", "landing"],
+    pageType: "marketing_landing",
+    colorBucket: "mixed",
+    typographyRatio: 2.8,
+  },
+  {
+    id: "landing-gradient-startup",
+    title: "Launchpad",
+    description: "colorful playful startup landing page with a gradient hero",
+    tags: ["colorful", "playful", "startup", "gradient", "landing"],
+    pageType: "marketing_landing",
+    colorBucket: "mixed",
+    typographyRatio: 1.9,
+  },
+  {
+    id: "form-minimal",
+    title: "Sign up",
+    description: "spacious minimalist clean signup form",
+    tags: ["spacious", "minimalist", "clean", "form"],
+    pageType: "form",
+    colorBucket: "light",
+    typographyRatio: 1.3,
+  },
+  {
+    id: "form-dense-enterprise",
+    title: "Provisioning request",
+    description: "dense enterprise technical form with many fields",
+    tags: ["dense-data", "enterprise", "technical", "form"],
+    pageType: "form",
+    colorBucket: "light",
+    typographyRatio: 1.1,
+  },
+  {
+    id: "dark-portfolio-photography",
+    title: "Noir Studio",
+    description: "dark elegant photography portfolio, monochrome",
+    tags: ["dark", "elegant", "photography", "portfolio", "monochrome"],
+    pageType: "portfolio",
+    colorBucket: "dark",
+    typographyRatio: 1.7,
+  },
+  {
+    id: "light-portfolio-handmade",
+    title: "Paper & Ink",
+    description: "light handmade portfolio, warm illustration",
+    tags: ["light", "handmade", "portfolio", "warm", "illustration"],
+    pageType: "portfolio",
+    colorBucket: "light",
+    typographyRatio: 1.6,
+  },
+  {
+    id: "retro-landing",
+    title: "Retrograde",
+    description: "playful retro landing page, bold and colorful",
+    tags: ["retro", "playful", "colorful", "bold", "landing"],
+    pageType: "marketing_landing",
+    colorBucket: "mixed",
+    typographyRatio: 2.1,
+  },
+  {
+    id: "futuristic-landing",
+    title: "Vantage",
+    description: "futuristic bold landing page with technical gradient accents",
+    tags: ["futuristic", "gradient", "bold", "technical", "landing"],
+    pageType: "marketing_landing",
+    colorBucket: "dark",
+    typographyRatio: 2.3,
+  },
+  {
+    id: "corporate-enterprise-site",
+    title: "Meridian Group",
+    description: "clean corporate enterprise site, monochrome and technical",
+    tags: ["corporate", "enterprise", "clean", "monochrome", "technical"],
+    pageType: "corporate",
+    colorBucket: "light",
+    typographyRatio: 1.4,
+  },
+  {
+    id: "blog-warm-handmade",
+    title: "The Kitchen Table",
+    description: "warm handmade blog full of illustration, friendly tone",
+    tags: ["warm", "handmade", "blog", "illustration", "friendly"],
+    pageType: "blog",
+    colorBucket: "light",
+    typographyRatio: 1.5,
+  },
+  {
+    id: "checkout-dense-enterprise",
+    title: "Procurement checkout",
+    description: "dense enterprise checkout, technical, packed with data",
+    tags: ["ecommerce", "checkout", "dense-data", "enterprise", "technical"],
+    pageType: "checkout",
+    colorBucket: "light",
+    typographyRatio: 1.1,
+  },
+] as const;
