@@ -18,7 +18,7 @@ export interface ModelWorkerOptions {
 const keyOf = (id: string, p: EnrichmentProducer<unknown>) => `${id} ${p.kind} ${p.producer} ${p.producerVersion}`;
 
 /**
- * Fills in the model results saved captures lack, one capture at a time, newest first.
+ * Fills in the results saved captures lack, and their search index, one capture at a time, newest first.
  * What is missing is read from the library itself, so a restart loses nothing.
  */
 export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<ModelWorker, never, Scope.Scope> =>
@@ -28,13 +28,13 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
     /** What failed; not tried again until the server restarts. */
     const failed = new Set<string>();
 
-    /** Every capture without a stored result from one of the producers, newest first. */
+    /** Every capture without a stored result from one of the producers, or not in the search index, newest first. */
     const listLacking = (all: readonly EnrichmentProducer<unknown>[]) => {
       const missingOne = all
         .map(() => "NOT EXISTS (SELECT 1 FROM enrichments e WHERE e.capture_id = c.id AND e.kind = ? AND e.producer = ? AND e.producer_version = ?)")
         .join(" OR ");
       return db
-        .query(`SELECT c.id, c.url, c.dom_asset, c.screenshot_asset FROM captures c WHERE ${missingOne} ORDER BY c.captured_at DESC`)
+        .query(`SELECT c.id, c.url, c.dom_asset, c.screenshot_asset FROM captures c WHERE ${missingOne} OR c.id NOT IN (SELECT capture_id FROM search_fts) ORDER BY c.captured_at DESC`)
         .all(...all.flatMap((p) => [p.kind, p.producer, p.producerVersion])) as CaptureRow[];
     };
     const lacking = (all: readonly EnrichmentProducer<unknown>[]) => query("models.lacking", () => listLacking(all));
@@ -88,7 +88,8 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
           continue;
         }
         const missing = yield* missingFor(rows[i]!, all);
-        if (missing.length) yield* fill(rows[i]!, missing);
+        // with nothing missing this only indexes
+        yield* fill(rows[i]!, missing);
       }
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("Model results could not be filled in", cause)),

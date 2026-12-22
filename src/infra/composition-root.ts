@@ -9,7 +9,7 @@ import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, Search, makeSearch } from "@app/usecases/search-library.usecase";
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
-import { Models, makeModels } from "@infra/external/models";
+import { Models, makeModels, type ModelBackend } from "@infra/external/models";
 import { observability as defaultObservability } from "@infra/observability/observability";
 import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
@@ -64,6 +64,8 @@ export const createLibrary = (
     readonly onJobEvent: (event: JobEvent) => void;
     readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
     readonly observability?: Layer.Layer<never>;
+    /** For tests; by default the models on this machine. */
+    readonly loadModels?: () => Promise<ModelBackend>;
   },
 ): Library => {
   const observability = options.observability ?? defaultObservability({ level: env.LOG_LEVEL });
@@ -81,7 +83,7 @@ export const createLibrary = (
       (db) => Effect.sync(() => db.close()),
     ),
   );
-  const modelsLayer = Layer.effect(Models, makeModels());
+  const modelsLayer = Layer.effect(Models, makeModels(options.loadModels ? { load: options.loadModels } : {}));
   // the browser runs in a Node child process, started on the first capture
   const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir })).pipe(Layer.provide(BunServices.layer));
 
@@ -108,15 +110,18 @@ export const createLibrary = (
       const db = yield* Database;
       const models = yield* Models;
       const failures = createFailureRepository(db);
-      const modelProducers = Effect.map(models.ready, (ready) =>
-        ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : [],
-      );
-      const worker = yield* makeModelWorker({ db, producers: modelProducers });
+      const quickProducers = [designDescriptionProducer(blobs), colorPaletteProducer(blobs)];
+      // the quick ones too: a process killed right after a save leaves them unmade
+      const workerProducers = Effect.map(models.ready, (ready) => [
+        ...quickProducers,
+        ...(ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : []),
+      ]);
+      const worker = yield* makeModelWorker({ db, producers: workerProducers });
       const captureSite = makeCaptureSite({
         db,
         captures: createCaptureRepository(db, blobs),
         failures,
-        quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
+        quickProducers,
         embedVisual: (screenshotPath) => orNothing(models.embedImage(screenshotPath)),
         warmCards: (asset) => warmCardPictures(blobs, derivedDir, asset),
         harvester: yield* Harvester,

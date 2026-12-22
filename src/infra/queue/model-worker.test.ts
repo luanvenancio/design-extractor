@@ -129,6 +129,15 @@ describe("model worker", () => {
     expect(t.rows()).toBe(3);
   });
 
+  it("indexes a capture that has every result but never reached the index", async () => {
+    const t = await setup({ ids: ["a"] });
+    await tick();
+    t.db.run("DELETE FROM search_fts");
+    t.db.run(`INSERT INTO enrichments VALUES ('a', 'design_description', 'rule-based', 'v1', 1, '{"text":"blue"}')`);
+    await t.wake();
+    expect(t.db.query("SELECT capture_id FROM search_fts").all()).toEqual([{ capture_id: "a" }]);
+  });
+
   it("does nothing when no models load", async () => {
     const t = await setup({ ids: ["a"], none: true });
     await tick();

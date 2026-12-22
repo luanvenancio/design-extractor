@@ -44,12 +44,12 @@ export const produceFor = <TPayload>(
     if (existing) return false;
 
     const payload = yield* producer.compute(capture);
-    // the capture may have been deleted while the producer was working: then nothing is stored
+    // nothing is stored if, while the producer was working, the capture was deleted or another caller made this result
     return yield* query(
       "enrichments.insert",
       () =>
         db.run(
-          `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
+          `INSERT OR IGNORE INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
            SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM captures WHERE id = ?1)`,
           [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
         ).changes > 0,
