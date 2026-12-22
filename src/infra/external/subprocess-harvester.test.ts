@@ -72,6 +72,22 @@ describe("subprocess harvester", () => {
     await until(() => readdirSync(t.workDir).some((name) => name.startsWith("cancelled-")));
   });
 
+  it("reads a page's menu links", async () => {
+    const t = await setup();
+    expect(await Effect.runPromise(t.harvester.links("https://ok.example"))).toEqual([{ href: "https://ok.example/about", text: "About" }]);
+  });
+
+  it("reads the links again in a new runner after a crash", async () => {
+    const t = await setup();
+    expect(await Effect.runPromise(t.harvester.links("https://crash-once.example"))).toEqual([{ href: "https://crash-once.example/about", text: "About" }]);
+  });
+
+  it("gives up reading links after 3 tries", async () => {
+    const t = await setup();
+    const error = await Effect.runPromise(Effect.flip(t.harvester.links("https://crash.example")));
+    expect([error._tag, error.url]).toEqual(["RunnerFailed", "https://crash.example"]);
+  });
+
   it("closes the runner with its scope", async () => {
     const t = await setup();
     await t.capture("https://ok.example");

@@ -48,6 +48,7 @@ class Captures extends HttpApiGroup.make("captures")
     HttpApiEndpoint.get("search", "/search", { query: { q: optional, type: optional, status: optional, limit: optional }, success: out }),
     HttpApiEndpoint.get("detail", "/captures/:id", { params: id, success: out }),
     HttpApiEndpoint.get("pages", "/captures/:id/pages", { params: id, success: out }),
+    HttpApiEndpoint.post("findPages", "/captures/:id/pages", { params: id, success: out }),
     HttpApiEndpoint.get("history", "/captures/:id/history", { params: id, success: out }),
     HttpApiEndpoint.delete("remove", "/captures/:id", { params: id, success: out }),
     HttpApiEndpoint.put("note", "/captures/:id/note", { params: id, payload: NoteBody, success: out }),

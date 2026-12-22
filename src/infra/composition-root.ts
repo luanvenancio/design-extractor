@@ -4,6 +4,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Context, Effect, Layer, ManagedRuntime, Semaphore } from "effect";
 import type { Env } from "@config/env";
 import type { IAIService, IHarvester, ILogger } from "@core/domain/ports";
+import type { PageLink } from "@core/domain/types";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-library.usecase";
@@ -37,6 +38,8 @@ export interface Library {
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearchLibrary>;
   readonly derivedDir: string;
+  /** The menu links of a page, from a visit of its own outside the queue. Rejects with the HarvestError. */
+  readonly findLinks: (url: string) => Promise<PageLink[]>;
   readonly shutdown: () => Promise<void>;
 }
 
@@ -101,7 +104,8 @@ export const createLibrary = (
   // the browser runs in a Node child process, started on the first capture
   const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir, logger })).pipe(Layer.provide(BunServices.layer));
 
-  // the queue starts the jobs an earlier run left, and stops with the runtime
+  // the queue starts the jobs an earlier run left, and stops with the runtime; the runtime also
+  // holds the harvester, for the visits that read a page's menu without going through the queue
   const runtime = ManagedRuntime.make(
     Layer.effect(
       CaptureQueueService,
@@ -128,7 +132,7 @@ export const createLibrary = (
           logger,
         });
       }),
-    ).pipe(Layer.provide(harvesterLayer)),
+    ).pipe(Layer.provideMerge(harvesterLayer)),
   );
   const queue = runtime.runSync(
     Effect.gen(function* () {
@@ -162,6 +166,13 @@ export const createLibrary = (
     queue,
     search,
     derivedDir,
+    findLinks: (url) =>
+      runtime.runPromise(
+        Effect.gen(function* () {
+          const harvester = yield* Harvester;
+          return yield* harvester.links(url);
+        }),
+      ),
     shutdown: async () => {
       // the queue stops first, then the runner it was using
       await runtime.dispose();

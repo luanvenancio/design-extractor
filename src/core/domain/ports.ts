@@ -1,7 +1,7 @@
 import type { Effect } from "effect";
 import type { Result } from "@shared/result";
 import type { ProgressSink } from "./progress";
-import type { HarvestDiagnostics, SearchResultItem, SiteSnapshot } from "./types";
+import type { HarvestDiagnostics, PageLink, SearchResultItem, SiteSnapshot } from "./types";
 import type { AiError, AppError } from "../errors/domain";
 import type { HarvestError } from "../errors/harvest";
 
@@ -27,6 +27,12 @@ export interface IHarvester {
    * screenshots, and video recordings. Interrupting it closes the page.
    */
   capture(url: string, onProgress?: ProgressSink): Effect.Effect<Captured, HarvestError>;
+
+  /**
+   * The links of the page's menus, from a short visit: no scrolling, no screenshot.
+   * Fails when the page answers with an error status or cannot be read.
+   */
+  links(url: string): Effect.Effect<PageLink[], HarvestError>;
 }
 
 export interface IAIService {

@@ -4,9 +4,10 @@ import path from "path";
 import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
+import type { PageLink } from "@core/domain/types";
 import type { CaptureProgress, ProgressSink } from "@core/domain/progress";
 import { BrowserInitFailed, RunnerFailed, detailOf, type HarvestError } from "@core/errors/harvest";
-import { RunnerMessage, type RunnerRequest, type WireCaptureSuccess } from "./capture-protocol";
+import { RunnerMessage, type RunnerRequest, type WireCaptureSuccess, type WireLinksSuccess } from "./capture-protocol";
 
 const RUNNER_ENTRY = path.join(import.meta.dir, "capture-runner.ts");
 // Inside node_modules so the bundled runner resolves `playwright` the way Node always does.
@@ -20,7 +21,8 @@ const CLOSE_WAIT = "5 seconds";
 
 interface Waiting {
   readonly url: string;
-  readonly done: Deferred.Deferred<Captured, HarvestError>;
+  /** The Ok value as it came; the asker turns it into what it asked for. */
+  readonly done: Deferred.Deferred<unknown, HarvestError>;
   readonly sink: ProgressSink | undefined;
 }
 
@@ -107,7 +109,7 @@ export const makeSubprocessHarvester = (
       runner.waiting.delete(message.id);
       Deferred.doneUnsafe(
         waiting.done,
-        message.result._tag === "Ok" ? Effect.succeed(fromWire(message.result.value as WireCaptureSuccess)) : Effect.fail(message.result.error),
+        message.result._tag === "Ok" ? Effect.succeed(message.result.value) : Effect.fail(message.result.error),
       );
     };
 
@@ -174,14 +176,22 @@ export const makeSubprocessHarvester = (
         Effect.suspend(() => (shared ? Effect.succeed(shared) : start(url).pipe(Effect.tap((runner) => Effect.sync(() => (shared = runner)))))),
       );
 
-    const ask = (runner: Runner, url: string, sink: ProgressSink | undefined): Effect.Effect<Captured, HarvestError> =>
+    /** One request to one runner, answered, failed with the runner, timed out or cancelled. */
+    const ask = <A>(
+      runner: Runner,
+      type: "capture" | "links",
+      url: string,
+      sink: ProgressSink | undefined,
+      read: (value: unknown) => A,
+    ): Effect.Effect<A, HarvestError> =>
       Effect.suspend(() => {
         if (runner.dead) return Effect.fail(new RunnerFailed({ url, detail: "The capture runner exited" }));
         const id = randomUUID();
-        const done = Deferred.makeUnsafe<Captured, HarvestError>();
+        const done = Deferred.makeUnsafe<unknown, HarvestError>();
         runner.waiting.set(id, { url, done, sink });
-        send(runner, { type: "capture", id, url });
+        send(runner, { type, id, url });
         return Deferred.await(done).pipe(
+          Effect.map(read),
           Effect.timeoutOrElse({
             duration: deadlineMs,
             orElse: () => {
@@ -201,14 +211,20 @@ export const makeSubprocessHarvester = (
       }),
     );
 
+    /** First in the shared runner; after a lost runner, again in a runner of its own. */
+    const withRetries = <A>(url: string, use: (runner: Runner) => Effect.Effect<A, HarvestError>): Effect.Effect<A, HarvestError> => {
+      let tries = 0;
+      return Effect.suspend(() => {
+        tries += 1;
+        if (tries === 1) return sharedRunner(url).pipe(Effect.flatMap(use));
+        return Effect.acquireUseRelease(start(url), use, stop);
+      }).pipe(Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" }));
+    };
+
     return {
-      capture: (url, onProgress) => {
-        let tries = 0;
-        return Effect.suspend(() => {
-          tries += 1;
-          if (tries === 1) return sharedRunner(url).pipe(Effect.flatMap((runner) => ask(runner, url, onProgress)));
-          return Effect.acquireUseRelease(start(url), (runner) => ask(runner, url, onProgress), stop);
-        }).pipe(Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" }));
-      },
+      capture: (url, onProgress) =>
+        withRetries(url, (runner) => ask(runner, "capture", url, onProgress, (value) => fromWire(value as WireCaptureSuccess))),
+      links: (url): Effect.Effect<PageLink[], HarvestError> =>
+        withRetries(url, (runner) => ask(runner, "links", url, undefined, (value) => (value as WireLinksSuccess).links)),
     };
   });

@@ -17,6 +17,8 @@ import { makeCaptureSite } from "./capture-site.usecase";
 
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
 const URL_A = "https://a.example/";
+/** A capture never reads links on their own; the fakes only need to satisfy the port. */
+const noLinks: Pick<IHarvester, "links"> = { links: () => Effect.die("not used by a capture") };
 
 const build = async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "use-"));
@@ -64,7 +66,7 @@ const build = async () => {
       },
     };
   };
-  const harvester: IHarvester = { capture: () => Effect.promise(() => visit("cap-1")) };
+  const harvester: IHarvester = { ...noLinks, capture: () => Effect.promise(() => visit("cap-1")) };
   const deps = { db, harvester, captures, failures, quickProducers: [], wakeModels: Effect.void, logger: silent };
   const count = (table: string) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
   return { db, deps, captures, failures, shot, visit, count };
@@ -86,7 +88,7 @@ describe("capture use case", () => {
 
   it("stores a failure with the error's tag", async () => {
     const t = await build();
-    const harvester: IHarvester = { capture: (url) => Effect.fail(new NavigationFailed({ url, detail: "net::ERR_NAME_NOT_RESOLVED" })) };
+    const harvester: IHarvester = { ...noLinks, capture: (url) => Effect.fail(new NavigationFailed({ url, detail: "net::ERR_NAME_NOT_RESOLVED" })) };
     const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester })(URL_A));
     expect(outcome.kind).toBe("failure");
     expect(t.failures.list().map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
@@ -101,7 +103,7 @@ describe("capture use case", () => {
     let comparing = false;
     const site = makeCaptureSite({
       ...t.deps,
-      harvester: { capture: () => Effect.promise(() => t.visit("cap-2")) },
+      harvester: { ...noLinks, capture: () => Effect.promise(() => t.visit("cap-2")) },
       embedVisual: () => new Promise<number[] | null>(() => void (comparing = true)),
     });
     const fiber = Effect.runFork(site(URL_A));
@@ -136,7 +138,7 @@ describe("capture use case", () => {
     );
     const site = makeCaptureSite({
       ...t.deps,
-      harvester: { capture: () => Effect.sync(() => (asked = true)).pipe(Effect.andThen(Deferred.await(answer))) },
+      harvester: { ...noLinks, capture: () => Effect.sync(() => (asked = true)).pipe(Effect.andThen(Deferred.await(answer))) },
     });
     const queue = await Effect.runPromise(
       makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => {}, logger: silent }).pipe(Scope.provide(scope)),
@@ -150,6 +152,7 @@ describe("capture use case", () => {
 
   const LINKS = [{ href: "https://a.example/pricing", text: "Pricing" }];
   const visiting = (t: Awaited<ReturnType<typeof build>>, id: string, links: NonNullable<Captured["snapshot"]["links"]>): IHarvester => ({
+    ...noLinks,
     capture: () =>
       Effect.promise(async () => {
         const captured = await t.visit(id);
@@ -186,7 +189,7 @@ describe("capture use case", () => {
   it("keeps the earlier links when an unchanged recapture could not read them", async () => {
     const t = await build();
     await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) })(URL_A));
-    const unread: IHarvester = { capture: () => Effect.promise(() => t.visit("cap-2")) };
+    const unread: IHarvester = { ...noLinks, capture: () => Effect.promise(() => t.visit("cap-2")) };
     const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: unread })(URL_A));
     expect(outcome.kind).toBe("unchanged");
     expect(readLinks(t.db, "cap-1")).toEqual(LINKS);

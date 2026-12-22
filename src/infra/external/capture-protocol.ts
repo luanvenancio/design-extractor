@@ -9,6 +9,8 @@ import { HarvestError } from "@core/errors/harvest";
  */
 export const RunnerRequest = Schema.Union([
   Schema.Struct({ type: Schema.Literal("capture"), id: Schema.String, url: Schema.String }),
+  /** Read the page's menu links; answered with `{ links: PageLink[] }`. */
+  Schema.Struct({ type: Schema.Literal("links"), id: Schema.String, url: Schema.String }),
   /** Stop a capture; the runner sends nothing back for it. */
   Schema.Struct({ type: Schema.Literal("cancel"), id: Schema.String }),
 ]);
@@ -28,6 +30,10 @@ export interface WireCaptureSuccess {
   };
   readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string };
   readonly diagnostics: HarvestDiagnostics;
+}
+
+export interface WireLinksSuccess {
+  readonly links: PageLink[];
 }
 
 /**

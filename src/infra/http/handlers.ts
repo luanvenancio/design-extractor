@@ -10,6 +10,7 @@ import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { similarAddresses } from "@infra/search/hybrid-search";
 import { indexCapture } from "@infra/search/reprocess";
+import { saveLinks } from "@infra/sqlite/site-links";
 import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
   Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, NoteBody, PageTypeParam, QueueBody, RequestShape, StatusParam,
@@ -118,6 +119,20 @@ const captureHandlers = (library: Library) =>
       // the other pages of its site: those stored, and those its menu links to that could be captured
       .handle("pages", ({ params }) =>
         Effect.gen(function* () {
+          const waiting = (yield* library.queue.jobs).map((job) => job.url);
+          const pages = getSitePages(library.db, params.id, waiting);
+          return pages ? json(pages) : captureNotFound();
+        }),
+      )
+      // "Find pages" for a capture made before links were kept: one visit to read its menu, outside the queue,
+      // then the same answer as GET. A page that cannot be read leaves what was known as it was.
+      .handle("findPages", ({ params }) =>
+        Effect.gen(function* () {
+          const row = library.db.query("SELECT url FROM captures WHERE id = ?").get(params.id) as { url: string } | null;
+          if (!row) return captureNotFound();
+          const links = yield* Effect.tryPromise(() => library.findLinks(row.url)).pipe(Effect.option);
+          if (links._tag === "None") return problem("Could not read the site's menu", 502);
+          saveLinks(library.db, params.id, links.value);
           const waiting = (yield* library.queue.jobs).map((job) => job.url);
           const pages = getSitePages(library.db, params.id, waiting);
           return pages ? json(pages) : captureNotFound();
