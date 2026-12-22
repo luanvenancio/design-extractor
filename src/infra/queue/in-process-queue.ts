@@ -27,6 +27,8 @@ export type JobOutcome =
 
 export interface QueueStatus extends Settings {
   readonly counts: Record<JobState, number>;
+  /** When the current import was asked for, or null. */
+  readonly since: number | null;
 }
 
 export interface CaptureQueue {
@@ -159,7 +161,7 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     poke();
 
     const status = Effect.gen(function* (): Effect.fn.Return<QueueStatus, DatabaseError> {
-      return { ...(yield* settings()), counts: yield* store.counts() };
+      return { ...(yield* settings()), counts: yield* store.counts(), since: yield* store.since() };
     }).pipe(Effect.orDie);
 
     return {

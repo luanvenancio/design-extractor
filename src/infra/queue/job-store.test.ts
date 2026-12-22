@@ -75,6 +75,14 @@ describe("capture job store", () => {
     expect([run(store.counts()).done, run(store.counts()).queued]).toEqual([0, 1]);
   });
 
+  it("says when the current import was asked for", () => {
+    expect(run(store.since())).toBeNull();
+    run(store.add("https://a.example"));
+    const first = run(store.since())!;
+    run(store.add("https://b.example"));
+    expect(run(store.since())).toBe(first);
+  });
+
   it("opens a library from before the change", () => {
     onDisk((file) => {
       const old = new Database(file);
