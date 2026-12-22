@@ -43,6 +43,7 @@ export type CaptureDetail = {
   url: string
   urlRaw: string
   title: string
+  note: string
   capturedAt: number
   durationMs: number | null
   httpStatus: number | null
@@ -84,6 +85,13 @@ export const searchLibrary = async (q: string, filter: { type?: string | undefin
   if (filter.status) params.set("status", filter.status)
   const res = await fetch(`/api/search?${params}`)
   if (!res.ok) throw new Error(`The library answered ${res.status}`)
+  return ((await res.json()) as { data: Hit[] }).data
+}
+
+/** The sites whose screenshot looks closest to this capture's, best first. */
+export const fetchSimilar = async (id: string): Promise<Hit[]> => {
+  const res = await fetch(`/api/captures/${id}/similar`)
+  if (!res.ok) throw new Error(await failText(res))
   return ((await res.json()) as { data: Hit[] }).data
 }
 
@@ -189,6 +197,13 @@ export const fetchDetail = async (id: string): Promise<CaptureDetail> => {
   const detail = (await res.json()) as CaptureDetail
   detailCache.set(id, detail)
   return detail
+}
+
+/** Saves why a site is kept. Every version of the address shares it, so cached details are brought up to date. */
+export const saveNote = async (id: string, url: string, note: string): Promise<void> => {
+  const res = await fetch(`/api/captures/${id}/note`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ note }), keepalive: true })
+  if (!res.ok) throw new Error(`The library answered ${res.status}`)
+  for (const d of detailCache.values()) if (d.url === url) d.note = note
 }
 
 // ---------- live progress ----------

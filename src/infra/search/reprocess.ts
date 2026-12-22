@@ -4,6 +4,7 @@ import type { EnrichmentKind, FontSignal } from "@core/domain/capture";
 import { DISPOSABLE_INDEX_TABLES, wipeDisposableIndexes } from "@infra/sqlite/schema";
 import { addressWords, facetText, fontStyle, fontText } from "./index-words";
 import { hexToHsl } from "./palette-match";
+import { noteFor } from "@infra/sqlite/library-queries";
 
 export interface CaptureRow {
   readonly id: string;
@@ -123,7 +124,7 @@ export const indexCapture = (db: Database, captureId: string): void => {
   const palettePayload = palette ? (JSON.parse(palette.payload_json) as { buckets: string[] }) : null;
   const capture = db.query("SELECT url FROM captures WHERE id = ?").get(captureId) as { url: string } | null;
 
-  if (description || tags || signals) {
+  if (description || tags || signals || noteFor(db, captureId)) {
     const descriptionPayload = description ? (JSON.parse(description.payload_json) as { text: string }) : null;
     const tagsPayload = tags ? (JSON.parse(tags.payload_json) as { tags: string[] }) : null;
     db.run(
@@ -134,7 +135,7 @@ export const indexCapture = (db: Database, captureId: string): void => {
         signalsPayload?.title ?? "",
         descriptionPayload?.text ?? "",
         (tagsPayload?.tags ?? []).join(", "),
-        "",
+        noteFor(db, captureId),
         capture ? addressWords(capture.url) : "",
         fontText(signalsPayload?.headingFont, signalsPayload?.bodyFont),
         facetText(signalsPayload?.pageType ?? null, palettePayload?.buckets?.[0] ?? null),

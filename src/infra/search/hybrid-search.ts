@@ -186,22 +186,25 @@ export const similarCaptures = (
 /**
  * "More like this" as the canvas shows it: one result per address, named by the address's newest capture,
  * which is the card on the canvas. When an older version is what matched, `matchedId` says which and `older` is set.
- * The seed's own address never appears. A result whose newest capture is blocked is left out.
+ * The seed's own site never appears (stripe.com/en-br is no answer to "like stripe.com"). A result whose newest
+ * capture is blocked is left out, and so is a match on a blank screenshot, which only resembles other blank ones.
  */
 export const similarAddresses = (
   db: Database,
   captureId: string,
   options: { readonly limit: number; readonly floor: number },
 ): { id: string; score: number; matchedId?: string; older?: true }[] => {
-  const info = db.prepare(`SELECT c.url, c.status, (SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1) AS newest
+  const info = db.prepare(`SELECT c.url, c.status, c.degraded_reasons AS reasons, (SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1) AS newest
        FROM captures c WHERE c.id = ?`);
-  const newestOf = (id: string) => info.get(id) as { url: string; status: string; newest: string } | null;
+  const newestOf = (id: string) => info.get(id) as { url: string; status: string; reasons: string; newest: string } | null;
+  const site = (url: string) => URL.parse(url)?.hostname.replace(/^www./, "") ?? url;
+  const blank = (row: { reasons: string }) => row.reasons.includes("blank_screenshot");
   const seed = newestOf(captureId);
-  if (!seed) return [];
+  if (!seed || blank(seed)) return [];
   const best = new Map<string, { id: string; score: number; matchedId: string }>();
   for (const hit of similarCaptures(db, captureId, { limit: 10_000, floor: options.floor })) {
     const row = newestOf(hit.captureId);
-    if (!row || row.url === seed.url) continue;
+    if (!row || site(row.url) === site(seed.url) || blank(row)) continue;
     const newest = newestOf(row.newest);
     if (!newest || newest.status === "blocked") continue;
     if (!best.has(row.url)) best.set(row.url, { id: row.newest, score: hit.score, matchedId: hit.captureId });

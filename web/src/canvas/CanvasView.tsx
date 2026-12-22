@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { fetchCapturesById, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, startCaptures, titleOf, type Capture, type Failure, type Item, type Job } from "@/lib/api"
+import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, startCaptures, titleOf, type Capture, type Failure, type Item, type Job } from "@/lib/api"
 import { GROUPS } from "@/lib/groups"
 import { filterOptions, hasFilter, looksLikeUrl, parseLinks, queryLabel, samePage, type Filter } from "@/lib/omni"
 import { showTip } from "@/lib/tips"
@@ -23,7 +23,7 @@ import { showTip } from "@/lib/tips"
 /** A capture being made, as a node on the canvas. Its id is `job:` + the job's. */
 type JobNode = { kind: "job"; id: string; job: Job }
 type Node = Item | JobNode
-type Results = { q: string; hits: { id: string; score: number | null }[]; filter: Filter }
+type Results = { q: string; hits: { id: string; score: number | null }[]; filter: Filter; /** set when the group is "more like" a capture, not a search */ label?: string }
 /** Where a link the person added should land: before this card, in this column. */
 type Slot = { before: string | null; col?: number | undefined }
 
@@ -233,7 +233,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
         })
       : [{ key: "all", label: "", ids, wide: true, total: ids.length }]
     // search results flow into one temporary group, in columns like the rest of the canvas
-    if (resultIds.length) groups.unshift({ key: "results", label: queryLabel(results!.q, results!.filter), ids: resultIds })
+    if (resultIds.length) groups.unshift({ key: "results", label: results!.label ?? queryLabel(results!.q, results!.filter), ids: resultIds })
     return computeLayout(groups, (id) => heightOf(byId.get(id)), sticky.current)
   }
   const layout = buildLayout()
@@ -387,6 +387,29 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
         toast("The search did not work. Is the server running?")
         clearSearch()
       }
+    )
+  }
+
+  // "More like this" gathers in the same group as a search, and clears the same way.
+  const showSimilar = (id: string, name: string) => {
+    window.clearTimeout(searchTimer.current)
+    setText("")
+    setFilter({})
+    const before = camBefore.current ?? engine.current?.snapshot() ?? null
+    const mine = ++searchSeq.current
+    fetchSimilar(id).then(
+      async (hits) => {
+        const known = new Set(itemsRef.current.map((it) => it.id))
+        const older = await fetchCapturesById(hits.map((h) => h.id).filter((i) => !known.has(i))).catch(() => [])
+        if (mine !== searchSeq.current) return
+        if (!hits.length) return void toast(`Nothing saved looks like ${name}`)
+        camBefore.current = before
+        flyToResults.current = true
+        setSearching(false)
+        setExtra(older)
+        setResults({ q: "", hits, filter: {}, label: `Like ${name}` })
+      },
+      () => toast("Could not look for similar sites. Is the server running?")
     )
   }
 
@@ -660,6 +683,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
           position={flat.includes(panelItem.id) ? `${flat.indexOf(panelItem.id) + 1} of ${flat.length.toLocaleString("en-US")}` : ""}
           onClose={() => select(null)}
           onStep={step}
+          onSimilar={showSimilar}
           onRetry={(f) => {
             setSelected(null)
             retryFailure(f.id).then(onChanged, onChanged)

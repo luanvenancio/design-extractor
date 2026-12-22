@@ -7,8 +7,9 @@ import { similarAddresses } from "@infra/search/hybrid-search";
 import type { Library } from "@infra/composition-root";
 import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
+import { indexCapture } from "@infra/search/reprocess";
 import * as brief from "@app/usecases/capture-brief";
-import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, listCaptures, MAX_VERSIONS, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
+import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 
 const MAX_LINKS_PER_REQUEST = 20;
 const DEFAULT_RESULT_LIMIT = 100;
@@ -26,6 +27,8 @@ const SearchQuery = z
 const CaptureBody = z.object({
   urls: z.array(z.string()).min(1).max(MAX_LINKS_PER_REQUEST),
 });
+
+const NoteBody = z.object({ note: z.string().trim().max(2000) });
 
 const limitText = () => `This address already has ${MAX_VERSIONS} versions, the most the library keeps. Delete some from its history to capture it again.`;
 
@@ -64,6 +67,16 @@ export const createApi = (library: Library): Hono => {
   api.delete("/captures/:id", (c) =>
     deleteCapture(library.db, c.req.param("id")) ? c.body(null, 204) : c.json({ error: "Capture not found" }, 404),
   );
+
+  // why the site is kept, in the user's words; searchable, and never touched by reprocessing
+  api.put("/captures/:id/note", async (c) => {
+    const body = NoteBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "Send { note: string } of at most 2000 characters" }, 400);
+    const ids = setNote(library.db, c.req.param("id"), body.data.note);
+    if (!ids.length) return c.json({ error: "Capture not found" }, 404);
+    for (const id of ids) indexCapture(library.db, id);
+    return c.json({ note: body.data.note });
+  });
 
   // the picture a card shows, at one of the zoom widths; made when the capture is saved (the small widths) or on first request, then kept
   api.get("/captures/:id/image", async (c) => {

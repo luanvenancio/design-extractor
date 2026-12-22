@@ -142,6 +142,23 @@ describe("api", () => {
     expect((await get("/captures/missing/image?w=240")).status).toBe(404);
   });
 
+  it("keeps a note with the site, finds it by its words, and clears it", async () => {
+    const put = (id: string, note: string) =>
+      ctx.api.request(`/captures/${id}/note`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ note }) });
+    const noteOf = async () => ((await (await get("/captures/cap-1")).json()) as { note: string }).note;
+    const found = async () => ((await (await get("/search?q=zebrafish")).json()) as { data: unknown[] }).data.length;
+
+    expect(await noteOf()).toBe("");
+    expect((await put("cap-1", "  solves zebrafish onboarding ")).status).toBe(200);
+    expect(await noteOf()).toBe("solves zebrafish onboarding");
+    expect(await found()).toBe(1);
+
+    expect((await put("cap-1", "")).status).toBe(200);
+    expect(await noteOf()).toBe("");
+    expect(await found()).toBe(0);
+    expect((await put("missing", "x")).status).toBe(404);
+  });
+
   it("serves the whole screenshot", async () => {
     const res = await get("/captures/cap-1/screenshot");
     const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata();

@@ -47,6 +47,8 @@ export interface CaptureDetail {
   readonly palette: ColorPalettePayload | null;
   readonly tags: readonly string[];
   readonly description: string | null;
+  /** The user's own words on why this site is kept; shared by every version of the address. */
+  readonly note: string;
 }
 
 type CaptureRow = {
@@ -234,9 +236,38 @@ export const getHistory = (db: Database, id: string): History | null => {
   return { url: row.url, count: versions.length, versions };
 };
 
+/** The note of the site capture `id` belongs to. It is stored on one version and read by all of them. */
+export const noteFor = (db: Database, id: string): string => {
+  const row = db
+    .query(
+      `SELECT a.value FROM annotations a JOIN captures c ON c.id = a.capture_id
+       WHERE a.key = 'note' AND c.url = (SELECT url FROM captures WHERE id = ?) ORDER BY a.created_at DESC LIMIT 1`,
+    )
+    .get(id) as { value: string } | null;
+  return row?.value ?? "";
+};
+
+/** Replaces the site's note (empty removes it). Returns the ids of its versions, to re-index; none when there is no such capture. */
+export const setNote = (db: Database, id: string, note: string): string[] =>
+  db.transaction(() => {
+    const ids = (db.query(`SELECT id FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?)`).all(id) as { id: string }[]).map((r) => r.id);
+    if (!ids.length) return ids;
+    db.run(`DELETE FROM annotations WHERE key = 'note' AND capture_id IN (${ids.map(() => "?").join(",")})`, ids);
+    if (note) db.run(`INSERT INTO annotations (capture_id, key, value, created_at) VALUES (?, 'note', ?, ?)`, [id, note, Date.now()]);
+    return ids;
+  })();
+
 /** Removes one capture and everything derived from it. The pictures in the blob store stay: other captures may share them. */
 export const deleteCapture = (db: Database, id: string): boolean =>
   db.transaction(() => {
+    // the note is about the site: while another version remains, it moves there
+    db.run(
+      `UPDATE OR IGNORE annotations SET capture_id =
+         (SELECT id FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1 ORDER BY captured_at DESC LIMIT 1)
+       WHERE capture_id = ?1 AND key = 'note'
+         AND EXISTS (SELECT 1 FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1)`,
+      [id],
+    );
     for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets"]) {
       db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [id]);
     }
@@ -282,6 +313,7 @@ export const getCaptureDetail = (db: Database, id: string): CaptureDetail | null
     palette: latestPayload<ColorPalettePayload>(db, id, "color_palette"),
     tags: tags?.tags ?? [],
     description: description?.text ?? null,
+    note: noteFor(db, id),
   };
 };
 

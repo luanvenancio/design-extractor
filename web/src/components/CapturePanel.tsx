@@ -8,7 +8,7 @@
 // Text here is never the "faint" gray: at 3.7:1 on the background it is too weak for labels
 // and numbers that have to be read. Secondary text is the muted gray (7.1:1).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
-import { ChevronLeft, ChevronRight, Copy, Maximize2, Minimize2, RotateCw, Trash2, X } from "lucide-react"
+import { ChevronLeft, ChevronRight, Copy, Images, Maximize2, Minimize2, RotateCw, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { SendToAI } from "@/components/SendToAI"
@@ -16,8 +16,9 @@ import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Textarea } from "@/components/ui/textarea"
 import { CompareDialog, DeleteDialog, VersionList, versionDate } from "@/components/VersionHistory"
-import { cachedDetail, fetchDetail, fetchHistory, hostOf, imageBase, recapture, removeCapture, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor } from "@/lib/api"
+import { cachedDetail, fetchDetail, fetchHistory, hostOf, imageBase, recapture, removeCapture, saveNote, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor } from "@/lib/api"
 import { arrive, calm, soften } from "@/lib/open-motion"
 
 const SCREEN = 1080 // the height of the window the capture browser used
@@ -149,6 +150,45 @@ const shotGaps = (d: CaptureDetail | null) => {
   return out
 }
 
+// ---------- the note ----------
+
+/** Why this site is kept. Saved on leaving the field, and when the panel moves on with it still focused. */
+function Note({ detail }: { detail: CaptureDetail }) {
+  const [text, setText] = useState(detail.note)
+  const typed = useRef(text)
+  typed.current = text
+  const saved = useRef(detail.note)
+  const save = () => {
+    const note = typed.current.trim()
+    const before = saved.current
+    if (note === before) return
+    saved.current = note
+    saveNote(detail.id, detail.url, note).catch(() => {
+      saved.current = before
+      toast("Could not save the note. Is the server running?")
+    })
+  }
+  const saveNow = useRef(save)
+  saveNow.current = save
+  useEffect(() => () => saveNow.current(), [])
+  return (
+    <Sec title="Note">
+      <Textarea
+        aria-label="Note"
+        value={text}
+        maxLength={2000}
+        placeholder="What does this page solve? Why keep it?"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={save}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) e.currentTarget.blur()
+        }}
+        className="min-h-16 text-[13px] md:text-[13px]"
+      />
+    </Sec>
+  )
+}
+
 // ---------- the values ----------
 //
 // Kept, and what each is for: the title and address (which capture is this, go to the site);
@@ -161,7 +201,7 @@ const shotGaps = (d: CaptureDetail | null) => {
 
 type HistoryProps = { history: History | null; onView: (id: string) => void; onCompare: () => void; onDelete: () => void }
 
-function Essentials({ item, detail, hot, onHot, onRecapture, capturing, versions, failed, onRetryDetail }: { capturing: boolean; item: Capture; detail: CaptureDetail | null; hot: string | null; onHot: (hex: string | null) => void; onRecapture: () => void; versions: HistoryProps; failed: boolean; onRetryDetail: () => void }) {
+function Essentials({ item, detail, hot, onHot, onRecapture, onSimilar, capturing, versions, failed, onRetryDetail }: { capturing: boolean; item: Capture; detail: CaptureDetail | null; hot: string | null; onHot: (hex: string | null) => void; onRecapture: () => void; onSimilar: () => void; versions: HistoryProps; failed: boolean; onRetryDetail: () => void }) {
   const { history } = versions
   const at = history ? history.versions.findIndex((v) => v.id === item.id) : -1
   const before = at >= 0 ? history!.versions[at + 1] : undefined
@@ -216,6 +256,12 @@ function Essentials({ item, detail, hot, onHot, onRecapture, capturing, versions
           </Button>
         </div>
       )}
+
+      <Button variant="outline" size="sm" className="mt-3" onClick={onSimilar}>
+        <Images /> More like this
+      </Button>
+
+      {detail && <Note key={detail.id} detail={detail} />}
 
       {colors.length > 0 && (
         <Sec
@@ -411,6 +457,8 @@ export type PanelProps = {
   position: string
   onClose: () => void
   onStep: (dir: 1 | -1) => void
+  /** Gather the sites that look like this one; `name` labels the group. */
+  onSimilar: (id: string, name: string) => void
   onRetry: (f: Failure) => void
   onRemove: (f: Failure) => void
   /** A capture was deleted from the library; `next` is the newest one left at its address, if any. */
@@ -419,7 +467,7 @@ export type PanelProps = {
   capturing?: boolean
 }
 
-export function CapturePanel({ item, position, onClose, onStep, onRetry, onRemove, onRemoved, capturing = false }: PanelProps) {
+export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRetry, onRemove, onRemoved, capturing = false }: PanelProps) {
   const [open, setOpen] = useState(false)
   const [hot, setHot] = useState<string | null>(null)
   const aside = useRef<HTMLElement>(null)
@@ -594,7 +642,7 @@ export function CapturePanel({ item, position, onClose, onStep, onRetry, onRemov
           </div>
         )}
         <ScrollArea className="min-h-0 flex-1">
-          {c ? <Essentials item={c} detail={detail} hot={hot} onHot={setHot} onRecapture={again} capturing={capturing} failed={!!c && failedId === c.id && !detail} onRetryDetail={() => setTries((n) => n + 1)} versions={{ history: mine, onView: (id) => setViewId(id === base?.id ? null : id), onCompare: () => setAsking("compare"), onDelete: () => setAsking("delete") }} /> : <FailureDetail f={item as Failure} onRetry={() => onRetry(item as Failure)} onRemove={() => onRemove(item as Failure)} />}
+          {c ? <Essentials item={c} detail={detail} hot={hot} onHot={setHot} onRecapture={again} onSimilar={() => onSimilar(c.id, hostOf(c.url))} capturing={capturing} failed={!!c && failedId === c.id && !detail} onRetryDetail={() => setTries((n) => n + 1)} versions={{ history: mine, onView: (id) => setViewId(id === base?.id ? null : id), onCompare: () => setAsking("compare"), onDelete: () => setAsking("delete") }} /> : <FailureDetail f={item as Failure} onRetry={() => onRetry(item as Failure)} onRemove={() => onRemove(item as Failure)} />}
         </ScrollArea>
       </div>
       {asking === "compare" && mine && c && <CompareDialog history={mine} initial={c.id} onClose={() => setAsking(null)} />}

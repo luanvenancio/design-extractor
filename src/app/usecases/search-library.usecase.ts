@@ -43,6 +43,14 @@ type Deps = {
 
 const RANKED_POOL = 100;
 
+/** Captures whose note holds every word searched for: the user's own words outrank any guess from the page. */
+const noteMatches = (db: Database, q: string): Set<string> => {
+  const words = toFtsQuery(q)?.replaceAll(" OR ", " AND ");
+  if (!words) return new Set();
+  const rows = db.query("SELECT capture_id FROM search_fts WHERE search_fts MATCH ?").all(`annotations_text : (${words})`) as { capture_id: string }[];
+  return new Set(rows.map((r) => r.capture_id));
+};
+
 /**
  * Cosine floors for the image model (SigLIP, 10 Oct trial and 25 Oct check on 66 captures).
  * A sentence against a screenshot scores low even for a good match: the best matches sit at 0.08 to 0.12,
@@ -189,7 +197,8 @@ const searchEveryVersion =
       Object.keys(facets).length === 0 ? 0 : FACET_BOOST * (facetAgreement.get(id) ?? 0);
     const facetAgreement = facetScores(db, facets);
     found.forEach((r, i) => (found[i] = { ...r, score: r.score + agree(r.captureId) }));
-    found.sort((a, b) => b.score - a.score);
+    const noted = noteMatches(db, q);
+    found.sort((a, b) => Number(noted.has(b.captureId)) - Number(noted.has(a.captureId)) || b.score - a.score);
 
     const statuses = captureStatuses(db, found.map((r) => r.captureId));
     const hits = found
