@@ -526,7 +526,7 @@ export class Surface {
     if (first) host.append(first)
     // the card's words are read once and drawn on the canvas; its element is not shown
     const words = (sel: string) => n.el.querySelector(sel)?.textContent ?? ""
-    this.gpu.add(id, { base: pic.base, sizes: pic.sizes, ratio: pic.ratio, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: "" })
+    this.gpu.add(id, { base: pic.base, sizes: pic.sizes, ratio: pic.ratio, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: words(".card-pages") })
     n.first = first
     n.keep = !!first
     return (n.pic = pic)

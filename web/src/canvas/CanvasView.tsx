@@ -76,6 +76,8 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   const overs = useRef(new Map<string, Capture>())
   // how many versions each card stands for, read when the pointer rests on one
   const versionsRef = useRef(new Map<string, number>())
+  // the cards with an "N pages" badge: it has the top right, so the pill goes under it
+  const badgedRef = useRef(new Set<string>())
   const hovered = useRef<string | null>(null)
   const pill = useRef<HTMLDivElement>(null)
   const pillText = useRef<HTMLSpanElement>(null)
@@ -93,7 +95,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       return
     }
     el.style.display = "flex"
-    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + 8}px) translateX(-100%)`
+    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + (badgedRef.current.has(id!) ? 34 : 8)}px) translateX(-100%)`
     if (pillText.current) pillText.current.textContent = `${n} versions`
   }
   const [, bump] = useReducer((x: number) => x + 1, 0)
@@ -145,6 +147,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   noteJobs(submitted.current, jobs.map((j) => j.id))
   const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
   versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
+  badgedRef.current = new Set(items.flatMap((it) => (it.kind === "capture" && it.pages >= 2 ? [it.id] : [])))
   {
     // the card an address already has is found when its job starts, and remembered: once the new
     // capture is in, the newest card of that address is a different one
@@ -578,7 +581,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
             </div>
           ))}
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
-            <div key={n.kind === "capture" ? `${n.id}.${n.versions}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
+            <div key={n.kind === "capture" ? `${n.id}.${n.versions}.${n.pages}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
                 <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (

@@ -25,6 +25,7 @@ export const CaptureCard = memo(function CaptureCard({ capture, selected, first 
             `first` is a picture the page already holds, shown until the texture is ready. */}
         <div data-base={imageBase(capture.id)} data-sizes={SIZES} data-ratio={ratio} data-first={first} />
         {FLAG[capture.status] && <span className="card-flag">{FLAG[capture.status]}</span>}
+        {capture.pages >= 2 && <span className="card-pages">{capture.pages} pages</span>}
       </div>
       <div className="card-meta">
         <div className="card-title">{titleOf(capture)}</div>
