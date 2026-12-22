@@ -1,3 +1,4 @@
+import type { Effect } from "effect";
 import type { Result } from "@shared/result";
 import type { ProgressSink } from "./progress";
 import type { HarvestDiagnostics, SearchResultItem, SiteSnapshot } from "./types";
@@ -11,24 +12,21 @@ export interface ILogger {
   warn(message: string, context?: object): void;
 }
 
+export interface Captured {
+  readonly snapshot: SiteSnapshot;
+  readonly paths: {
+    readonly screenshotRelative: string;
+    readonly screenshotAbsolute: string;
+  };
+  readonly diagnostics: HarvestDiagnostics;
+}
+
 export interface IHarvester {
   /**
    * Captures a full snapshot of a URL including DOM signals,
-   * screenshots, and video recordings.
+   * screenshots, and video recordings. Interrupting it closes the page.
    */
-  capture(url: string, onProgress?: ProgressSink): Promise<
-    Result<
-      {
-        readonly snapshot: SiteSnapshot;
-        readonly paths: {
-          readonly screenshotRelative: string;
-          readonly screenshotAbsolute: string;
-        };
-        readonly diagnostics: HarvestDiagnostics;
-      },
-      HarvestError
-    >
-  >;
+  capture(url: string, onProgress?: ProgressSink): Effect.Effect<Captured, HarvestError>;
 }
 
 export interface IAIService {

@@ -2,11 +2,10 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
-import { Effect, Result as EffectResult } from "effect";
-import { Result, ok, err } from "@shared/result";
-import type { IHarvester, ILogger } from "@core/domain/ports";
+import { Effect } from "effect";
+import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
-import type { HarvestDiagnostics, PageHints, SiteSnapshot, SignalProfile } from "@core/domain/types";
+import type { PageHints, SignalProfile } from "@core/domain/types";
 import { BrowserCrashed, BrowserInitFailed, detailOf, type HarvestError } from "@core/errors/harvest";
 import { BLOCK_PAGE_PATTERN, MAX_SCREENSHOT_HEIGHT } from "@core/logic/assess";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
@@ -22,15 +21,6 @@ const NETWORK_IDLE_WAIT_MS = 8_000;
 /** The whole attempt (load, scroll, extract, screenshot). Pages that finish are far below it. */
 export const ATTEMPT_TIMEOUT_MS = 60_000;
 const SCREENSHOT_QUALITY = 92;
-
-type CaptureSuccess = {
-  readonly snapshot: SiteSnapshot;
-  readonly paths: {
-    readonly screenshotRelative: string;
-    readonly screenshotAbsolute: string;
-  };
-  readonly diagnostics: HarvestDiagnostics;
-};
 
 type PageSession = { readonly context: BrowserContext; readonly page: Page };
 
@@ -70,18 +60,15 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
   }
 
   /**
-   * Resource lifecycle (context/page open+close) and retry/timeout are
-   * handled by Effect (Scope + capture-resilience) internally; externally
-   * this still returns a plain Promise<Result<...>>.
-   *
-   * The timeout bounds the *whole* attempt (navigate + scroll + extract +
-   * screenshot), so a hang in any step cannot block the job indefinitely.
+   * One capture, with its context opened and closed around each attempt and the
+   * retry/timeout policy of capture-resilience. The timeout bounds the *whole*
+   * attempt (navigate + scroll + extract + screenshot), so a hang in any step
+   * cannot block the job. Interrupting it closes the context.
    */
-  async capture(url: string, onProgress?: ProgressSink): Promise<Result<CaptureSuccess, HarvestError>> {
+  capture(url: string, onProgress?: ProgressSink): Effect.Effect<Captured, HarvestError> {
     const holder = this.browser;
     const workDir = this.workDir;
-    const startedAt = Date.now();
-    let attempts = 0;
+    const logger = this.logger;
 
     const sessionResource = (browser: Browser): ManagedResource<PageSession> => ({
       acquire: async () => {
@@ -98,42 +85,39 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
       },
     });
 
-    // Effect.suspend re-evaluates this closure on every retry, so a fresh
-    // snapshotId (and therefore a fresh file name) is minted per attempt.
-    const attempt = Effect.suspend(() => {
-      const snapshotId = randomUUID();
-      attempts += 1;
-      return Effect.scoped(
-        Effect.gen(function* () {
-          const browser = yield* holder.get.pipe(Effect.mapError((e) => new BrowserInitFailed({ url, detail: e.detail })));
-          const session = yield* acquireScoped(sessionResource(browser), (cause): HarvestError =>
-            browser.isConnected() ? new BrowserInitFailed({ url, detail: detailOf(cause) }) : new BrowserCrashed({ url, detail: detailOf(cause) }),
-          );
-          const at: { step: CaptureStep } = { step: "navigate" };
-          return yield* Effect.tryPromise({
-            try: () => runCaptureSteps(session.page, url, snapshotId, workDir, at, onProgress),
-            catch: (cause) => classifyStepError(cause, at.step, browser.isConnected(), url),
-          });
-        }),
+    return Effect.suspend(() => {
+      const startedAt = Date.now();
+      let attempts = 0;
+
+      // Effect.suspend re-evaluates this closure on every retry, so a fresh
+      // snapshotId (and therefore a fresh file name) is minted per attempt.
+      const attempt = Effect.suspend(() => {
+        const snapshotId = randomUUID();
+        attempts += 1;
+        return Effect.scoped(
+          Effect.gen(function* () {
+            const browser = yield* holder.get.pipe(Effect.mapError((e) => new BrowserInitFailed({ url, detail: e.detail })));
+            const session = yield* acquireScoped(sessionResource(browser), (cause): HarvestError =>
+              browser.isConnected() ? new BrowserInitFailed({ url, detail: detailOf(cause) }) : new BrowserCrashed({ url, detail: detailOf(cause) }),
+            );
+            const at: { step: CaptureStep } = { step: "navigate" };
+            return yield* Effect.tryPromise({
+              try: () => runCaptureSteps(session.page, url, snapshotId, workDir, at, onProgress),
+              catch: (cause) => classifyStepError(cause, at.step, browser.isConnected(), url),
+            });
+          }),
+        );
+      });
+
+      return withCaptureResilience(attempt, { url, timeoutMs: ATTEMPT_TIMEOUT_MS }).pipe(
+        Effect.tapError((error) => Effect.sync(() => logger.error("Capture failed after retries", { url, error }))),
+        Effect.map((success) => ({ ...success, diagnostics: { ...success.diagnostics, durationMs: Date.now() - startedAt, attempts } })),
       );
     });
-
-    const resilient = withCaptureResilience(attempt, {
-      url,
-      timeoutMs: ATTEMPT_TIMEOUT_MS,
-    });
-    const outcome = await Effect.runPromise(Effect.result(resilient));
-
-    if (EffectResult.isFailure(outcome)) {
-      this.logger.error("Capture failed after retries", { url, error: outcome.failure });
-      return err(outcome.failure);
-    }
-    const success = outcome.success;
-    return ok({ ...success, diagnostics: { ...success.diagnostics, durationMs: Date.now() - startedAt, attempts } });
   }
 }
 
-async function runCaptureSteps(page: Page, url: string, snapshotId: string, workDir: string, at: { step: CaptureStep }, onProgress?: ProgressSink): Promise<CaptureSuccess> {
+async function runCaptureSteps(page: Page, url: string, snapshotId: string, workDir: string, at: { step: CaptureStep }, onProgress?: ProgressSink): Promise<Captured> {
   const report: ProgressSink = onProgress ?? (() => {});
   report({ stage: "loading" });
   const stopFrames = await startFrames(page, report);

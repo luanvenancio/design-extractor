@@ -1,166 +1,213 @@
 import { randomUUID } from "crypto";
 import { mkdirSync } from "fs";
 import path from "path";
-import { err, ok, type Result } from "@shared/result";
-import type { IHarvester, ILogger } from "@core/domain/ports";
-import { BrowserInitFailed, HarvestError, RunnerFailed, detailOf } from "@core/errors/harvest";
-import { Schema } from "effect";
-import type { ProgressSink } from "@core/domain/progress";
-import type { RunnerMessage, RunnerRequest, WireCaptureSuccess } from "./capture-protocol";
-
-type Captured = Awaited<ReturnType<IHarvester["capture"]>>;
+import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Semaphore, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
+import type { CaptureProgress, ProgressSink } from "@core/domain/progress";
+import { BrowserInitFailed, RunnerFailed, detailOf, type HarvestError } from "@core/errors/harvest";
+import { RunnerMessage, type RunnerRequest, type WireCaptureSuccess } from "./capture-protocol";
 
 const RUNNER_ENTRY = path.join(import.meta.dir, "capture-runner.ts");
 // Inside node_modules so the bundled runner resolves `playwright` the way Node always does.
 const RUNNER_OUT_DIR = path.resolve(import.meta.dir, "../../../node_modules/.cache/design-extractor");
 const RUNNER_OUT = path.join(RUNNER_OUT_DIR, "capture-runner.mjs");
 
-export interface SubprocessHarvester extends IHarvester {
-  readonly close: () => Promise<void>;
+/** One try, the runner's own three attempts included. */
+const DEADLINE_MS = 210_000;
+const RUNNER_TRIES = 3;
+const CLOSE_WAIT = "5 seconds";
+
+interface Waiting {
+  readonly url: string;
+  readonly done: Deferred.Deferred<Captured, HarvestError>;
+  readonly sink: ProgressSink | undefined;
 }
 
-const fromWire = (value: WireCaptureSuccess): Result<Extract<Captured, { _tag: "Ok" }>["value"], never> =>
-  ok({
-    ...value,
-    snapshot: { ...value.snapshot, timestamp: new Date(value.snapshot.timestamp) },
-  } as Extract<Captured, { _tag: "Ok" }>["value"]);
+interface Runner {
+  readonly scope: Scope.Closeable;
+  readonly input: Queue.Queue<Uint8Array, Cause.Done>;
+  readonly waiting: Map<string, Waiting>;
+  exited: Effect.Effect<unknown>;
+  dead: boolean;
+}
+
+export interface SubprocessHarvesterOptions {
+  readonly workDir: string;
+  readonly logger: ILogger;
+  /** For tests; by default the runner is built and run with Node. */
+  readonly command?: readonly [string, ...string[]];
+  readonly deadlineMs?: number;
+}
+
+const decode = Schema.decodeUnknownSync(Schema.fromJsonString(RunnerMessage));
+const encoder = new TextEncoder();
+
+const send = (runner: Runner, request: RunnerRequest) =>
+  void Queue.offerUnsafe(runner.input, encoder.encode(JSON.stringify(request) + "\n"));
+
+const fromWire = (value: WireCaptureSuccess): Captured => ({
+  ...value,
+  snapshot: { ...value.snapshot, timestamp: new Date(value.snapshot.timestamp) },
+});
 
 /**
- * Runs captures in a Node child process (see capture-runner.ts). The child
- * is built from source the first time it is needed, kept alive between
- * captures so the browser stays warm, and started again if it dies.
+ * Runs captures in a Node child process (see capture-runner.ts). The child is
+ * built from source the first time it is needed and kept alive between captures
+ * so the browser stays warm. A runner that exits or stops answering is replaced;
+ * a capture that was in it is tried again in a runner of its own, so the page
+ * that breaks runners cannot take the others down a second time.
  */
-export const createSubprocessHarvester = (options: { readonly workDir: string; readonly logger: ILogger }): SubprocessHarvester => {
-  const { workDir, logger } = options;
-  const pending = new Map<string, (result: Captured) => void>();
-  const sinks = new Map<string, ProgressSink>();
-  const urls = new Map<string, string>();
-  let child: ReturnType<typeof Bun.spawn> | null = null;
-  let starting: Promise<ReturnType<typeof Bun.spawn> | HarvestError> | null = null;
+export const makeSubprocessHarvester = (
+  options: SubprocessHarvesterOptions,
+): Effect.Effect<IHarvester, never, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner> =>
+  Effect.gen(function* () {
+    const { workDir, logger } = options;
+    const deadlineMs = options.deadlineMs ?? DEADLINE_MS;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const home = yield* Effect.scope;
+    const starting = yield* Semaphore.make(1);
+    const live = new Set<Runner>();
+    let shared: Runner | null = null;
+    let closed = false;
+    let built = false;
 
-  const initFailed = (cause: unknown, url = ""): HarvestError => new BrowserInitFailed({ url, detail: detailOf(cause) });
-
-  const failAll = (detail: string) => {
-    for (const [id, resolve] of pending) resolve(err(new RunnerFailed({ url: urls.get(id) ?? "", detail })));
-    pending.clear();
-  };
-
-  const pump = async (stream: ReadableStream<Uint8Array>, onLine: (line: string) => void) => {
-    const decoder = new TextDecoder();
-    let buffered = "";
-    const reader = stream.getReader();
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffered += decoder.decode(value, { stream: true });
-      let newline: number;
-      while ((newline = buffered.indexOf("\n")) >= 0) {
-        const line = buffered.slice(0, newline).trim();
-        buffered = buffered.slice(newline + 1);
-        if (line) onLine(line);
-      }
-    }
-  };
-
-  const start = async (): Promise<ReturnType<typeof Bun.spawn> | HarvestError> => {
-    try {
-      mkdirSync(workDir, { recursive: true });
-      const built = await Bun.build({
-        entrypoints: [RUNNER_ENTRY],
-        outdir: RUNNER_OUT_DIR,
-        naming: "capture-runner.mjs",
-        target: "node",
-        format: "esm",
-        external: ["playwright"],
-      });
-      if (!built.success) return initFailed(built.logs.map((l) => String(l)).join("\n"));
-
-      const proc = Bun.spawn(["node", RUNNER_OUT], {
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { ...process.env, CAPTURE_WORK_DIR: workDir },
+    /** Fails what was waiting on the runner and makes sure the process is gone. */
+    const discard = (runner: Runner, detail: string) =>
+      Effect.suspend(() => {
+        if (runner.dead) return Effect.void;
+        runner.dead = true;
+        live.delete(runner);
+        if (shared === runner) shared = null;
+        for (const { url, done } of runner.waiting.values()) Deferred.doneUnsafe(done, Effect.fail(new RunnerFailed({ url, detail })));
+        runner.waiting.clear();
+        return Scope.close(runner.scope, Exit.void);
       });
 
-      void pump(proc.stdout as ReadableStream<Uint8Array>, (line) => {
-        try {
-          const message = JSON.parse(line) as RunnerMessage;
-          if ("progress" in message) {
-            sinks.get(message.id)?.(message.progress);
-            return;
-          }
-          const response = message;
-          const resolve = pending.get(response.id);
-          if (!resolve) return;
-          pending.delete(response.id);
-          resolve(
-            response.result._tag === "Ok"
-              ? fromWire(response.result.value)
-              : err(Schema.decodeUnknownSync(HarvestError)(response.result.error)),
-          );
-        } catch {
-          logger.warn("Unreadable line from the capture runner", { line: line.slice(0, 200) });
-        }
-      });
-      void pump(proc.stderr as ReadableStream<Uint8Array>, (line) => logger.info("capture-runner", { line }));
-      void proc.exited.then((code) => {
-        if (child === proc) child = null;
-        starting = null;
-        failAll(`The capture runner exited with code ${code}`);
+    /** Ends stdin so the runner can close its browser, and kills it if it does not leave. */
+    const stop = (runner: Runner) =>
+      Effect.suspend(() => {
+        Queue.endUnsafe(runner.input);
+        return runner.exited.pipe(Effect.timeoutOption(CLOSE_WAIT), Effect.andThen(discard(runner, "The capture process was closed")));
       });
 
-      child = proc;
-      return proc;
-    } catch (cause) {
-      starting = null;
-      return initFailed(cause);
-    }
-  };
-
-  const ensure = async () => {
-    if (child) return child;
-    starting ??= start();
-    const started = await starting;
-    if ("_tag" in started) {
-      starting = null;
-      return started;
-    }
-    return started;
-  };
-
-  return {
-    capture: async (url, onProgress) => {
-      const proc = await ensure();
-      if ("_tag" in proc) return err(proc);
-
-      const request: RunnerRequest = { id: randomUUID(), url };
-      urls.set(request.id, url);
-      return new Promise<Captured>((resolve) => {
-        if (onProgress) sinks.set(request.id, onProgress);
-        pending.set(request.id, (result) => {
-          sinks.delete(request.id);
-          urls.delete(request.id);
-          resolve(result);
-        });
-        try {
-          (proc.stdin as { write: (s: string) => unknown; flush?: () => unknown }).write(JSON.stringify(request) + "\n");
-          (proc.stdin as { flush?: () => unknown }).flush?.();
-        } catch (cause) {
-          pending.delete(request.id);
-          resolve(err(initFailed(cause, url)));
-        }
-      });
-    },
-    close: async () => {
-      const proc = child;
-      if (!proc) return;
-      child = null;
+    const onLine = (runner: Runner, line: string) => {
+      let message: typeof RunnerMessage.Type;
       try {
-        (proc.stdin as { end?: () => unknown }).end?.();
-        await Promise.race([proc.exited, Bun.sleep(5_000)]);
-      } finally {
-        proc.kill();
+        message = decode(line);
+      } catch {
+        logger.warn("Unreadable line from the capture runner", { line: line.slice(0, 200) });
+        return;
       }
-    },
-  };
-};
+      const waiting = runner.waiting.get(message.id);
+      if (!waiting) return;
+      if ("progress" in message) return waiting.sink?.(message.progress as CaptureProgress);
+      runner.waiting.delete(message.id);
+      Deferred.doneUnsafe(
+        waiting.done,
+        message.result._tag === "Ok" ? Effect.succeed(fromWire(message.result.value as WireCaptureSuccess)) : Effect.fail(message.result.error),
+      );
+    };
+
+    const command = (url: string) =>
+      Effect.tryPromise({
+        try: async (): Promise<readonly [string, ...string[]]> => {
+          if (options.command) return options.command;
+          if (!built) {
+            const result = await Bun.build({
+              entrypoints: [RUNNER_ENTRY],
+              outdir: RUNNER_OUT_DIR,
+              naming: "capture-runner.mjs",
+              target: "node",
+              format: "esm",
+              external: ["playwright"],
+            });
+            if (!result.success) throw new Error(result.logs.map((l) => String(l)).join("\n"));
+            built = true;
+          }
+          return ["node", RUNNER_OUT];
+        },
+        catch: (cause) => new BrowserInitFailed({ url, detail: detailOf(cause) }),
+      });
+
+    const start = (url: string): Effect.Effect<Runner, HarvestError> =>
+      Effect.gen(function* () {
+        if (closed) return yield* new RunnerFailed({ url, detail: "The capture process was closed" });
+        const [program, ...args] = yield* command(url);
+        mkdirSync(workDir, { recursive: true });
+        const scope = yield* Scope.fork(home);
+        const input = yield* Queue.make<Uint8Array, Cause.Done>();
+        const handle = yield* spawner
+          .spawn(ChildProcess.make(program, args, { stdin: Stream.fromQueue(input), env: { CAPTURE_WORK_DIR: workDir }, extendEnv: true }))
+          .pipe(
+            Scope.provide(scope),
+            Effect.mapError((cause) => new BrowserInitFailed({ url, detail: detailOf(cause) })),
+          );
+        const runner: Runner = { scope, input, waiting: new Map(), exited: Effect.ignore(handle.exitCode), dead: false };
+        live.add(runner);
+
+        const lines = (stream: typeof handle.stdout, use: (line: string) => void) =>
+          stream.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.runForEach((line) => Effect.sync(() => void (line.trim() && use(line)))),
+            Effect.ignore,
+            Effect.forkIn(home),
+          );
+        const reading = yield* lines(handle.stdout, (line) => onLine(runner, line));
+        yield* lines(handle.stderr, (line) => logger.info("capture-runner", { line }));
+        yield* handle.exitCode.pipe(
+          Effect.map((code) => `The capture runner exited with code ${code}`),
+          Effect.catch((cause) => Effect.succeed(`The capture runner was lost: ${detailOf(cause)}`)),
+          // what it wrote before leaving still counts
+          Effect.tap(() => Fiber.await(reading).pipe(Effect.timeoutOption("1 second"))),
+          Effect.flatMap((detail) => discard(runner, detail)),
+          Effect.forkIn(home),
+        );
+        return runner;
+      });
+
+    const sharedRunner = (url: string) =>
+      starting.withPermits(1)(
+        Effect.suspend(() => (shared ? Effect.succeed(shared) : start(url).pipe(Effect.tap((runner) => Effect.sync(() => (shared = runner)))))),
+      );
+
+    const ask = (runner: Runner, url: string, sink: ProgressSink | undefined): Effect.Effect<Captured, HarvestError> =>
+      Effect.suspend(() => {
+        if (runner.dead) return Effect.fail(new RunnerFailed({ url, detail: "The capture runner exited" }));
+        const id = randomUUID();
+        const done = Deferred.makeUnsafe<Captured, HarvestError>();
+        runner.waiting.set(id, { url, done, sink });
+        send(runner, { type: "capture", id, url });
+        return Deferred.await(done).pipe(
+          Effect.timeoutOrElse({
+            duration: deadlineMs,
+            orElse: () => {
+              const detail = `The capture runner gave no answer within ${deadlineMs} ms`;
+              return discard(runner, detail).pipe(Effect.andThen(Effect.fail(new RunnerFailed({ url, detail }))));
+            },
+          }),
+          Effect.onInterrupt(() => Effect.sync(() => send(runner, { type: "cancel", id }))),
+          Effect.ensuring(Effect.sync(() => void runner.waiting.delete(id))),
+        );
+      });
+
+    // registered after the scope that holds the runners, so it runs first
+    yield* Effect.addFinalizer(() =>
+      Effect.suspend(() => {
+        closed = true;
+        return Effect.forEach([...live], stop, { concurrency: "unbounded", discard: true });
+      }),
+    );
+
+    return {
+      capture: (url, onProgress) => {
+        let tries = 0;
+        return Effect.suspend(() => {
+          tries += 1;
+          if (tries === 1) return sharedRunner(url).pipe(Effect.flatMap((runner) => ask(runner, url, onProgress)));
+          return Effect.acquireUseRelease(start(url), (runner) => ask(runner, url, onProgress), stop);
+        }).pipe(Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" }));
+      },
+    };
+  });

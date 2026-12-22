@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { promises as fs } from "fs";
+import { Effect, Result } from "effect";
 import type { IHarvester, ILogger } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
 import { assessCapture } from "@core/logic/assess";
@@ -54,10 +55,10 @@ export const makeCaptureSite =
       return { kind: "failure", id: failure.id };
     };
 
-    const harvested = await harvester.capture(url, onProgress);
-    if (harvested._tag === "Err") return failed(harvested.error._tag, harvested.error.detail);
+    const harvested = await Effect.runPromise(Effect.result(harvester.capture(url, onProgress)));
+    if (Result.isFailure(harvested)) return failed(harvested.failure._tag, harvested.failure.detail);
 
-    const { snapshot, paths, diagnostics } = harvested.value;
+    const { snapshot, paths, diagnostics } = harvested.success;
     try {
       const { status, reasons } = assessCapture({
         httpStatus: diagnostics.httpStatus,

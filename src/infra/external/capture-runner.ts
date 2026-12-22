@@ -5,11 +5,11 @@
  * one JSON object per line on stdin and stdout.
  */
 import { createInterface } from "node:readline";
-import { Schema } from "effect";
+import { Effect, Fiber, Schema } from "effect";
 import type { ILogger } from "@core/domain/ports";
 import { DomExtractionFailed, HarvestError, detailOf } from "@core/errors/harvest";
 import { PlaywrightHarvesterAdapter } from "./playwright-harvester.adapter";
-import type { RunnerRequest, RunnerResponse } from "./capture-protocol";
+import { RunnerRequest } from "./capture-protocol";
 
 const workDir = process.env.CAPTURE_WORK_DIR;
 if (!workDir) {
@@ -23,52 +23,52 @@ const write = (level: string) => (message: string, context?: object) =>
 const logger: ILogger = { info: write("info"), warn: write("warn"), error: write("error"), debug: write("debug") };
 
 const toWire = Schema.encodeSync(HarvestError);
+const readRequest = Schema.decodeUnknownSync(Schema.fromJsonString(RunnerRequest));
+const send = (message: object) => process.stdout.write(JSON.stringify(message) + "\n");
 
-let adapter: PlaywrightHarvesterAdapter | null = null;
+const adapter = PlaywrightHarvesterAdapter.init(logger, workDir);
+/** Captures in progress, so a cancel can reach them and closing can wait for them. */
+const running = new Map<string, Fiber.Fiber<void>>();
 
-const handle = async (request: RunnerRequest): Promise<RunnerResponse> => {
-  adapter ??= PlaywrightHarvesterAdapter.init(logger, workDir);
-  const captured = await adapter.capture(request.url, (progress) => {
-    process.stdout.write(JSON.stringify({ id: request.id, progress }) + "\n");
-  });
-  if (captured._tag === "Err") return { id: request.id, result: { _tag: "Err", error: toWire(captured.error) } };
-
-  const { snapshot, paths, diagnostics } = captured.value;
-  return {
-    id: request.id,
-    result: {
-      _tag: "Ok",
-      value: { snapshot: { ...snapshot, timestamp: snapshot.timestamp.toISOString() }, paths, diagnostics },
-    },
-  };
-};
+const handle = (id: string, url: string) =>
+  adapter.capture(url, (progress) => send({ id, progress })).pipe(
+    Effect.map(({ snapshot, paths, diagnostics }) =>
+      send({ id, result: { _tag: "Ok", value: { snapshot: { ...snapshot, timestamp: snapshot.timestamp.toISOString() }, paths, diagnostics } } }),
+    ),
+    Effect.catch((error) => Effect.sync(() => send({ id, result: { _tag: "Err", error: toWire(error) } }))),
+    // a bug rather than a failed page: still answered, so the server is not left waiting
+    Effect.catchDefect((cause) =>
+      Effect.sync(() => send({ id, result: { _tag: "Err", error: toWire(new DomExtractionFailed({ url, detail: detailOf(cause) })) } })),
+    ),
+    Effect.asVoid,
+  );
 
 const lines = createInterface({ input: process.stdin });
-const inflight = new Set<Promise<void>>();
 
 lines.on("line", (line) => {
   if (!line.trim()) return;
-  const job = (async () => {
-    let request: RunnerRequest;
-    try {
-      request = JSON.parse(line) as RunnerRequest;
-    } catch {
-      logger.error("Unreadable request", { line: line.slice(0, 200) });
-      return;
-    }
-    try {
-      process.stdout.write(JSON.stringify(await handle(request)) + "\n");
-    } catch (cause) {
-      const error = new DomExtractionFailed({ url: request.url, detail: detailOf(cause) });
-      process.stdout.write(JSON.stringify({ id: request.id, result: { _tag: "Err", error: toWire(error) } }) + "\n");
-    }
-  })().finally(() => void inflight.delete(job));
-  inflight.add(job);
+  let request: RunnerRequest;
+  try {
+    request = readRequest(line);
+  } catch {
+    logger.error("Unreadable request", { line: line.slice(0, 200) });
+    return;
+  }
+  if (request.type === "cancel") {
+    const fiber = running.get(request.id);
+    // interrupting closes the capture's browser context; nothing is sent back
+    if (fiber) Effect.runFork(Fiber.interrupt(fiber));
+    return;
+  }
+  const { id, url } = request;
+  const fiber = Effect.runFork(handle(id, url));
+  running.set(id, fiber);
+  fiber.addObserver(() => void running.delete(id));
 });
 
 // the server closed our stdin: finish what is running, close the browser, leave
 lines.on("close", async () => {
-  await Promise.allSettled([...inflight]);
-  await adapter?.close();
+  await Effect.runPromise(Fiber.awaitAll([...running.values()]));
+  await adapter.close();
   process.exit(0);
 });

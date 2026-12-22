@@ -1,19 +1,18 @@
+import { Schema } from "effect";
 import type { HarvestDiagnostics, SignalProfile } from "@core/domain/types";
-import type { HarvestError } from "@core/errors/harvest";
-import type { CaptureProgress } from "@core/domain/progress";
+import { HarvestError } from "@core/errors/harvest";
 
 /**
  * The messages between the server (Bun) and the capture runner (Node).
  * One JSON object per line in each direction. The runner exists because
  * Playwright cannot drive a browser from inside Bun on every platform.
  */
-export interface RunnerRequest {
-  readonly id: string;
-  readonly url: string;
-}
-
-/** A harvest error as it crosses the process boundary, encoded with the HarvestError schema. */
-export type WireHarvestError = (typeof HarvestError)["Encoded"];
+export const RunnerRequest = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("capture"), id: Schema.String, url: Schema.String }),
+  /** Stop a capture; the runner sends nothing back for it. */
+  Schema.Struct({ type: Schema.Literal("cancel"), id: Schema.String }),
+]);
+export type RunnerRequest = typeof RunnerRequest.Type;
 
 export interface WireCaptureSuccess {
   readonly snapshot: {
@@ -30,14 +29,17 @@ export interface WireCaptureSuccess {
   readonly diagnostics: HarvestDiagnostics;
 }
 
-/** Sent while a capture runs, before its response. */
-export interface RunnerProgress {
-  readonly id: string;
-  readonly progress: CaptureProgress;
-}
-
-export type RunnerMessage = RunnerResponse | RunnerProgress;
-
-export type RunnerResponse =
-  | { readonly id: string; readonly result: { readonly _tag: "Ok"; readonly value: WireCaptureSuccess } }
-  | { readonly id: string; readonly result: { readonly _tag: "Err"; readonly error: WireHarvestError } };
+/**
+ * Progress while a capture runs, then its result. The envelope and the error are
+ * decoded; the progress and success payloads are built by this same code base.
+ */
+export const RunnerMessage = Schema.Union([
+  Schema.Struct({ id: Schema.String, progress: Schema.Unknown }),
+  Schema.Struct({
+    id: Schema.String,
+    result: Schema.Union([
+      Schema.Struct({ _tag: Schema.Literal("Ok"), value: Schema.Unknown }),
+      Schema.Struct({ _tag: Schema.Literal("Err"), error: HarvestError }),
+    ]),
+  }),
+]);

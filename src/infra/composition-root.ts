@@ -1,12 +1,13 @@
 import { mkdirSync } from "fs";
 import path from "path";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { Env } from "@config/env";
-import type { IAIService, ILogger } from "@core/domain/ports";
+import type { IAIService, IHarvester, ILogger } from "@core/domain/ports";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-library.usecase";
-import { createSubprocessHarvester } from "@infra/external/subprocess-harvester";
+import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
 import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
 import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
@@ -25,6 +26,8 @@ import { createFailureRepository } from "@infra/sqlite/failure-repository";
 
 /** Cosine similarity a capture needs, when it matches by meaning alone, to count as a search result. */
 const DEFAULT_MIN_VECTOR_SCORE = 0.3;
+
+class Harvester extends Context.Service<Harvester, IHarvester>()("design-extractor/Harvester") {}
 
 export interface Library {
   readonly db: ReturnType<typeof openDatabase>;
@@ -62,9 +65,6 @@ export const createLibrary = (
   const failures = createFailureRepository(db);
   const captures = createCaptureRepository(db, blobs);
 
-  // the browser runs in a Node child process, started on the first capture
-  const harvester = createSubprocessHarvester({ workDir, logger });
-
   let models: Promise<IAIService | null> | null = null;
   const getModels = (): Promise<IAIService | null> => {
     models ??= TransformersAIAdapter.init().then((result) => {
@@ -76,9 +76,8 @@ export const createLibrary = (
     return models;
   };
 
-  const captureSite = makeCaptureSite({
+  const captureSiteDeps = {
     db,
-    harvester,
     captures,
     failures,
     quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
@@ -86,39 +85,45 @@ export const createLibrary = (
       const ai = await getModels();
       return ai ? [textEmbeddingProducer(blobs, ai), visualTagsProducer(blobs, ai), visualEmbeddingProducer(blobs, ai)] : [];
     },
-    embedVisual: async (screenshotPath) => {
+    embedVisual: async (screenshotPath: string) => {
       const ai = await getModels();
       const result = ai ? await ai.embedImage(screenshotPath) : null;
       return result?._tag === "Ok" ? result.value : null;
     },
-    warmCards: (asset) => warmCardPictures(blobs, derivedDir, asset),
+    warmCards: (asset: string) => warmCardPictures(blobs, derivedDir, asset),
     logger,
-  });
+  };
+
+  // the browser runs in a Node child process, started on the first capture
+  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir, logger })).pipe(Layer.provide(BunServices.layer));
 
   // the queue starts the jobs an earlier run left, and stops with the runtime
   const runtime = ManagedRuntime.make(
     Layer.effect(
       CaptureQueueService,
-      makeCaptureQueue({
-        db,
-        defaultPages: env.CAPTURE_CONCURRENCY,
-        run: (url, progress) => Effect.promise(() => captureSite(url, progress)),
-        onEvent: options.onJobEvent,
-        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-        // a job given up on is reported, not dropped
-        onInterrupted: (job) =>
-          void failures.save({
-            url: job.url,
-            urlRaw: job.url,
-            attemptedAt: job.createdAt,
-            durationMs: 0,
-            errorType: "Interrupted",
-            cause: "The server stopped before this capture finished",
-            attempts: job.attempts,
-          }),
-        logger,
+      Effect.gen(function* () {
+        const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester });
+        return yield* makeCaptureQueue({
+          db,
+          defaultPages: env.CAPTURE_CONCURRENCY,
+          run: (url, progress) => Effect.promise(() => captureSite(url, progress)),
+          onEvent: options.onJobEvent,
+          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+          // a job given up on is reported, not dropped
+          onInterrupted: (job) =>
+            void failures.save({
+              url: job.url,
+              urlRaw: job.url,
+              attemptedAt: job.createdAt,
+              durationMs: 0,
+              errorType: "Interrupted",
+              cause: "The server stopped before this capture finished",
+              attempts: job.attempts,
+            }),
+          logger,
+        });
       }),
-    ),
+    ).pipe(Layer.provide(harvesterLayer)),
   );
   const queue = runtime.runSync(
     Effect.gen(function* () {
@@ -153,8 +158,8 @@ export const createLibrary = (
     search,
     derivedDir,
     shutdown: async () => {
+      // the queue stops first, then the runner it was using
       await runtime.dispose();
-      await harvester.close();
       db.close();
     },
   };
