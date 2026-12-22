@@ -46,7 +46,11 @@ publish = (event) => void server.publish(JOBS_TOPIC, JSON.stringify({ type: "job
 publishProgress = (jobId, progress) =>
   void server.publish(JOBS_TOPIC, JSON.stringify({ type: progress.stage === "frame" ? "frame" : "progress", jobId, ...progress }));
 
+let stopping = false;
 const stop = async () => {
+  // a second Ctrl+C does not wait
+  if (stopping) process.exit(1);
+  stopping = true;
   server.stop();
   await library.shutdown();
   process.exit(0);

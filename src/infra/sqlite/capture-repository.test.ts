@@ -17,7 +17,7 @@ describe("CaptureRepository", () => {
     const db = openDatabase(":memory:");
     const blobs = createFileBlobStore(path.join(dir, "blobs"));
 
-    const res = await createCaptureRepository(db, blobs).save({
+    const res = await Effect.runPromise(createCaptureRepository(db, blobs).save({
       screenshotPath: shot,
       snapshot: {
         id: "c1",
@@ -37,8 +37,8 @@ describe("CaptureRepository", () => {
           bodyFont: { family: null, weight: null },
         },
       },
-    });
-    expect(res._tag).toBe("Ok");
+    }));
+    expect(res.id).toBe("c1");
     expect(db.query("SELECT COUNT(*) n FROM captures").get()).toEqual({ n: 1 });
 
     const stats = await Effect.runPromise(reprocessEnrichments(db, designDescriptionProducer(blobs)));

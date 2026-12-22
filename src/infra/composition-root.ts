@@ -106,7 +106,7 @@ export const createLibrary = (
         return yield* makeCaptureQueue({
           db,
           defaultPages: env.CAPTURE_CONCURRENCY,
-          run: (url, progress) => Effect.promise(() => captureSite(url, progress)),
+          run: captureSite,
           onEvent: options.onJobEvent,
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
           // a job given up on is reported, not dropped

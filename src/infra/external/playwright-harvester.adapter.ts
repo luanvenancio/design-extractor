@@ -33,7 +33,7 @@ const launchBrowser = async (logger: ILogger): Promise<Browser> => {
   let lastError: unknown;
   for (const options of attempts) {
     try {
-      const browser = await chromium.launch({ headless: true, ...options });
+      const browser = await chromium.launch({ headless: true, handleSIGINT: false, ...options });
       logger.info("Browser started", { browser: options.channel ?? "playwright-chromium", version: browser.version() });
       return browser;
     } catch (cause) {

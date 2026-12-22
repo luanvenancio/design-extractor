@@ -43,6 +43,9 @@ const handle = (id: string, url: string) =>
     Effect.asVoid,
   );
 
+// Ctrl+C reaches this process too. The server decides when to stop: it cancels, then closes stdin.
+process.on("SIGINT", () => {});
+
 const lines = createInterface({ input: process.stdin });
 
 lines.on("line", (line) => {

@@ -33,7 +33,7 @@ const build = async () => {
     .jpeg()
     .toFile(shot);
 
-  const saved = await createCaptureRepository(db, blobs).save({
+  const saved = await Effect.runPromise(createCaptureRepository(db, blobs).save({
     snapshot: {
       id: "cap-1",
       url: "https://www.acme.example/pricing/?utm_source=x",
@@ -62,9 +62,8 @@ const build = async () => {
     httpStatus: 200,
     status: "partial",
     degradedReasons: ["no_h1"],
-  });
-  if (saved._tag === "Err") throw saved.error.cause;
-  const row = { id: "cap-1", url: saved.value.url, dom_asset: saved.value.domAsset, screenshot_asset: saved.value.screenshotAsset };
+  }));
+  const row = { id: "cap-1", url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
   await produceFor(db, row, designDescriptionProducer(blobs));
   await produceFor(db, row, colorPaletteProducer(blobs));
   indexCapture(db, "cap-1");

@@ -131,6 +131,32 @@ describe("capture queue", () => {
     expect(second.started).toEqual([A]);
   });
 
+  it("a cancel that arrives after the capture was stored ends done, not cancelled", async () => {
+    const scope = Scope.makeUnsafe();
+    open.push(scope);
+    const events: JobEvent[] = [];
+    const queue = await Effect.runPromise(
+      makeCaptureQueue({
+        db: openDatabase(":memory:"),
+        defaultPages: 1,
+        logger: silent,
+        onEvent: (e) => events.push(e),
+        onInterrupted: () => {},
+        run: (_url, _progress, settled) =>
+          Effect.uninterruptible(
+            Effect.sleep("30 millis").pipe(
+              Effect.map((): JobOutcome => ({ kind: "capture", id: "c" })),
+              Effect.tap((outcome) => Effect.sync(() => settled(outcome))),
+            ),
+          ),
+      }).pipe(Scope.provide(scope)),
+    );
+    const [job] = await Effect.runPromise(queue.enqueue([A]));
+    await tick();
+    await Effect.runPromise(queue.cancel(job!.jobId));
+    expect(events.map((e) => e.state)).toEqual(["queued", "running", "done"]);
+  });
+
   it("a crashed job does not stall the queue", async () => {
     const db = openDatabase(":memory:");
     const scope = Scope.makeUnsafe();

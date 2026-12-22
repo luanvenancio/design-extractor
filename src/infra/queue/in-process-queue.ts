@@ -46,7 +46,8 @@ export interface CaptureQueueOptions {
   readonly db: Database;
   /** Pages visited at once, until the user sets another number. */
   readonly defaultPages: number;
-  readonly run: (url: string, progress: ProgressSink) => Effect.Effect<JobOutcome>;
+  /** `settled` is for a run that stores something and cannot then be taken back by an interrupt. */
+  readonly run: (url: string, progress: ProgressSink, settled: (outcome: JobOutcome) => void) => Effect.Effect<JobOutcome>;
   readonly onEvent: (event: JobEvent) => void;
   /** Steps and live frames of a running job. */
   readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
@@ -93,11 +94,17 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
       emit(job, { state: "cancelled" });
     };
 
-    const runJob = (job: Job) =>
-      Effect.suspend(() => run(job.url, (progress) => onProgress?.(job.id, progress))).pipe(
+    const runJob = (job: Job) => {
+      let stored: JobOutcome | undefined;
+      return Effect.suspend(() => run(job.url, (progress) => onProgress?.(job.id, progress), (outcome) => void (stored = outcome))).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            if (Exit.isSuccess(exit)) return record(job, exit.value);
+            const outcome = Exit.isSuccess(exit) ? exit.value : stored;
+            if (outcome) {
+              cancelling.delete(job.id);
+              return record(job, outcome);
+            }
+            if (Exit.isSuccess(exit)) return;
             if (Cause.hasInterruptsOnly(exit.cause)) return cancelling.delete(job.id) ? cancelled(job) : store.release(job.id);
             // run() reports its own failures as outcomes; reaching here is a bug worth seeing
             logger.error("Capture job crashed", { url: job.url, cause: Cause.pretty(exit.cause) });
@@ -107,6 +114,7 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
         ),
         Effect.catchCause(() => Effect.void),
       );
+    };
 
     const fill = Effect.gen(function* () {
       for (;;) {
