@@ -1,6 +1,7 @@
 // The server's /api and /ws, as the canvas uses them. Shapes mirror
 // src/infra/sqlite/library-queries.ts and src/core/domain/progress.ts; keep them in step.
 import { useCallback, useEffect, useRef, useState } from "react"
+import { inBatches, type CaptureAnswer } from "./links"
 
 export type CaptureStatus = "complete" | "partial" | "blocked"
 export type PageType = "saas" | "brand" | "ecommerce" | "editorial" | "docs" | "portfolio" | "apps" | "other"
@@ -95,13 +96,13 @@ export const fetchSimilar = async (id: string): Promise<Hit[]> => {
   return ((await res.json()) as { data: Hit[] }).data
 }
 
-/** Links to capture: one job each. The server says which links it would not take. */
-export const startCaptures = async (urls: string[]): Promise<{ jobs: { jobId: string; url: string }[]; rejected: string[]; capped: string[] }> => {
-  const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ urls }) })
-  const body = (await res.json().catch(() => ({}))) as { jobs?: { jobId: string; url: string }[]; rejected?: string[]; capped?: string[]; error?: string }
-  if (!res.ok) throw new Error(body.error ?? `The library answered ${res.status}`)
-  return { jobs: body.jobs ?? [], rejected: body.rejected ?? [], capped: body.capped ?? [] }
-}
+/** Links to capture: one job each, however many there are. The server says which links it would not take. */
+export const startCaptures = (urls: string[]) =>
+  inBatches(urls, async (batch) => {
+    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ urls: batch }) })
+    const body = (await res.json().catch(() => ({}))) as Partial<CaptureAnswer>
+    return { ok: res.ok, jobs: body.jobs ?? [], rejected: body.rejected ?? [], capped: body.capped ?? [], error: body.error ?? `The library answered ${res.status}` }
+  })
 
 const failText = async (res: Response) => ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `The library answered ${res.status}`
 

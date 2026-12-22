@@ -5,6 +5,7 @@ import { useState } from "react"
 import { GitCompare, Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { imageBase, type History, type HistoryVersion, type VersionChanges } from "@/lib/api"
 
@@ -90,9 +91,9 @@ function Side({ v, other }: { v: HistoryVersion; other: HistoryVersion }) {
   )
   return (
     <div className="min-w-0 flex-1">
-      <div className="relative h-72 overflow-y-auto rounded-md bg-card shadow-[0_0_0_1px_rgba(255,255,255,0.14)]">
+      <ScrollArea className="h-72 rounded-md bg-card shadow-[0_0_0_1px_rgba(255,255,255,0.14)]">
         <img src={`${imageBase(v.id)}?w=480`} alt={`Capture of ${versionDate(v.capturedAt)}`} className="block w-full" />
-      </div>
+      </ScrollArea>
       <div aria-hidden className="mt-3 flex h-6 overflow-hidden rounded shadow-[0_0_0_1px_rgba(255,255,255,0.09)]">
         {v.palette.map((h) => (
           <i key={h} className="h-full flex-1" style={{ background: h }} />

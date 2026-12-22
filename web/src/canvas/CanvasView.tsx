@@ -1,7 +1,7 @@
 // The infinite canvas: captures in one ungrouped field (or grouped by page type), no
 // dragging, nothing overlaps. React decides WHAT is on the canvas; the Surface decides how
 // it moves and draws.
-import { useLayoutEffect, useEffect, useReducer, useRef, useState } from "react"
+import { useLayoutEffect, useEffect, useReducer, useRef, useState, type ReactNode } from "react"
 import { Layers, LayoutGrid, Minus, Plus } from "lucide-react"
 import { toast } from "sonner"
 
@@ -16,6 +16,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, startCaptures, titleOf, type Capture, type Failure, type Item, type Job } from "@/lib/api"
+import { fileRefusal } from "@/lib/links"
 import { GROUPS } from "@/lib/groups"
 import { filterOptions, hasFilter, looksLikeUrl, parseLinks, queryLabel, samePage, type Filter } from "@/lib/omni"
 import { showTip } from "@/lib/tips"
@@ -55,7 +56,7 @@ const hintSeen = () => {
   }
 }
 
-export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }: { items: Item[]; jobs: Job[]; loaded: boolean; error: string | null; onJobDone: (jobId: string) => void; onChanged: () => void }) {
+export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, queue }: { items: Item[]; jobs: Job[]; loaded: boolean; error: string | null; onJobDone: (jobId: string) => void; onChanged: () => void; queue?: ((barOpen: boolean) => ReactNode) | undefined }) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const engine = useRef<Surface | null>(null)
@@ -431,11 +432,12 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
     adding.current = true
     dismissHint()
     try {
-      const { jobs: made, rejected, capped } = await startCaptures(links)
+      const { jobs: made, rejected, capped, error } = await startCaptures(links)
       const taken = links.map((_, i) => i).filter((i) => !rejected.includes(links[i]!))
       made.forEach((job, k) => slots.current.set(job.jobId, wanted[taken[k] ?? 0] ?? { before: null }))
-      if (rejected.length) toast(`Not a web link: ${rejected.join(", ")}`)
-      if (capped.length) toast(`${capped.map(hostOf).join(", ")} already has the most versions the library keeps. Delete some from its history first.`)
+      if (error && !rejected.length && !capped.length) toast(error)
+      if (rejected.length) toast(rejected.length > 3 ? `${rejected.length} of those are not web links` : `Not a web link: ${rejected.join(", ")}`)
+      if (capped.length) toast(`${capped.length > 3 ? `${capped.length} addresses` : capped.map(hostOf).join(", ")} already has the most versions the library keeps. Delete some from its history first.`)
       if (made.length > 1) toast(`Capturing ${made.length} links`)
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not start the capture. Is the server running?")
@@ -510,7 +512,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
     const onPaste = (e: ClipboardEvent) => {
       const s = engine.current
       if (!s || typing()) return
-      if (e.clipboardData?.files.length) return void toast("Images and videos cannot be added yet. Paste a link instead.")
+      if (e.clipboardData?.files.length) return void toast(fileRefusal([...e.clipboardData.files].map((f) => f.name), "Paste"))
       const [sx, sy] = s.pointer ?? [s.viewport.clientWidth / 2, s.viewport.clientHeight / 2]
       const { links, only } = parseLinks((e.clipboardData?.getData("text") ?? "").trim())
       if (!only) return void toast("The clipboard does not hold a link")
@@ -539,7 +541,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault()
-          if (e.dataTransfer.files.length) return void toast("Images and videos cannot be added yet. Drop a link instead.")
+          if (e.dataTransfer.files.length) return void toast(fileRefusal([...e.dataTransfer.files].map((f) => f.name), "Drop"))
           const dropped = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "").replace(/^#.*$/gm, "")
           const { links, only } = parseLinks(dropped)
           if (!only && !looksLikeUrl(dropped.split("\n")[0] ?? "")) return void toast("That is not a link")
@@ -570,6 +572,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
         </div>
 
         <OmniBar
+          {...(queue ? { queue } : {})}
           text={text}
           filter={filter}
           status={{ searching, active: !!results || searching, q: searching ? text.trim() : (results?.q ?? ""), count: resultIds.length, slow: slowNote }}
@@ -663,7 +666,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }:
         </div>
 
         {/* one line, until the person has searched or added a link */}
-        {hint && loaded && nodes.length > 0 && !results && !searching && (
+        {hint && !queue && loaded && nodes.length > 0 && !results && !searching && (
           <p className="pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
             Paste a link with <Kbd>Ctrl V</Kbd> to capture it, or press <Kbd>/</Kbd> to search. <Kbd>?</Kbd> lists the shortcuts.
           </p>
