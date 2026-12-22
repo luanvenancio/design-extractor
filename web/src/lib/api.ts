@@ -130,8 +130,12 @@ export const fetchSitePages = async (id: string): Promise<SitePages> => {
 }
 /** Visits the page once to read its menu ("Find pages"); saves no capture. */
 export const findSitePages = async (id: string): Promise<SitePages> => {
-  const res = await fetch(`/api/captures/${id}/pages`, { method: "POST" })
-  if (!res.ok) throw new Error(await failText(res))
+  const failed = "Could not read the site's menu"
+  // the visit can be long; a dropped connection says no more than the library's own refusal would
+  const res = await fetch(`/api/captures/${id}/pages`, { method: "POST" }).catch(() => {
+    throw new Error(failed)
+  })
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || failed)
   return (await res.json()) as SitePages
 }
 

@@ -16,6 +16,11 @@ const RUNNER_OUT = path.join(RUNNER_OUT_DIR, "capture-runner.mjs");
 
 /** One try, the runner's own three attempts included. */
 const DEADLINE_MS = 210_000;
+/**
+ * A links visit is answered while the browser waits on the request, so it must end well inside
+ * the server's 120 s idle timeout. The runner gives up on its own after 30 s; this is for a runner that hangs.
+ */
+const LINKS_DEADLINE_MS = 45_000;
 const RUNNER_TRIES = 3;
 const CLOSE_WAIT = "5 seconds";
 
@@ -40,6 +45,7 @@ export interface SubprocessHarvesterOptions {
   /** For tests; by default the runner is built and run with Node. */
   readonly command?: readonly [string, ...string[]];
   readonly deadlineMs?: number;
+  readonly linksDeadlineMs?: number;
 }
 
 const decode = Schema.decodeUnknownSync(Schema.fromJsonString(RunnerMessage));
@@ -66,6 +72,9 @@ export const makeSubprocessHarvester = (
   Effect.gen(function* () {
     const { workDir, logger } = options;
     const deadlineMs = options.deadlineMs ?? DEADLINE_MS;
+    const linksDeadlineMs = options.linksDeadlineMs ?? LINKS_DEADLINE_MS;
+    /** Runner failures that were a request running out of time, not a runner lost. */
+    const timeouts = new WeakSet<HarvestError>();
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     // Holds every runner. Forked before the finalizer below is added: finalizers run newest first,
     // so runners are asked to leave before this scope kills what is left.
@@ -186,6 +195,7 @@ export const makeSubprocessHarvester = (
     ): Effect.Effect<A, HarvestError> =>
       Effect.suspend(() => {
         if (runner.dead) return Effect.fail(new RunnerFailed({ url, detail: "The capture runner exited" }));
+        const deadline = type === "links" ? linksDeadlineMs : deadlineMs;
         const id = randomUUID();
         const done = Deferred.makeUnsafe<unknown, HarvestError>();
         runner.waiting.set(id, { url, done, sink });
@@ -193,10 +203,12 @@ export const makeSubprocessHarvester = (
         return Deferred.await(done).pipe(
           Effect.map(read),
           Effect.timeoutOrElse({
-            duration: deadlineMs,
+            duration: deadline,
             orElse: () => {
-              const detail = `The capture runner gave no answer within ${deadlineMs} ms`;
-              return discard(runner, detail).pipe(Effect.andThen(Effect.fail(new RunnerFailed({ url, detail }))));
+              const detail = `The capture runner gave no answer within ${deadline} ms`;
+              const error = new RunnerFailed({ url, detail });
+              timeouts.add(error);
+              return discard(runner, detail).pipe(Effect.andThen(Effect.fail(error)));
             },
           }),
           Effect.onInterrupt(() => Effect.sync(() => send(runner, { type: "cancel", id }))),
@@ -211,20 +223,23 @@ export const makeSubprocessHarvester = (
       }),
     );
 
-    /** First in the shared runner; after a lost runner, again in a runner of its own. */
-    const withRetries = <A>(url: string, use: (runner: Runner) => Effect.Effect<A, HarvestError>): Effect.Effect<A, HarvestError> => {
+    /**
+     * First in the shared runner; after a lost runner, again in a runner of its own.
+     * `afterTimeout: false` stops at a request that ran out of time (a links visit, where the browser is waiting).
+     */
+    const withRetries = <A>(url: string, use: (runner: Runner) => Effect.Effect<A, HarvestError>, afterTimeout = true): Effect.Effect<A, HarvestError> => {
       let tries = 0;
       return Effect.suspend(() => {
         tries += 1;
         if (tries === 1) return sharedRunner(url).pipe(Effect.flatMap(use));
         return Effect.acquireUseRelease(start(url), use, stop);
-      }).pipe(Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" }));
+      }).pipe(Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" && (afterTimeout || !timeouts.has(error)) }));
     };
 
     return {
       capture: (url, onProgress) =>
         withRetries(url, (runner) => ask(runner, "capture", url, onProgress, (value) => fromWire(value as WireCaptureSuccess))),
       links: (url): Effect.Effect<PageLink[], HarvestError> =>
-        withRetries(url, (runner) => ask(runner, "links", url, undefined, (value) => (value as WireLinksSuccess).links)),
+        withRetries(url, (runner) => ask(runner, "links", url, undefined, (value) => (value as WireLinksSuccess).links), false),
     };
   });
