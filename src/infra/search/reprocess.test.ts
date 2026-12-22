@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 import { openDatabase } from "@infra/sqlite/db";
-import { indexCapture, rebuildSearchIndex, reprocessEnrichments, type CaptureRow } from "./reprocess";
+import { indexCapture, produceFor, rebuildSearchIndex, reprocessEnrichments, type CaptureRow } from "./reprocess";
 
 const seedCaptures = (db: ReturnType<typeof openDatabase>) => {
   const now = Date.now();
@@ -111,6 +111,25 @@ describe("reprocessEnrichments", () => {
 
     const capturesStillThere = db.query("SELECT id FROM captures").all();
     expect(capturesStillThere.length).toBe(2);
+  });
+});
+
+describe("produceFor", () => {
+  it("lets two callers make the same result at once: one stores it, the other does not fail", async () => {
+    const db = openDatabase(":memory:");
+    seedCaptures(db);
+    const capture = { id: "c1", url: "https://c1.example", dom_asset: "json:x", screenshot_asset: "png:x" };
+    const producer = {
+      kind: "design_description" as const,
+      producer: "rule-based",
+      producerVersion: "v1",
+      compute: () => Effect.sleep("5 millis").pipe(Effect.as({ text: "same" })),
+    };
+
+    const wrote = await Effect.runPromise(
+      Effect.all([produceFor(db, capture, producer), produceFor(db, capture, producer)], { concurrency: 2 }),
+    );
+    expect(wrote.sort()).toEqual([false, true]);
   });
 });
 
