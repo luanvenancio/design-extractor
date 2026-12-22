@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import { openDatabase } from "@infra/sqlite/db";
 import { collapseByAddress, type AddressHit } from "./collapse-by-address";
@@ -17,7 +18,7 @@ describe("collapseByAddress", () => {
     insert(db, "a3", "https://a.com");
     insert(db, "b1", "https://b.com");
 
-    const out = collapseByAddress(db, [hit("a2", 0.9), hit("b1", 0.8), hit("a1", 0.7), hit("a3", 0.1)]);
+    const out = Effect.runSync(collapseByAddress(db, [hit("a2", 0.9), hit("b1", 0.8), hit("a1", 0.7), hit("a3", 0.1)]));
 
     expect(out.map((h) => h.id)).toEqual(["a2", "b1"]);
     expect(out[0]).toMatchObject({ versions: 3, matched: 3 });
@@ -31,7 +32,7 @@ describe("collapseByAddress", () => {
     insert(db, "a2", "https://a.com");
     const failure: AddressHit = { id: "f1", kind: "failure", score: null };
 
-    const out = collapseByAddress(db, [failure, hit("a1", 0.5)]);
+    const out = Effect.runSync(collapseByAddress(db, [failure, hit("a1", 0.5)]));
 
     expect(out[0]).toEqual(failure);
     expect(out[1]).toMatchObject({ id: "a1", versions: 2, matched: 1 });

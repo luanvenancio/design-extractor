@@ -5,28 +5,27 @@
  * one JSON object per line on stdin and stdout.
  */
 import { createInterface } from "node:readline";
-import { Effect, Fiber, Schema } from "effect";
-import type { ILogger } from "@core/domain/ports";
+import { Effect, Fiber, Schema, Tracer } from "effect";
 import { DomExtractionFailed, HarvestError, detailOf } from "@core/errors/harvest";
 import { PlaywrightHarvesterAdapter } from "./playwright-harvester.adapter";
 import { RunnerRequest } from "./capture-protocol";
+import { observability, type Level } from "@infra/observability/observability";
+
+// stdout is the protocol; anything meant for a person goes to stderr
+const layer = observability({ stderr: true, level: (process.env.LOG_LEVEL as Level | undefined) ?? "info" });
+const fork = <A, E>(effect: Effect.Effect<A, E>) => Effect.runFork(Effect.provide(effect, layer));
 
 const workDir = process.env.CAPTURE_WORK_DIR;
 if (!workDir) {
-  console.error("CAPTURE_WORK_DIR is required");
+  await Effect.runPromise(Effect.provide(Effect.logError("CAPTURE_WORK_DIR is required"), layer));
   process.exit(2);
 }
-
-// stdout is the protocol; anything meant for a person goes to stderr
-const write = (level: string) => (message: string, context?: object) =>
-  console.error(JSON.stringify({ level, message, ...context }));
-const logger: ILogger = { info: write("info"), warn: write("warn"), error: write("error"), debug: write("debug") };
 
 const toWire = Schema.encodeSync(HarvestError);
 const readRequest = Schema.decodeUnknownSync(Schema.fromJsonString(RunnerRequest));
 const send = (message: object) => process.stdout.write(JSON.stringify(message) + "\n");
 
-const adapter = PlaywrightHarvesterAdapter.init(logger, workDir);
+const adapter = PlaywrightHarvesterAdapter.init((effect) => void fork(effect), workDir);
 /** Captures and links visits in progress, so a cancel can reach them and closing can wait for them. */
 const running = new Map<string, Fiber.Fiber<void>>();
 
@@ -59,7 +58,7 @@ lines.on("line", (line) => {
   try {
     request = readRequest(line);
   } catch {
-    logger.error("Unreadable request", { line: line.slice(0, 200) });
+    fork(Effect.logError("Unreadable request").pipe(Effect.annotateLogs({ line: line.slice(0, 200) })));
     return;
   }
   if (request.type === "cancel") {
@@ -68,8 +67,9 @@ lines.on("line", (line) => {
     if (fiber) Effect.runFork(Fiber.interrupt(fiber));
     return;
   }
-  const { type, id, url } = request;
-  const fiber = Effect.runFork(handle(type, id, url));
+  const { type, id, url, trace } = request;
+  const job = handle(type, id, url).pipe(Effect.annotateLogs({ url }));
+  const fiber = fork(trace ? job.pipe(Effect.withParentSpan(Tracer.externalSpan(trace))) : job);
   running.set(id, fiber);
   fiber.addObserver(() => void running.delete(id));
 });

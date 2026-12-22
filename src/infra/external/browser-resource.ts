@@ -27,5 +27,5 @@ export const acquireScoped = <T>(
       try: resource.acquire,
       catch: onFailure,
     }),
-    (value) => Effect.promise(() => resource.release(value)).pipe(Effect.catchCause(() => Effect.void)),
+    (value) => Effect.promise(() => resource.release(value)).pipe(Effect.catchCause((cause) => Effect.logWarning("Releasing a resource failed", cause))),
   );

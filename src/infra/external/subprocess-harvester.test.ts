@@ -3,30 +3,30 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Effect, Exit, Fiber, Scope } from "effect";
 import { mkdtempSync, readdirSync } from "fs";
 import { tmpdir } from "os";
+import { recordLogs } from "@infra/observability/testing";
 import path from "path";
 import { makeSubprocessHarvester } from "./subprocess-harvester";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
+const quiet = recordLogs().layer;
 const open: Scope.Closeable[] = [];
 afterEach(async () => {
   for (const scope of open.splice(0)) await Effect.runPromise(Scope.close(scope, Exit.void));
 });
 
-const setup = async (deadlineMs?: number, linksDeadlineMs?: number) => {
+const setup = async (deadlineMs?: number, layer = quiet, linksDeadlineMs?: number) => {
   const workDir = mkdtempSync(path.join(tmpdir(), "runner-"));
   const scope = Scope.makeUnsafe();
   open.push(scope);
   const harvester = await Effect.runPromise(
     makeSubprocessHarvester({
       workDir,
-      logger: silent,
       command: ["node", path.join(import.meta.dir, "fixtures", "fake-runner.mjs")],
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
       ...(linksDeadlineMs === undefined ? {} : { linksDeadlineMs }),
-    }).pipe(Scope.provide(scope), Effect.provide(BunServices.layer)),
+    }).pipe(Scope.provide(scope), Effect.provide(BunServices.layer), Effect.provide(layer)),
   );
-  const capture = (url: string) => Effect.runPromise(harvester.capture(url));
-  const failure = (url: string) => Effect.runPromise(Effect.flip(harvester.capture(url)));
+  const capture = (url: string) => Effect.runPromise(harvester.capture(url).pipe(Effect.provide(quiet)));
+  const failure = (url: string) => Effect.runPromise(Effect.flip(harvester.capture(url)).pipe(Effect.provide(quiet)));
   return { workDir, scope, harvester, capture, failure };
 };
 
@@ -91,7 +91,7 @@ describe("subprocess harvester", () => {
 
   it("gives a links visit its own, shorter deadline, tried once", async () => {
     // far under the capture deadline, so the answer must come from the links deadline
-    const t = await setup(60_000, 200);
+    const t = await setup(60_000, quiet, 200);
     const started = performance.now();
     const error = await Effect.runPromise(Effect.flip(t.harvester.links("https://hang.example")));
     expect(error._tag).toBe("RunnerFailed");
@@ -109,5 +109,13 @@ describe("subprocess harvester", () => {
     expect(performance.now() - started).toBeLessThan(4000);
     expect(readdirSync(t.workDir)).toContain("left-cleanly");
     expect((await t.failure("https://ok.example"))._tag).toBe("RunnerFailed");
+  });
+
+  it("does not give the runner's lines the fields of the job that started it", async () => {
+    const logs = recordLogs();
+    const t = await setup(undefined, logs.layer);
+    await Effect.runPromise(t.harvester.capture("https://noisy.example").pipe(Effect.annotateLogs({ jobId: "first" }), Effect.provide(logs.layer)));
+    await until(() => logs.lines.some((l) => l.message === "noise"));
+    expect(logs.lines.find((l) => l.message === "noise")?.annotations).toEqual({ source: "capture-runner" });
   });
 });

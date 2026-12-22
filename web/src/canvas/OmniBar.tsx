@@ -33,8 +33,8 @@ type Props = {
   onCapture: (links: string[]) => void
   onJump: (id: string) => void
   onCommand: (key: string) => void
-  /** Variant harness: the import queue, as part of the panel. */
-  queue?: (barOpen: boolean) => ReactNode
+  /** A large import, as part of the panel. */
+  queue?: (barOpen: boolean, onJump: (id: string) => void) => ReactNode
 }
 
 type Row = { value: string; node: ReactNode; hint?: ReactNode; run: () => void }
@@ -393,7 +393,7 @@ export function OmniBar(p: Props) {
       <Notes p={p} className="mb-2" />
       <div ref={frameRef} className="omni-focus" data-busy={status.searching}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
-          {p.queue?.(open)}
+          {p.queue?.(open, p.onJump)}
           {list}
           {field}
         </Command>

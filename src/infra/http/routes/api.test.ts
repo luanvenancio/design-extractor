@@ -4,12 +4,13 @@ import { tmpdir } from "os";
 import path from "path";
 import sharp from "sharp";
 import { Effect, Scope } from "effect";
-import { makeSearchLibrary } from "@app/usecases/search-library.usecase";
+import { makeSearch } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
 import { colorPaletteProducer, designDescriptionProducer } from "@infra/search/producers";
 import { indexCapture, produceFor } from "@infra/search/reprocess";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { saveLinks } from "@infra/sqlite/site-links";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
@@ -25,7 +26,7 @@ const client = (library: Library) => {
   return { request: (path: string, init?: RequestInit) => handler(new Request("http://x/api" + path, init)) };
 };
 
-const build = async (findLinks: Library["findLinks"] = () => Promise.reject(new Error("no browser in these tests"))) => {
+const build = async (findLinks: Library["findLinks"] = () => Effect.die("no browser in these tests")) => {
   const dir = mkdtempSync(path.join(tmpdir(), "api-"));
   const derivedDir = path.join(dir, "derived");
   mkdirSync(derivedDir);
@@ -72,11 +73,11 @@ const build = async (findLinks: Library["findLinks"] = () => Promise.reject(new 
     degradedReasons: ["no_h1"],
   }));
   const row = { id: "cap-1", url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
-  await produceFor(db, row, designDescriptionProducer(blobs));
-  await produceFor(db, row, colorPaletteProducer(blobs));
-  indexCapture(db, "cap-1");
+  await Effect.runPromise(produceFor(db, row, designDescriptionProducer(blobs)));
+  await Effect.runPromise(produceFor(db, row, colorPaletteProducer(blobs)));
+  Effect.runSync(indexCapture(db, "cap-1"));
 
-  failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 });
+  Effect.runSync(failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 }));
 
   const events: JobEvent[] = [];
   const queue = Effect.runSync(
@@ -85,18 +86,18 @@ const build = async (findLinks: Library["findLinks"] = () => Promise.reject(new 
       defaultPages: 2,
       run: (url) => Effect.succeed({ kind: "failure" as const, id: `f-${url}` }),
       onEvent: (e) => events.push(e),
-      onInterrupted: () => {},
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-    }).pipe(Scope.provide(Scope.makeUnsafe())),
+      onInterrupted: () => Effect.void,
+          }).pipe(Scope.provide(Scope.makeUnsafe())),
   );
   const library: Library = {
     db,
     blobs,
     failures,
     queue,
-    search: makeSearchLibrary({ db, failures, embed: async () => null, minVectorScore: 0.3 }),
+    search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
     findLinks,
+    observability: recordLogs().layer,
     shutdown: async () => {},
   };
   /** Another capture, of any address at any time. */
@@ -296,7 +297,7 @@ describe("api: the pages of a site", () => {
     const { api, library, capture } = await build();
     await capture("cap-2", "https://acme.example/pricing", 1_750_000_000_000);
     await capture("cap-3", "https://blog.acme.example/", 1_600_000_000_000);
-    library.failures.save({ id: "fail-2", url: "https://shop.acme.example/", urlRaw: "https://shop.acme.example", attemptedAt: 1, durationMs: 1, errorType: "NavigationFailed", cause: "x", attempts: 1 });
+    Effect.runSync(library.failures.save({ id: "fail-2", url: "https://shop.acme.example/", urlRaw: "https://shop.acme.example", attemptedAt: 1, durationMs: 1, errorType: "NavigationFailed", cause: "x", attempts: 1 }));
     const byId = async (query: string) => {
       const { data } = (await (await api.request(`/captures${query}`)).json()) as { data: { id: string }[] };
       return Object.fromEntries(data.map((d) => [d.id, d]));
@@ -334,10 +335,12 @@ describe("api: the pages to offer", () => {
     const headers = { "content-type": "application/json" };
     await api.request("/queue", { method: "PATCH", headers, body: JSON.stringify({ paused: true }) });
     await api.request("/captures", { method: "POST", headers, body: JSON.stringify({ urls: ["https://www.acme.example/blog/"] }) });
-    saveLinks(
-      library.db,
-      "cap-1",
-      ["/pricing", "/about", "/docs", "/docs/intro", "/blog", "/careers"].map((p) => ({ href: `https://acme.example${p}`, text: "" })),
+    Effect.runSync(
+      saveLinks(
+        library.db,
+        "cap-1",
+        ["/pricing", "/about", "/docs", "/docs/intro", "/blog", "/careers"].map((p) => ({ href: `https://acme.example${p}`, text: "" })),
+      ),
     );
 
     expect((await (await api.request("/captures/cap-1/pages")).json()) as Pages).toEqual({
@@ -362,10 +365,12 @@ describe("api: finding the pages of an older capture", () => {
 
   it("reads the menu of the capture's page, keeps it and answers with the pages to offer", async () => {
     const asked: string[] = [];
-    const { api, library } = await build(async (url) => {
-      asked.push(url);
-      return [{ href: "https://acme.example/careers", text: "Careers" }];
-    });
+    const { api, library } = await build((url) =>
+      Effect.sync(() => {
+        asked.push(url);
+        return [{ href: "https://acme.example/careers", text: "Careers" }];
+      }),
+    );
     const before = [count(library, "captures"), count(library, "capture_jobs")];
 
     const response = await api.request("/captures/cap-1/pages", { method: "POST" });
@@ -378,7 +383,7 @@ describe("api: finding the pages of an older capture", () => {
   });
 
   it("answers 502 when the menu cannot be read, and keeps the links unread", async () => {
-    const { api } = await build(() => Promise.reject(new NavigationFailed({ url: "https://acme.example/pricing", detail: "HTTP 503" })));
+    const { api } = await build(() => Effect.fail(new NavigationFailed({ url: "https://acme.example/pricing", detail: "HTTP 503" })));
     const response = await api.request("/captures/cap-1/pages", { method: "POST" });
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "Could not read the site's menu" });
@@ -387,7 +392,7 @@ describe("api: finding the pages of an older capture", () => {
 
   it("404s for an unknown capture without visiting anything", async () => {
     let visited = false;
-    const { api } = await build(async () => ((visited = true), []));
+    const { api } = await build(() => Effect.sync(() => ((visited = true), [])));
     expect((await api.request("/captures/missing/pages", { method: "POST" })).status).toBe(404);
     expect(visited).toBe(false);
   });
@@ -395,3 +400,11 @@ describe("api: finding the pages of an older capture", () => {
 
 // keeps the unused-import linter honest about the helper used only for its side effect
 void writeFileSync;
+
+describe("api with a broken database", () => {
+  it("answers 500, as before", async () => {
+    const ctx = await build();
+    ctx.library.db.run("DROP TABLE search_fts");
+    expect((await ctx.api.request("/search?q=anything")).status).toBe(500);
+  });
+});

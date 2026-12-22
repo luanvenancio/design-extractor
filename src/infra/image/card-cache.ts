@@ -1,3 +1,5 @@
+import { Effect } from "effect";
+import { StorageError } from "@core/errors/domain";
 import { promises as fs } from "fs";
 import path from "path";
 import type { BlobStore } from "@infra/sqlite/blob-store";
@@ -10,17 +12,20 @@ export const WARM_WIDTHS: readonly CardWidth[] = [120, 240];
 const fileSafe = (asset: string) => asset.replace(/[^a-z0-9.]+/gi, "-");
 
 /** The picture a card shows at one width: read from the library's derived folder, or made and kept there. */
-export const cachedCardPicture = async (blobs: BlobStore, derivedDir: string, asset: string, width: CardWidth): Promise<Buffer> => {
-  const cached = path.join(derivedDir, `${fileSafe(asset)}.c${width}.jpg`);
-  try {
-    return await fs.readFile(cached);
-  } catch {
-    const bytes = await cardPicture(blobs.pathFor(asset), width);
-    await fs.writeFile(cached, bytes);
-    return bytes;
-  }
-};
+export const cachedCardPicture = (blobs: BlobStore, derivedDir: string, asset: string, width: CardWidth): Effect.Effect<Buffer, StorageError> =>
+  Effect.tryPromise({
+    catch: (cause) => new StorageError({ operation: "cards.picture", cause }),
+    try: async () => {
+      const cached = path.join(derivedDir, `${fileSafe(asset)}.c${width}.jpg`);
+      try {
+        return await fs.readFile(cached);
+      } catch {
+        const bytes = await cardPicture(blobs.pathFor(asset), width);
+        await fs.writeFile(cached, bytes);
+        return bytes;
+      }
+    },
+  });
 
-export const warmCardPictures = async (blobs: BlobStore, derivedDir: string, asset: string): Promise<void> => {
-  for (const width of WARM_WIDTHS) await cachedCardPicture(blobs, derivedDir, asset, width);
-};
+export const warmCardPictures = (blobs: BlobStore, derivedDir: string, asset: string): Effect.Effect<void, StorageError> =>
+  Effect.forEach(WARM_WIDTHS, (width) => cachedCardPicture(blobs, derivedDir, asset, width), { discard: true });

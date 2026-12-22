@@ -1,7 +1,7 @@
 // The infinite canvas: captures in one ungrouped field (or grouped by page type), no
 // dragging, nothing overlaps. React decides WHAT is on the canvas; the Surface decides how
 // it moves and draws.
-import { useLayoutEffect, useEffect, useReducer, useRef, useState, type ReactNode } from "react"
+import { useLayoutEffect, useEffect, useReducer, useRef, useState } from "react"
 import { Layers, LayoutGrid, Minus, Plus } from "lucide-react"
 import { toast } from "sonner"
 
@@ -11,6 +11,7 @@ import { OmniBar, type JumpItem } from "./OmniBar"
 import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
 import { CaptureCard, FailedCard, GeneratingCard, captureRatio } from "@/components/cards"
 import { CapturePanel } from "@/components/CapturePanel"
+import { ImportStatus } from "@/components/ImportStatus"
 import { versionDate } from "@/components/VersionHistory"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -19,6 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, startCaptures, titleOf, type Capture, type Failure, type Item, type Job } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
 import { GROUPS } from "@/lib/groups"
+import { CARDS_UP_TO, useImport } from "@/lib/use-import"
 import { filterOptions, hasFilter, looksLikeUrl, parseLinks, queryLabel, samePage, type Filter } from "@/lib/omni"
 import { showTip } from "@/lib/tips"
 
@@ -57,7 +59,17 @@ const hintSeen = () => {
   }
 }
 
-export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, queue }: { items: Item[]; jobs: Job[]; loaded: boolean; error: string | null; onJobDone: (jobId: string) => void; onChanged: () => void; queue?: ((barOpen: boolean) => ReactNode) | undefined }) {
+const NO_JOBS: Job[] = []
+
+export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJobDone, onChanged }: { items: Item[]; jobs: Job[]; connected: boolean; loaded: boolean; error: string | null; onJobDone: (jobId: string) => void; onChanged: () => void }) {
+  // a large import is told by the search bar; its links do not become cards
+  const [sending, setSending] = useState(0)
+  const [importOpen, setImportOpen] = useState(false)
+  const imp = useImport(items, allJobs, connected, sending)
+  const jobs = imp ? NO_JOBS : allJobs
+  useEffect(() => {
+    if (imp) for (const j of allJobs) if (j.state !== "queued" && j.state !== "running") onJobDone(j.id)
+  })
   const viewportRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const engine = useRef<Surface | null>(null)
@@ -455,6 +467,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       return { before: slot ? (ungrouped[slot.index] ?? null) : null, col: slot?.col }
     })
     adding.current = true
+    setSending(links.length)
     dismissHint()
     try {
       const { jobs: made, rejected, capped, error } = await startCaptures(links)
@@ -463,13 +476,14 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       if (error && !rejected.length && !capped.length) toast(error)
       if (rejected.length) toast(rejected.length > 3 ? `${rejected.length} of those are not web links` : `Not a web link: ${rejected.join(", ")}`)
       if (capped.length) toast(`${capped.length > 3 ? `${capped.length} addresses` : capped.map(hostOf).join(", ")} already has the most versions the library keeps. Delete some from its history first.`)
-      if (made.length > 1) toast(`Capturing ${made.length} links`)
+      if (made.length > 1 && made.length <= CARDS_UP_TO) toast(`Capturing ${made.length} links`)
       return made.length > 0
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not start the capture. Is the server running?")
       return false
     } finally {
       adding.current = false
+      setSending(0)
       bump()
     }
   }
@@ -513,9 +527,10 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   }
   live.current = { select, step, clearSearch, addLinks, selected, searchActive: !!results || searching }
   const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
-  // the panel reads the site's other pages again when its saved captures or open jobs change
+  // the panel reads the site's other pages again when its saved captures or open jobs change;
+  // every job, a large import's included, which has no cards but still takes the addresses it holds
   const panelSite = panelItem?.kind === "capture" ? panelItem.site : null
-  const siteKey = panelSite == null ? "" : [...items.flatMap((it) => (it.kind === "capture" && it.site === panelSite ? [it.id] : [])), ...jobs.flatMap((j) => (j.site === panelSite && (j.state === "queued" || j.state === "running") ? [j.id] : []))].join(",")
+  const siteKey = panelSite == null ? "" : [...items.flatMap((it) => (it.kind === "capture" && it.site === panelSite ? [it.id] : [])), ...allJobs.flatMap((j) => (j.site === panelSite && (j.state === "queued" || j.state === "running") ? [j.id] : []))].join(",")
   useEffect(() => engine.current?.select(selected), [selected])
 
   // ---------- keys, paste, drop ----------
@@ -611,7 +626,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
         </div>
 
         <OmniBar
-          {...(queue ? { queue } : {})}
+          {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
           text={text}
           filter={filter}
           status={{ searching, active: !!results || searching, q: searching ? text.trim() : (results?.q ?? ""), count: resultIds.length, slow: slowNote }}
@@ -698,13 +713,13 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
         </div>
 
         {/* one line, until the person has searched or added a link */}
-        {hint && !queue && loaded && nodes.length > 0 && !results && !searching && (
+        {hint && !imp && loaded && nodes.length > 0 && !results && !searching && (
           <p className="pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
             Paste a link with <Kbd>Ctrl V</Kbd> to capture it, or press <Kbd>/</Kbd> to search. <Kbd>?</Kbd> lists the shortcuts.
           </p>
         )}
 
-        {loaded && !nodes.length && (
+        {loaded && !nodes.length && !imp && (
           <div className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
             <h2 className="text-xl font-medium tracking-tight">Paste a link anywhere</h2>
             <p className="mt-1.5 text-muted-foreground">Copy a site's address and press Ctrl+V. You watch it being visited and read, right where you put it. Or type an address in the bar below.</p>

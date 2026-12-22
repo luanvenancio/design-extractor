@@ -9,13 +9,13 @@ import { NavigationFailed, RunnerFailed, type HarvestError } from "@core/errors/
 import { makeCaptureQueue, type JobOutcome } from "@infra/queue/in-process-queue";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { contentHashOf, createCaptureRepository, type CaptureRepository } from "@infra/sqlite/capture-repository";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { deleteCapture, getSitePages } from "@infra/sqlite/library-queries";
 import { readLinks } from "@infra/sqlite/site-links";
 import { makeCaptureSite } from "./capture-site.usecase";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 const URL_A = "https://a.example/";
 /** A capture never reads links on their own; the fakes only need to satisfy the port. */
 const noLinks: Pick<IHarvester, "links"> = { links: () => Effect.die("not used by a capture") };
@@ -67,7 +67,7 @@ const build = async () => {
     };
   };
   const harvester: IHarvester = { ...noLinks, capture: () => Effect.promise(() => visit("cap-1")) };
-  const deps = { db, harvester, captures, failures, quickProducers: [], wakeModels: Effect.void, logger: silent };
+  const deps = { db, harvester, captures, failures, quickProducers: [], wakeModels: Effect.void };
   const count = (table: string) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
   return { db, deps, captures, failures, shot, visit, count };
 };
@@ -91,7 +91,7 @@ describe("capture use case", () => {
     const harvester: IHarvester = { ...noLinks, capture: (url) => Effect.fail(new NavigationFailed({ url, detail: "net::ERR_NAME_NOT_RESOLVED" })) };
     const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester })(URL_A));
     expect(outcome.kind).toBe("failure");
-    expect(t.failures.list().map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
+    expect(Effect.runSync(t.failures.list()).map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
   });
 
   it("interrupting during the visit stores nothing and removes the working file", async () => {
@@ -104,7 +104,7 @@ describe("capture use case", () => {
     const site = makeCaptureSite({
       ...t.deps,
       harvester: { ...noLinks, capture: () => Effect.promise(() => t.visit("cap-2")) },
-      embedVisual: () => new Promise<number[] | null>(() => void (comparing = true)),
+      embedVisual: () => Effect.sync(() => void (comparing = true)).pipe(Effect.andThen(Effect.never)),
     });
     const fiber = Effect.runFork(site(URL_A));
     await until(() => comparing);
@@ -120,10 +120,13 @@ describe("capture use case", () => {
         Effect.sync(() => (saving = true)).pipe(Effect.andThen(Effect.sleep("50 millis")), Effect.andThen(t.captures.save(input))),
     };
     const settled: JobOutcome[] = [];
-    const fiber = Effect.runFork(makeCaptureSite({ ...t.deps, captures })(URL_A, undefined, (o) => settled.push(o)));
+    let woken = 0;
+    const wakeModels = Effect.sync(() => void (woken += 1));
+    const fiber = Effect.runFork(makeCaptureSite({ ...t.deps, captures, wakeModels })(URL_A, undefined, (o) => settled.push(o)));
     await until(() => saving);
     await Effect.runPromise(Fiber.interrupt(fiber));
     expect(settled).toEqual([{ kind: "capture", id: "cap-1" }]);
+    expect(woken).toBe(1);
     expect([t.count("captures"), existsSync(t.shot)]).toEqual([1, false]);
   });
 
@@ -141,7 +144,7 @@ describe("capture use case", () => {
       harvester: { ...noLinks, capture: () => Effect.sync(() => (asked = true)).pipe(Effect.andThen(Deferred.await(answer))) },
     });
     const queue = await Effect.runPromise(
-      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => {}, logger: silent }).pipe(Scope.provide(scope)),
+      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => Effect.void }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     await Effect.runPromise(queue.enqueue([URL_A]));
     await until(() => asked);
@@ -207,7 +210,7 @@ describe("capture use case", () => {
   it("forgets the links of a deleted capture", async () => {
     const t = await build();
     await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) })(URL_A));
-    deleteCapture(t.db, "cap-1");
+    Effect.runSync(deleteCapture(t.db, "cap-1"));
     expect([readLinks(t.db, "cap-1"), t.count("site_links")]).toEqual([null, 0]);
   });
 
@@ -216,11 +219,11 @@ describe("capture use case", () => {
     const old = "https://a.example/old";
     const site = makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", [{ href: old, text: "Old" }]) });
     await Effect.runPromise(site(URL_A));
-    const offered = () => getSitePages(t.db, "cap-1", [])!.candidates.map((c) => c.url);
+    const offered = () => Effect.runSync(getSitePages(t.db, "cap-1", []))!.candidates.map((c) => c.url);
     expect(offered()).toEqual([old]);
     expect((await Effect.runPromise(site(`${old}/`))).kind).toBe("unchanged");
     expect(offered()).toEqual([]);
-    deleteCapture(t.db, "cap-1");
+    Effect.runSync(deleteCapture(t.db, "cap-1"));
     expect(t.count("seen_addresses")).toBe(0);
   });
 

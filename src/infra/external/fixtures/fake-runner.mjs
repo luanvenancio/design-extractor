@@ -35,6 +35,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   // each runner that hangs leaves a marker, so a test can count the tries
   if (url.includes("hang")) return writeFileSync(path.join(dir, `hung-${process.pid}`), "");
   if (url.includes("wait")) return send({ id, progress: { stage: "loading" } });
+  if (url.includes("noisy")) process.stderr.write(JSON.stringify({ level: "INFO", message: "noise" }) + "\n");
   if (url.includes("slow")) return void setTimeout(() => success(id, url), 300);
   success(id, url);
 });

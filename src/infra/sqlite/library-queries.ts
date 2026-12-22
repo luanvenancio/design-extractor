@@ -1,3 +1,6 @@
+import { Effect } from "effect";
+import type { DatabaseError } from "@core/errors/domain";
+import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 import type { CaptureFailure, CaptureStatus, ColorPalettePayload, PageType, SignalsPayload } from "@core/domain/capture";
 import { failureText, reasonText } from "@core/logic/reasons";
@@ -137,8 +140,8 @@ const pagesBySite = (db: Database): ReadonlyMap<string, number> => {
 /** A very high safety cap, for absurd cases only (a loop re-adding one address). Normal use never meets it. */
 export const MAX_VERSIONS = 200;
 
-export const versionCount = (db: Database, url: string): number =>
-  (db.query(`SELECT COUNT(*) AS n FROM captures WHERE url = ?`).get(url) as { n: number }).n;
+export const versionCount = (db: Database, url: string): Effect.Effect<number, DatabaseError> =>
+  query("captures.versionCount", (): number => (db.query(`SELECT COUNT(*) AS n FROM captures WHERE url = ?`).get(url) as { n: number }).n);
 
 export interface ListOptions {
   /** Every version of every address, not just the newest of each. */
@@ -148,7 +151,8 @@ export interface ListOptions {
 }
 
 /** One card per address (the newest capture), newest first. Reads the database only; no blob is opened. */
-export const listCaptures = (db: Database, { all, ids }: ListOptions = {}): CanvasCapture[] => {
+/** Plain, for use inside a `query` that reads more than this. */
+const canvasCaptures = (db: Database, { all, ids }: ListOptions = {}): CanvasCapture[] => {
   const where = ids ? `WHERE c.id IN (${ids.map(() => "?").join(",") || "NULL"})` : all ? "" : `WHERE c.id = ${NEWEST}`;
   const pages = pagesBySite(db);
   return (
@@ -163,25 +167,35 @@ export const listCaptures = (db: Database, { all, ids }: ListOptions = {}): Canv
   ).map((row) => toCanvasCapture(row, pages));
 };
 
+export const listCaptures = (db: Database, options: ListOptions = {}): Effect.Effect<CanvasCapture[], DatabaseError> =>
+  query("captures.listCaptures", () => canvasCaptures(db, options));
+
+export interface SitePages {
+  readonly links: "read" | "unread";
+  readonly saved: readonly { readonly id: string; readonly url: string; readonly title: string }[];
+  readonly candidates: ReturnType<typeof pageCandidates>;
+}
+
 /**
  * The other pages of the site capture `id` is on: the ones stored (newest capture of each address), and the ones its menu
  * links to that are neither stored nor among the `waiting` addresses. Null when there is no such capture.
  */
-export const getSitePages = (db: Database, id: string, waiting: readonly string[]) => {
-  const row = db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null;
-  if (!row) return null;
-  const site = siteKey(row.url);
-  const saved = listCaptures(db)
-    .filter((c) => c.site === site && c.url !== row.url)
-    .map((c) => ({ id: c.id, url: c.url, title: c.title }));
-  const links = readLinks(db, id);
-  // an address is also taken by the one that was asked for, when the page answered from another
-  const stored = db.query(`SELECT url, url_raw FROM captures`).all() as { url: string; url_raw: string }[];
-  const seen = db.query(`SELECT url FROM seen_addresses`).all() as { url: string }[];
-  const asked = [...stored.map((c) => c.url_raw), ...waiting].map((u) => normalizeUrl(u) ?? u);
-  const taken = new Set([...[...stored, ...seen].map((c) => c.url), ...asked]);
-  return { links: links ? ("read" as const) : ("unread" as const), saved, candidates: pageCandidates(row.url, links ?? [], taken) };
-};
+export const getSitePages = (db: Database, id: string, waiting: readonly string[]): Effect.Effect<SitePages | null, DatabaseError> =>
+  query("captures.sitePages", (): SitePages | null => {
+    const row = db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null;
+    if (!row) return null;
+    const site = siteKey(row.url);
+    const saved = canvasCaptures(db)
+      .filter((c) => c.site === site && c.url !== row.url)
+      .map((c) => ({ id: c.id, url: c.url, title: c.title }));
+    const links = readLinks(db, id);
+    // an address is also taken by the one that was asked for, when the page answered from another
+    const stored = db.query(`SELECT url, url_raw FROM captures`).all() as { url: string; url_raw: string }[];
+    const seen = db.query(`SELECT url FROM seen_addresses`).all() as { url: string }[];
+    const asked = [...stored.map((c) => c.url_raw), ...waiting].map((u) => normalizeUrl(u) ?? u);
+    const taken = new Set([...[...stored, ...seen].map((c) => c.url), ...asked]);
+    return { links: links ? "read" : "unread", saved, candidates: pageCandidates(row.url, links ?? [], taken) };
+  });
 
 // ---------- history of one address ----------
 
@@ -249,45 +263,46 @@ export const diffVersions = (older: Plain | undefined, newer: Plain, sameHash: b
 };
 
 /** Every capture of the address that capture `id` belongs to, newest first, each with what changed since the one before. */
-export const getHistory = (db: Database, id: string): History | null => {
-  const row = db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null;
-  if (!row) return null;
-  const rows = db
-    .query(
-      `SELECT c.id, c.url, c.captured_at, c.status, c.screenshot_width, c.screenshot_height, c.capture_scale, c.content_hash,
-              ${LATEST_SIGNALS} AS signals_json,
-              (SELECT payload_json FROM enrichments e WHERE e.capture_id = c.id AND e.kind = 'color_palette' ORDER BY e.created_at DESC LIMIT 1) AS palette_json
-       FROM captures c WHERE c.url = ? ORDER BY c.captured_at DESC, c.rowid DESC`,
-    )
-    .all(row.url) as (CaptureRow & { palette_json: string | null })[];
-
-  const base: Plain[] = rows.map((r) => {
-    const signals = parse<SignalsPayload>(r.signals_json);
-    const palette = parse<ColorPalettePayload>(r.palette_json);
-    return {
-      id: r.id,
-      capturedAt: r.captured_at,
-      status: r.status,
-      title: signals?.title ?? "",
-      width: r.screenshot_width,
-      height: r.screenshot_height,
-      scale: r.capture_scale,
-      palette: (palette?.colors ?? []).slice(0, 8).map((c) => c.hex),
-      headingFont: signals?.headingFont.family ?? null,
-      bodyFont: signals?.bodyFont.family ?? null,
-      pageHeight: signals?.pageHeight ?? null,
-      contentWidth: signals?.mainContentWidth ?? null,
-    };
+export const getHistory = (db: Database, id: string): Effect.Effect<History | null, DatabaseError> =>
+  query("captures.getHistory", (): History | null => {
+    const row = db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null;
+    if (!row) return null;
+    const rows = db
+      .query(
+        `SELECT c.id, c.url, c.captured_at, c.status, c.screenshot_width, c.screenshot_height, c.capture_scale, c.content_hash,
+                ${LATEST_SIGNALS} AS signals_json,
+                (SELECT payload_json FROM enrichments e WHERE e.capture_id = c.id AND e.kind = 'color_palette' ORDER BY e.created_at DESC LIMIT 1) AS palette_json
+         FROM captures c WHERE c.url = ? ORDER BY c.captured_at DESC, c.rowid DESC`,
+      )
+      .all(row.url) as (CaptureRow & { palette_json: string | null })[];
+  
+    const base: Plain[] = rows.map((r) => {
+      const signals = parse<SignalsPayload>(r.signals_json);
+      const palette = parse<ColorPalettePayload>(r.palette_json);
+      return {
+        id: r.id,
+        capturedAt: r.captured_at,
+        status: r.status,
+        title: signals?.title ?? "",
+        width: r.screenshot_width,
+        height: r.screenshot_height,
+        scale: r.capture_scale,
+        palette: (palette?.colors ?? []).slice(0, 8).map((c) => c.hex),
+        headingFont: signals?.headingFont.family ?? null,
+        bodyFont: signals?.bodyFont.family ?? null,
+        pageHeight: signals?.pageHeight ?? null,
+        contentWidth: signals?.mainContentWidth ?? null,
+      };
+    });
+    const versions: HistoryVersion[] = base.map((v, i) => ({
+      ...v,
+      changes: diffVersions(base[i + 1], v, rows[i + 1] !== undefined && rows[i]!.content_hash === rows[i + 1]!.content_hash),
+    }));
+    return { url: row.url, count: versions.length, versions };
   });
-  const versions: HistoryVersion[] = base.map((v, i) => ({
-    ...v,
-    changes: diffVersions(base[i + 1], v, rows[i + 1] !== undefined && rows[i]!.content_hash === rows[i + 1]!.content_hash),
-  }));
-  return { url: row.url, count: versions.length, versions };
-};
 
-/** The note of the site capture `id` belongs to. It is stored on one version and read by all of them. */
-export const noteFor = (db: Database, id: string): string => {
+/** The note of the site capture `id` belongs to, for use inside another query. It is stored on one version and read by all of them. */
+export const noteOf = (db: Database, id: string): string => {
   const row = db
     .query(
       `SELECT a.value FROM annotations a JOIN captures c ON c.id = a.capture_id
@@ -297,32 +312,34 @@ export const noteFor = (db: Database, id: string): string => {
   return row?.value ?? "";
 };
 
+export const noteFor = (db: Database, id: string): Effect.Effect<string, DatabaseError> => query("captures.note", () => noteOf(db, id));
+
 /** Replaces the site's note (empty removes it). Returns the ids of its versions, to re-index; none when there is no such capture. */
-export const setNote = (db: Database, id: string, note: string): string[] =>
-  db.transaction(() => {
-    const ids = (db.query(`SELECT id FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?)`).all(id) as { id: string }[]).map((r) => r.id);
-    if (!ids.length) return ids;
-    db.run(`DELETE FROM annotations WHERE key = 'note' AND capture_id IN (${ids.map(() => "?").join(",")})`, ids);
-    if (note) db.run(`INSERT INTO annotations (capture_id, key, value, created_at) VALUES (?, 'note', ?, ?)`, [id, note, Date.now()]);
-    return ids;
-  })();
+export const setNote = (db: Database, id: string, note: string): Effect.Effect<string[], DatabaseError> =>
+  query("captures.setNote", (): string[] => db.transaction(() => {
+      const ids = (db.query(`SELECT id FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?)`).all(id) as { id: string }[]).map((r) => r.id);
+      if (!ids.length) return ids;
+      db.run(`DELETE FROM annotations WHERE key = 'note' AND capture_id IN (${ids.map(() => "?").join(",")})`, ids);
+      if (note) db.run(`INSERT INTO annotations (capture_id, key, value, created_at) VALUES (?, 'note', ?, ?)`, [id, note, Date.now()]);
+      return ids;
+    })());
 
 /** Removes one capture and everything derived from it. The pictures in the blob store stay: other captures may share them. */
-export const deleteCapture = (db: Database, id: string): boolean =>
-  db.transaction(() => {
-    // the note is about the site: while another version remains, it moves there
-    db.run(
-      `UPDATE OR IGNORE annotations SET capture_id =
-         (SELECT id FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1 ORDER BY captured_at DESC LIMIT 1)
-       WHERE capture_id = ?1 AND key = 'note'
-         AND EXISTS (SELECT 1 FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1)`,
-      [id],
-    );
-    for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets", "site_links", "seen_addresses"]) {
-      db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [id]);
-    }
-    return db.run(`DELETE FROM captures WHERE id = ?`, [id]).changes > 0;
-  })();
+export const deleteCapture = (db: Database, id: string): Effect.Effect<boolean, DatabaseError> =>
+  query("captures.deleteCapture", (): boolean => db.transaction(() => {
+      // the note is about the site: while another version remains, it moves there
+      db.run(
+        `UPDATE OR IGNORE annotations SET capture_id =
+           (SELECT id FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1 ORDER BY captured_at DESC LIMIT 1)
+         WHERE capture_id = ?1 AND key = 'note'
+           AND EXISTS (SELECT 1 FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1)`,
+        [id],
+      );
+      for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets", "site_links", "seen_addresses"]) {
+        db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [id]);
+      }
+      return db.run(`DELETE FROM captures WHERE id = ?`, [id]).changes > 0;
+    })());
 
 export { toCanvasFailure };
 
@@ -333,44 +350,50 @@ const latestPayload = <T>(db: Database, captureId: string, kind: string): T | nu
   return row ? (JSON.parse(row.payload_json) as T) : null;
 };
 
-export const getCaptureDetail = (db: Database, id: string): CaptureDetail | null => {
-  const row = db
-    .query(
-      `SELECT c.*, ${LATEST_SIGNALS} AS signals_json FROM captures c WHERE c.id = ?`,
-    )
-    .get(id) as CaptureRow | null;
-  if (!row) return null;
+export const getCaptureDetail = (db: Database, id: string): Effect.Effect<CaptureDetail | null, DatabaseError> =>
+  query("captures.getCaptureDetail", (): CaptureDetail | null => {
+    const row = db
+      .query(
+        `SELECT c.*, ${LATEST_SIGNALS} AS signals_json FROM captures c WHERE c.id = ?`,
+      )
+      .get(id) as CaptureRow | null;
+    if (!row) return null;
+  
+    const signals = parse<SignalsPayload>(row.signals_json);
+    const reasons = (JSON.parse(row.degraded_reasons) as string[]).map((code) => ({ code, text: reasonText(code) }));
+    const tags = latestPayload<{ tags: string[] }>(db, id, "visual_tags");
+    const description = latestPayload<{ text: string }>(db, id, "design_description");
+  
+    return {
+      id: row.id,
+      url: row.url,
+      urlRaw: row.url_raw,
+      title: signals?.title ?? "",
+      seoDescription: signals?.seoDescription ?? null,
+      capturedAt: row.captured_at,
+      durationMs: row.duration_ms,
+      httpStatus: row.http_status,
+      status: row.status,
+      reasons,
+      pageType: signals?.pageType ?? null,
+      screenshot: { width: row.screenshot_width, height: row.screenshot_height, scale: row.capture_scale },
+      signals,
+      palette: latestPayload<ColorPalettePayload>(db, id, "color_palette"),
+      tags: tags?.tags ?? [],
+      description: description?.text ?? null,
+      note: noteOf(db, id),
+    };
+  });
 
-  const signals = parse<SignalsPayload>(row.signals_json);
-  const reasons = (JSON.parse(row.degraded_reasons) as string[]).map((code) => ({ code, text: reasonText(code) }));
-  const tags = latestPayload<{ tags: string[] }>(db, id, "visual_tags");
-  const description = latestPayload<{ text: string }>(db, id, "design_description");
+/** The capture's address; null when there is no such capture. */
+export const captureUrl = (db: Database, id: string): Effect.Effect<string | null, DatabaseError> =>
+  query("captures.url", (): string | null => (db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null)?.url ?? null);
 
-  return {
-    id: row.id,
-    url: row.url,
-    urlRaw: row.url_raw,
-    title: signals?.title ?? "",
-    seoDescription: signals?.seoDescription ?? null,
-    capturedAt: row.captured_at,
-    durationMs: row.duration_ms,
-    httpStatus: row.http_status,
-    status: row.status,
-    reasons,
-    pageType: signals?.pageType ?? null,
-    screenshot: { width: row.screenshot_width, height: row.screenshot_height, scale: row.capture_scale },
-    signals,
-    palette: latestPayload<ColorPalettePayload>(db, id, "color_palette"),
-    tags: tags?.tags ?? [],
-    description: description?.text ?? null,
-    note: noteFor(db, id),
-  };
-};
-
-export const getScreenshotAsset = (db: Database, id: string): string | null => {
-  const row = db.query(`SELECT screenshot_asset FROM captures WHERE id = ?`).get(id) as { screenshot_asset: string } | null;
-  return row?.screenshot_asset ?? null;
-};
+export const getScreenshotAsset = (db: Database, id: string): Effect.Effect<string | null, DatabaseError> =>
+  query("captures.getScreenshotAsset", (): string | null => {
+    const row = db.query(`SELECT screenshot_asset FROM captures WHERE id = ?`).get(id) as { screenshot_asset: string } | null;
+    return row?.screenshot_asset ?? null;
+  });
 
 export interface FilterQuery {
   readonly type?: string | undefined;
@@ -378,31 +401,33 @@ export interface FilterQuery {
 }
 
 /** Captures matching a filter alone, newest first. No text, so no model is needed. */
-export const filterCaptureIds = (db: Database, { type, status }: FilterQuery): string[] => {
-  const clauses: string[] = [];
-  const params: string[] = [];
-  if (type) {
-    clauses.push("f.page_type = ?");
-    params.push(type);
-  }
-  if (status) {
-    clauses.push("c.status = ?");
-    params.push(status);
-  }
-  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
-  return (
-    db
-      .query(
-        `SELECT c.id FROM captures c LEFT JOIN search_facets f ON f.capture_id = c.id ${where} ORDER BY c.captured_at DESC`,
-      )
-      .all(...params) as { id: string }[]
-  ).map((r) => r.id);
-};
+export const filterCaptureIds = (db: Database, { type, status }: FilterQuery): Effect.Effect<string[], DatabaseError> =>
+  query("captures.filterCaptureIds", (): string[] => {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (type) {
+      clauses.push("f.page_type = ?");
+      params.push(type);
+    }
+    if (status) {
+      clauses.push("c.status = ?");
+      params.push(status);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    return (
+      db
+        .query(
+          `SELECT c.id FROM captures c LEFT JOIN search_facets f ON f.capture_id = c.id ${where} ORDER BY c.captured_at DESC`,
+        )
+        .all(...params) as { id: string }[]
+    ).map((r) => r.id);
+  });
 
-export const captureStatuses = (db: Database, ids: readonly string[]): Map<string, CaptureStatus> => {
-  if (!ids.length) return new Map();
-  const rows = db
-    .query(`SELECT id, status FROM captures WHERE id IN (${ids.map(() => "?").join(",")})`)
-    .all(...ids) as { id: string; status: CaptureStatus }[];
-  return new Map(rows.map((r) => [r.id, r.status]));
-};
+export const captureStatuses = (db: Database, ids: readonly string[]): Effect.Effect<Map<string, CaptureStatus>, DatabaseError> =>
+  query("captures.captureStatuses", (): Map<string, CaptureStatus> => {
+    if (!ids.length) return new Map();
+    const rows = db
+      .query(`SELECT id, status FROM captures WHERE id IN (${ids.map(() => "?").join(",")})`)
+      .all(...ids) as { id: string; status: CaptureStatus }[];
+    return new Map(rows.map((r) => [r.id, r.status]));
+  });

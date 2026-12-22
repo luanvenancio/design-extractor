@@ -4,7 +4,9 @@ import type { EnrichmentKind, FontSignal } from "@core/domain/capture";
 import { DISPOSABLE_INDEX_TABLES, wipeDisposableIndexes } from "@infra/sqlite/schema";
 import { addressWords, facetText, fontStyle, fontText } from "./index-words";
 import { hexToHsl } from "./palette-match";
-import { noteFor } from "@infra/sqlite/library-queries";
+import { noteOf } from "@infra/sqlite/library-queries";
+import { query } from "@infra/sqlite/query";
+import type { AiError, DatabaseError, EnrichmentFailed, StorageError } from "@core/errors/domain";
 
 export interface CaptureRow {
   readonly id: string;
@@ -18,32 +20,41 @@ export interface EnrichmentProducer<TPayload> {
   readonly kind: EnrichmentKind;
   readonly producer: string;
   readonly producerVersion: string;
-  readonly compute: (capture: CaptureRow) => Promise<TPayload>;
+  readonly compute: (capture: CaptureRow) => Effect.Effect<TPayload, ProducerError>;
 }
+
+export type ProducerError = AiError | StorageError | EnrichmentFailed;
 
 /**
  * Runs one producer on one capture and stores the result, unless a row for
  * this exact (capture, kind, producer, producerVersion) already exists.
  * Returns whether it wrote. Shared by the batch reprocess and the capture path.
  */
-export const produceFor = async <TPayload>(
+export const produceFor = <TPayload>(
   db: Database,
   capture: CaptureRow,
   producer: EnrichmentProducer<TPayload>,
-): Promise<boolean> => {
-  const existing = db
-    .query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`)
-    .get(capture.id, producer.kind, producer.producer, producer.producerVersion);
-  if (existing) return false;
+): Effect.Effect<boolean, ProducerError | DatabaseError> =>
+  Effect.gen(function* () {
+    const existing = yield* query("enrichments.find", () =>
+      db
+        .query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`)
+        .get(capture.id, producer.kind, producer.producer, producer.producerVersion),
+    );
+    if (existing) return false;
 
-  const payload = await producer.compute(capture);
-  db.run(
-    `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
-  );
-  return true;
-};
+    const payload = yield* producer.compute(capture);
+    // nothing is stored if, while the producer was working, the capture was deleted or another caller made this result
+    return yield* query(
+      "enrichments.insert",
+      () =>
+        db.run(
+          `INSERT OR IGNORE INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM captures WHERE id = ?1)`,
+          [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
+        ).changes > 0,
+    );
+  });
 
 /**
  * Re-derives one enrichment kind for every capture, without ever reading
@@ -62,9 +73,12 @@ export const reprocessEnrichments = <TPayload>(
   db: Database,
   producer: EnrichmentProducer<TPayload>,
   options?: { readonly concurrency?: number },
-): Effect.Effect<{ readonly processed: number; readonly skipped: number }, never> =>
+): Effect.Effect<{ readonly processed: number; readonly skipped: number }, ProducerError | DatabaseError> =>
   Effect.gen(function* () {
-    const captures = db.query("SELECT id, url, dom_asset, screenshot_asset, status FROM captures").all() as CaptureRow[];
+    const captures = yield* query(
+      "captures.all",
+      () => db.query("SELECT id, url, dom_asset, screenshot_asset, status FROM captures").all() as CaptureRow[],
+    );
 
     let processed = 0;
     let skipped = 0;
@@ -73,7 +87,7 @@ export const reprocessEnrichments = <TPayload>(
       Stream.mapEffect(
         (capture) =>
           Effect.gen(function* () {
-            const wrote = yield* Effect.promise(() => produceFor(db, capture, producer));
+            const wrote = yield* produceFor(db, capture, producer);
             if (!wrote) {
               skipped += 1;
               return;
@@ -93,7 +107,7 @@ export const reprocessEnrichments = <TPayload>(
  * Replaces whatever the index held for it, so it is safe to call again after
  * a new enrichment arrives.
  */
-export const indexCapture = (db: Database, captureId: string): void => {
+const writeIndex = (db: Database, captureId: string): void => {
   for (const table of DISPOSABLE_INDEX_TABLES) db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [captureId]);
 
   const latest = (kind: EnrichmentKind) =>
@@ -123,8 +137,10 @@ export const indexCapture = (db: Database, captureId: string): void => {
     : null;
   const palettePayload = palette ? (JSON.parse(palette.payload_json) as { buckets: string[] }) : null;
   const capture = db.query("SELECT url FROM captures WHERE id = ?").get(captureId) as { url: string } | null;
+  // deleted meanwhile: its old rows are gone above and it gets no new ones
+  if (!capture) return;
 
-  if (description || tags || signals || noteFor(db, captureId)) {
+  if (description || tags || signals || noteOf(db, captureId)) {
     const descriptionPayload = description ? (JSON.parse(description.payload_json) as { text: string }) : null;
     const tagsPayload = tags ? (JSON.parse(tags.payload_json) as { tags: string[] }) : null;
     db.run(
@@ -135,8 +151,8 @@ export const indexCapture = (db: Database, captureId: string): void => {
         signalsPayload?.title ?? "",
         descriptionPayload?.text ?? "",
         (tagsPayload?.tags ?? []).join(", "),
-        noteFor(db, captureId),
-        capture ? addressWords(capture.url) : "",
+        noteOf(db, captureId),
+        addressWords(capture.url),
         fontText(signalsPayload?.headingFont, signalsPayload?.bodyFont),
         facetText(signalsPayload?.pageType ?? null, palettePayload?.buckets?.[0] ?? null),
         signalsPayload?.seoDescription ?? "",
@@ -193,15 +209,20 @@ export const indexCapture = (db: Database, captureId: string): void => {
   }
 };
 
+/** Replaces what the search index holds for one capture. */
+export const indexCapture = (db: Database, captureId: string): Effect.Effect<void, DatabaseError> =>
+  query("index.capture", () => writeIndex(db, captureId));
+
 /**
  * Rebuilds search_fts / search_vectors / search_facets purely from the
  * latest enrichment rows. Never touches captures/enrichments. Safe to call
  * after wiping the index tables entirely, or after reprocessEnrichments
  * added a new producer version for some kind.
  */
-export const rebuildSearchIndex = (db: Database): { readonly indexed: number } => {
-  wipeDisposableIndexes(db);
-  const captureIds = (db.query("SELECT id FROM captures").all() as { id: string }[]).map((r) => r.id);
-  for (const id of captureIds) indexCapture(db, id);
-  return { indexed: captureIds.length };
-};
+export const rebuildSearchIndex = (db: Database): Effect.Effect<{ readonly indexed: number }, DatabaseError> =>
+  query("index.rebuild", () => {
+    wipeDisposableIndexes(db);
+    const captureIds = (db.query("SELECT id FROM captures").all() as { id: string }[]).map((r) => r.id);
+    for (const id of captureIds) writeIndex(db, id);
+    return { indexed: captureIds.length };
+  });

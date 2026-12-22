@@ -48,6 +48,13 @@ flowchart TB
 | `web/src` | Canvas, details panel, search bar. Builds into `public/` |
 | `mcp` | Lets an AI agent read the library |
 
+## How the server is written
+
+- Anything that touches the database, files, models or network returns an Effect with a typed error (`src/core/errors`). Pure rules stay plain functions.
+- SQL is plain `bun:sqlite`, wrapped by `query()` in `src/infra/sqlite/query.ts`: one call per function, so transactions stay whole.
+- The composition root wires layers for the database, models, search, harvester and queue. Shutdown releases the queue, then the browser runner, then the database.
+- Models run one inference at a time. The permit is inside the Models service, so search, the model worker and version comparison all share it.
+
 ## How an import runs
 
 - Every link is a row in `capture_jobs`. A restart or Ctrl+C puts unfinished jobs back in the queue; a job that was running at two unclean stops becomes a failure.

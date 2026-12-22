@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import { openDatabase } from "@infra/sqlite/db";
 import { addressWords, facetText, fontStyle, fontText, fontWords } from "./index-words";
@@ -47,7 +48,7 @@ describe("indexCapture", () => {
       bodyFont: { family: "sohne-var", weight: 400 },
     });
     put("color_palette", { colors: [], buckets: ["dark"], meanLuminance: 0.1 });
-    indexCapture(db, "c1");
+    Effect.runSync(indexCapture(db, "c1"));
 
     const hit = (m: string) => (db.query("SELECT count(*) n FROM search_fts WHERE search_fts MATCH ?").get(m) as { n: number }).n;
     for (const word of ["stripe", "api", "georgia", "serif", "sohne", "docs", "dark", "payments"]) {

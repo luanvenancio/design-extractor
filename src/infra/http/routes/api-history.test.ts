@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import type { Library } from "@infra/composition-root";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { MAX_VERSIONS } from "@infra/sqlite/library-queries";
@@ -14,6 +15,7 @@ const build = () => {
   const library = {
     db,
     failures: createFailureRepository(db),
+    observability: recordLogs().layer,
     queue: { enqueue: (urls: string[]) => Effect.sync(() => urls.map((url) => (queued.push(url), { jobId: `j-${queued.length}`, url }))), status: Effect.succeed({ counts: { queued: 0, running: 0 } }) },
   } as unknown as Library;
   const { handler } = createApiHandler(library);

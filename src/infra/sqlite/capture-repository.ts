@@ -1,3 +1,5 @@
+import { type DatabaseError, StorageError } from "@core/errors/domain";
+import { query } from "./query";
 import type { Database } from "bun:sqlite";
 import { createHash } from "crypto";
 import { promises as fs } from "fs";
@@ -22,10 +24,8 @@ export interface SaveCaptureInput {
   readonly degradedReasons?: readonly string[];
 }
 
-export type DatabaseError = { readonly type: "DatabaseError"; readonly operation: string; readonly cause: unknown };
-
 export interface CaptureRepository {
-  readonly save: (input: SaveCaptureInput) => Effect.Effect<Capture, DatabaseError>;
+  readonly save: (input: SaveCaptureInput) => Effect.Effect<Capture, DatabaseError | StorageError>;
 }
 
 /**
@@ -54,11 +54,15 @@ export const createCaptureRepository = (db: Database, blobs: BlobStore): Capture
     status = "complete",
     degradedReasons = [],
   }) =>
-    Effect.tryPromise({
-      catch: (cause): DatabaseError => ({ type: "DatabaseError", operation: "saveCapture", cause }),
-      try: async () => {
-        const screenshotAsset = await blobs.put(await fs.readFile(screenshotPath), screenshotExtension);
-        const domAsset = await blobs.put(Buffer.from(JSON.stringify(snapshot)), "json");
+    Effect.gen(function* () {
+      const picture = yield* Effect.tryPromise({
+        try: () => fs.readFile(screenshotPath),
+        catch: (cause) => new StorageError({ operation: "captures.readScreenshot", cause }),
+      });
+      const screenshotAsset = yield* blobs.put(picture, screenshotExtension);
+      const domAsset = yield* blobs.put(Buffer.from(JSON.stringify(snapshot)), "json");
+
+      return yield* query("captures.save", () => {
 
         const capture: Capture = {
           id: snapshot.id,
@@ -110,6 +114,6 @@ export const createCaptureRepository = (db: Database, blobs: BlobStore): Capture
         })();
 
         return capture;
-      },
+      });
     }),
 });

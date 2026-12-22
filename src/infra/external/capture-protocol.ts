@@ -8,9 +8,20 @@ import { HarvestError } from "@core/errors/harvest";
  * Playwright cannot drive a browser from inside Bun on every platform.
  */
 export const RunnerRequest = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("capture"), id: Schema.String, url: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("capture"),
+    id: Schema.String,
+    url: Schema.String,
+    /** The server's span, so the runner's spans join its trace. */
+    trace: Schema.optional(Schema.Struct({ traceId: Schema.String, spanId: Schema.String, sampled: Schema.Boolean })),
+  }),
   /** Read the page's menu links; answered with `{ links: PageLink[] }`. */
-  Schema.Struct({ type: Schema.Literal("links"), id: Schema.String, url: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("links"),
+    id: Schema.String,
+    url: Schema.String,
+    trace: Schema.optional(Schema.Struct({ traceId: Schema.String, spanId: Schema.String, sampled: Schema.Boolean })),
+  }),
   /** Stop a capture; the runner sends nothing back for it. */
   Schema.Struct({ type: Schema.Literal("cancel"), id: Schema.String }),
 ]);

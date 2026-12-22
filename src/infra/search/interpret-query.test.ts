@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeSearchLibrary } from "@app/usecases/search-library.usecase";
@@ -95,7 +96,7 @@ const seed = () => {
       bodyFont: { family: opts.heading, weight: 400 },
     });
     put("color_palette", { colors: opts.colors, buckets: [opts.bucket], meanLuminance: 0.5 });
-    indexCapture(db, id);
+    Effect.runSync(indexCapture(db, id));
   };
   capture("stripe-1", "https://docs.stripe.com", "complete", { type: "docs", heading: "Inter Variable", bucket: "dark", colors: [{ hex: "#0a0a0a", share: 0.8 }, { hex: "#8b5cf6", share: 0.05 }] });
   capture("stripe-2", "https://docs.stripe.com", "complete", { type: "docs", heading: "Inter Variable", bucket: "light", colors: [{ hex: "#fafafa", share: 0.9 }] });
@@ -106,7 +107,10 @@ const seed = () => {
 
 describe("search with interpreted words", () => {
   const search = (db: ReturnType<typeof seed>) =>
-    makeSearchLibrary({ db, failures: { list: () => [] } as never, embed: async () => null, minVectorScore: 0.3 });
+    {
+    const run = makeSearchLibrary({ db, failures: { list: () => Effect.succeed([]) } as never, embed: () => Effect.succeed(null), minVectorScore: 0.3 });
+    return (input: Parameters<typeof run>[0]) => Effect.runPromise(run(input));
+  };
 
   it("searches every version of an address and shows one hit per address, with the version counts", async () => {
     const { hits } = await search(seed())({ q: "stripe", limit: 10 });

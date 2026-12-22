@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Effect, Exit, Scope, Semaphore } from "effect";
+import { Effect, Exit, Scope } from "effect";
+import { EnrichmentFailed } from "@core/errors/domain";
 import type { EnrichmentProducer } from "@infra/search/reprocess";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeModelWorker } from "./model-worker";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 const tick = () => Bun.sleep(20);
 const open: Scope.Closeable[] = [];
 afterEach(async () => {
@@ -18,41 +19,46 @@ const insert = (db: ReturnType<typeof openDatabase>, id: string, capturedAt: num
     [id, `https://${id}.example`, `https://${id}.example`, capturedAt],
   );
 
-const setup = async (options: { ids?: string[]; fail?: string; none?: boolean; permit?: Semaphore.Semaphore } = {}) => {
+type Db = ReturnType<typeof openDatabase>;
+const setup = async (
+  options: { ids?: string[]; fail?: string; none?: boolean; during?: (call: string, db: Db, wake: () => void) => void } = {},
+) => {
   const db = openDatabase(":memory:");
   (options.ids ?? []).forEach((id, i) => insert(db, id, i + 1));
+  let poke = () => {};
+  const statements: string[] = [];
+  const prepare = db.query.bind(db);
+  db.query = ((sql: string) => (statements.push(sql), prepare(sql))) as typeof db.query;
   const calls: string[] = [];
-  let active = 0;
-  let peak = 0;
   const producer = (kind: "visual_tags" | "text_embedding"): EnrichmentProducer<unknown> => ({
     kind,
     producer: "fake",
     producerVersion: "v1",
-    compute: async (capture) => {
-      calls.push(`${capture.id}:${kind}`);
-      peak = Math.max(peak, ++active);
-      await Bun.sleep(2);
-      active -= 1;
-      if (options.fail === `${capture.id}:${kind}`) throw new Error("broken");
-      return kind === "visual_tags" ? { tags: ["x"] } : { dimensions: 1, vector: [1] };
-    },
+    compute: (capture) =>
+      Effect.gen(function* () {
+        calls.push(`${capture.id}:${kind}`);
+        options.during?.(`${capture.id}:${kind}`, db, () => poke());
+        yield* Effect.sleep("2 millis");
+        if (options.fail === `${capture.id}:${kind}`) return yield* new EnrichmentFailed({ kind, cause: "broken" });
+        return kind === "visual_tags" ? { tags: ["x"] } : { dimensions: 1, vector: [1] };
+      }),
   });
   const scope = Scope.makeUnsafe();
   open.push(scope);
   const worker = await Effect.runPromise(
     makeModelWorker({
       db,
-      producers: async () => (options.none ? [] : [producer("visual_tags"), producer("text_embedding")]),
-      permit: options.permit ?? Semaphore.makeUnsafe(1),
-      logger: silent,
-    }).pipe(Scope.provide(scope)),
+      producers: Effect.sync(() => (options.none ? [] : [producer("visual_tags"), producer("text_embedding")])),
+    }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
   );
+  poke = () => Effect.runSync(worker.wake);
   const rows = () => (db.query("SELECT COUNT(*) AS n FROM enrichments").get() as { n: number }).n;
   const wake = async () => {
     await Effect.runPromise(worker.wake);
     await tick();
   };
-  return { db, calls, rows, wake, peak: () => peak };
+  const listings = () => statements.filter((s) => s.includes("dom_asset") && s.includes("ORDER BY")).length;
+  return { db, calls, rows, wake, listings };
 };
 
 describe("model worker", () => {
@@ -62,6 +68,49 @@ describe("model worker", () => {
     expect(t.calls).toEqual(["new:visual_tags", "new:text_embedding", "old:visual_tags", "old:text_embedding"]);
     expect(t.rows()).toBe(4);
     expect(t.db.query("SELECT COUNT(*) AS n FROM search_vectors").get()).toEqual({ n: 2 });
+  });
+
+  it("lists what is lacking once per pass, not once per capture", async () => {
+    const t = await setup({ ids: ["a", "b", "c"] });
+    await Bun.sleep(60);
+    expect([t.rows(), t.listings()]).toEqual([6, 1]);
+  });
+
+  it("takes a capture saved during a pass next", async () => {
+    const t = await setup({
+      ids: ["old1", "old2"],
+      during: (call, db, wake) => {
+        if (call !== "old2:visual_tags") return;
+        insert(db, "new", 10);
+        wake();
+      },
+    });
+    await Bun.sleep(60);
+    expect(t.calls.map((c) => c.split(":")[0])).toEqual(["old2", "old2", "new", "new", "old1", "old1"]);
+  });
+
+  it("gives nothing to a capture deleted while another is filled", async () => {
+    const t = await setup({
+      ids: ["gone", "kept"],
+      during: (call, db) => {
+        if (call === "kept:visual_tags") db.run("DELETE FROM captures WHERE id = 'gone'");
+      },
+    });
+    await Bun.sleep(60);
+    expect(t.calls).toEqual(["kept:visual_tags", "kept:text_embedding"]);
+    expect(t.rows()).toBe(2);
+  });
+
+  it("stops working on a capture deleted while it is being filled", async () => {
+    const t = await setup({
+      ids: ["only"],
+      during: (call, db) => {
+        if (call === "only:visual_tags") db.run("DELETE FROM captures WHERE id = 'only'");
+      },
+    });
+    await Bun.sleep(60);
+    expect(t.calls).toEqual(["only:visual_tags"]);
+    expect(t.rows()).toBe(0);
   });
 
   it("picks up a capture after wake", async () => {
@@ -80,16 +129,13 @@ describe("model worker", () => {
     expect(t.rows()).toBe(3);
   });
 
-  it("runs one computation at a time, sharing the permit with other model users", async () => {
-    const permit = Semaphore.makeUnsafe(1);
-    let release = () => {};
-    void Effect.runPromise(permit.withPermits(1)(Effect.promise(() => new Promise<void>((resolve) => (release = resolve)))));
-    const t = await setup({ ids: ["a", "b"], permit });
+  it("indexes a capture that has every result but never reached the index", async () => {
+    const t = await setup({ ids: ["a"] });
     await tick();
-    expect(t.calls).toEqual([]);
-    release();
-    await Bun.sleep(60);
-    expect([t.calls.length, t.peak()]).toEqual([4, 1]);
+    t.db.run("DELETE FROM search_fts");
+    t.db.run(`INSERT INTO enrichments VALUES ('a', 'design_description', 'rule-based', 'v1', 1, '{"text":"blue"}')`);
+    await t.wake();
+    expect(t.db.query("SELECT capture_id FROM search_fts").all()).toEqual([{ capture_id: "a" }]);
   });
 
   it("does nothing when no models load", async () => {
