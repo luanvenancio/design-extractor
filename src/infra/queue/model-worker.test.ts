@@ -61,7 +61,7 @@ const setup = async (
     await Effect.runPromise(worker.wake);
     await tick();
   };
-  const listings = () => statements.filter((s) => s.includes("ORDER BY") && s.includes("FROM captures")).length;
+  const listings = () => statements.filter((s) => s.includes("dom_asset") && s.includes("ORDER BY")).length;
   return { db, calls, rows, wake, listings, peak: () => peak };
 };
 
