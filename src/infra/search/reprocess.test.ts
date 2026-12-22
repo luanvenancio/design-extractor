@@ -87,7 +87,7 @@ describe("reprocessEnrichments", () => {
       }),
     );
 
-    const { indexed } = rebuildSearchIndex(db);
+    const { indexed } = Effect.runSync(rebuildSearchIndex(db));
     expect(indexed).toBe(2);
 
     const fts = db.query("SELECT description FROM search_fts WHERE capture_id = 'c1'").get() as {
@@ -104,7 +104,7 @@ describe("reprocessEnrichments", () => {
     // wipe the index AND the enrichments, then rebuild from captures alone
     // plus a fresh reprocessing pass — captures were never touched.
     db.run("DELETE FROM enrichments");
-    const rebuiltEmpty = rebuildSearchIndex(db);
+    const rebuiltEmpty = Effect.runSync(rebuildSearchIndex(db));
     expect(rebuiltEmpty.indexed).toBe(2); // captures still exist
     const emptyFts = db.query("SELECT * FROM search_fts").all();
     expect(emptyFts.length).toBe(0); // but nothing to index until reprocessed again

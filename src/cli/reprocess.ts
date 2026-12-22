@@ -55,4 +55,4 @@ for (const producer of producers) {
   console.log(`${producer.kind}: processed=${stats.processed} skipped=${stats.skipped}`);
 }
 
-console.log(`index rebuilt: ${rebuildSearchIndex(db).indexed} captures`);
+console.log(`index rebuilt: ${(await Effect.runPromise(rebuildSearchIndex(db))).indexed} captures`);

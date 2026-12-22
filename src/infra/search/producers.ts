@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { synthesizeDesignDescription } from "@core/logic/analysis";
 import type { IModels } from "@core/domain/ports";
-import { EnrichmentFailed, StorageError } from "@core/errors/domain";
+import { EnrichmentFailed } from "@core/errors/domain";
 import type { SignalProfile, SiteSnapshot } from "@core/domain/types";
 import type { ColorPalettePayload, SignalsPayload } from "@core/domain/capture";
 import { deriveSignals, SIGNALS_PRODUCER } from "@core/logic/signals";
@@ -11,7 +11,7 @@ import type { EnrichmentProducer } from "./reprocess";
 
 /** Reads the serialized snapshot back out of the CAS (no live site needed). */
 const readSnapshot = <A>(blobs: BlobStore, kind: string, domAsset: string) =>
-  Effect.tryPromise({ try: () => blobs.get(domAsset), catch: (cause) => new StorageError({ operation: "readSnapshot", cause }) }).pipe(
+  blobs.get(domAsset).pipe(
     Effect.flatMap((bytes) =>
       Effect.try({ try: () => JSON.parse(bytes.toString("utf8")) as A, catch: (cause) => new EnrichmentFailed({ kind, cause }) }),
     ),

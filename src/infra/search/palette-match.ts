@@ -1,3 +1,6 @@
+import { Effect } from "effect";
+import type { DatabaseError } from "@core/errors/domain";
+import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 
 /** Colour arithmetic for matching a query to a capture's palette. Pure, except matchPalette, which reads search_colors. */
@@ -96,33 +99,34 @@ const HEX_MIN_SHARE = 0.004;
  * Captures whose palette has a colour matching every term, with a score:
  * the summed share of the matching colours (a page that is mostly purple outranks one with a purple link).
  */
-export const matchPalette = (db: Database, terms: readonly ColorTerm[]): Map<string, number> => {
-  const rows = db.query("SELECT capture_id, hex, share, hue, sat, light FROM search_colors").all() as {
-    capture_id: string;
-    hex: string;
-    share: number;
-    hue: number;
-    sat: number;
-    light: number;
-  }[];
-
-  let result = null as Map<string, number> | null;
-  for (const term of terms) {
-    const scores = new Map<string, number>();
-    const target = term.kind === "hex" ? hexToLab(term.hex) : null;
-    const rule = term.kind === "name" ? COLOR_RULES[term.name] : undefined;
-    for (const r of rows) {
-      let hit: boolean;
-      if (target) {
-        const lab = hexToLab(r.hex);
-        hit = r.share >= HEX_MIN_SHARE && lab !== null && deltaE(lab, target) <= HEX_MAX_DELTA_E;
-      } else if (rule) {
-        hit = r.share >= rule.minShare && rule.test({ hue: r.hue, sat: r.sat, light: r.light });
-      } else hit = false;
-      if (hit) scores.set(r.capture_id, (scores.get(r.capture_id) ?? 0) + r.share);
+export const matchPalette = (db: Database, terms: readonly ColorTerm[]): Effect.Effect<Map<string, number>, DatabaseError> =>
+  query("search.palette", (): Map<string, number> => {
+    const rows = db.query("SELECT capture_id, hex, share, hue, sat, light FROM search_colors").all() as {
+      capture_id: string;
+      hex: string;
+      share: number;
+      hue: number;
+      sat: number;
+      light: number;
+    }[];
+  
+    let result = null as Map<string, number> | null;
+    for (const term of terms) {
+      const scores = new Map<string, number>();
+      const target = term.kind === "hex" ? hexToLab(term.hex) : null;
+      const rule = term.kind === "name" ? COLOR_RULES[term.name] : undefined;
+      for (const r of rows) {
+        let hit: boolean;
+        if (target) {
+          const lab = hexToLab(r.hex);
+          hit = r.share >= HEX_MIN_SHARE && lab !== null && deltaE(lab, target) <= HEX_MAX_DELTA_E;
+        } else if (rule) {
+          hit = r.share >= rule.minShare && rule.test({ hue: r.hue, sat: r.sat, light: r.light });
+        } else hit = false;
+        if (hit) scores.set(r.capture_id, (scores.get(r.capture_id) ?? 0) + r.share);
+      }
+      const previous: Map<string, number> | null = result;
+      result = previous === null ? scores : new Map([...previous].filter(([id]) => scores.has(id)).map(([id, s]) => [id, s + scores.get(id)!] as [string, number]));
     }
-    const previous: Map<string, number> | null = result;
-    result = previous === null ? scores : new Map([...previous].filter(([id]) => scores.has(id)).map(([id, s]) => [id, s + scores.get(id)!] as [string, number]));
-  }
-  return result ?? new Map();
-};
+    return result ?? new Map();
+  });

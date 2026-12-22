@@ -87,7 +87,7 @@ describe("capture use case", () => {
     const harvester: IHarvester = { capture: (url) => Effect.fail(new NavigationFailed({ url, detail: "net::ERR_NAME_NOT_RESOLVED" })) };
     const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester })(URL_A));
     expect(outcome.kind).toBe("failure");
-    expect(t.failures.list().map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
+    expect(Effect.runSync(t.failures.list()).map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
   });
 
   it("interrupting during the visit stores nothing and removes the working file", async () => {

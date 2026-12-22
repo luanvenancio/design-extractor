@@ -72,9 +72,9 @@ const build = async () => {
   const row = { id: "cap-1", url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
   await Effect.runPromise(produceFor(db, row, designDescriptionProducer(blobs)));
   await Effect.runPromise(produceFor(db, row, colorPaletteProducer(blobs)));
-  indexCapture(db, "cap-1");
+  Effect.runSync(indexCapture(db, "cap-1"));
 
-  failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 });
+  Effect.runSync(failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 }));
 
   const events: JobEvent[] = [];
   const queue = Effect.runSync(
@@ -92,7 +92,7 @@ const build = async () => {
     blobs,
     failures,
     queue,
-    search: makeSearchLibrary({ db, failures, embed: async () => null, minVectorScore: 0.3 }),
+    search: makeSearchLibrary({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
     shutdown: async () => {},
   };
@@ -269,3 +269,11 @@ describe("api: controlling captures", () => {
 
 // keeps the unused-import linter honest about the helper used only for its side effect
 void writeFileSync;
+
+describe("api with a broken database", () => {
+  it("answers 500, as before", async () => {
+    const ctx = await build();
+    ctx.library.db.run("DROP TABLE search_fts");
+    expect((await ctx.api.request("/search?q=anything")).status).toBe(500);
+  });
+});

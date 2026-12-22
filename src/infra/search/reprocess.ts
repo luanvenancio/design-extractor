@@ -4,7 +4,7 @@ import type { EnrichmentKind, FontSignal } from "@core/domain/capture";
 import { DISPOSABLE_INDEX_TABLES, wipeDisposableIndexes } from "@infra/sqlite/schema";
 import { addressWords, facetText, fontStyle, fontText } from "./index-words";
 import { hexToHsl } from "./palette-match";
-import { noteFor } from "@infra/sqlite/library-queries";
+import { noteOf } from "@infra/sqlite/library-queries";
 import { query } from "@infra/sqlite/query";
 import type { AiError, DatabaseError, EnrichmentFailed, StorageError } from "@core/errors/domain";
 
@@ -105,7 +105,7 @@ export const reprocessEnrichments = <TPayload>(
  * Replaces whatever the index held for it, so it is safe to call again after
  * a new enrichment arrives.
  */
-export const indexCapture = (db: Database, captureId: string): void => {
+const writeIndex = (db: Database, captureId: string): void => {
   for (const table of DISPOSABLE_INDEX_TABLES) db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [captureId]);
 
   const latest = (kind: EnrichmentKind) =>
@@ -136,7 +136,7 @@ export const indexCapture = (db: Database, captureId: string): void => {
   const palettePayload = palette ? (JSON.parse(palette.payload_json) as { buckets: string[] }) : null;
   const capture = db.query("SELECT url FROM captures WHERE id = ?").get(captureId) as { url: string } | null;
 
-  if (description || tags || signals || noteFor(db, captureId)) {
+  if (description || tags || signals || noteOf(db, captureId)) {
     const descriptionPayload = description ? (JSON.parse(description.payload_json) as { text: string }) : null;
     const tagsPayload = tags ? (JSON.parse(tags.payload_json) as { tags: string[] }) : null;
     db.run(
@@ -147,7 +147,7 @@ export const indexCapture = (db: Database, captureId: string): void => {
         signalsPayload?.title ?? "",
         descriptionPayload?.text ?? "",
         (tagsPayload?.tags ?? []).join(", "),
-        noteFor(db, captureId),
+        noteOf(db, captureId),
         capture ? addressWords(capture.url) : "",
         fontText(signalsPayload?.headingFont, signalsPayload?.bodyFont),
         facetText(signalsPayload?.pageType ?? null, palettePayload?.buckets?.[0] ?? null),
@@ -205,15 +205,20 @@ export const indexCapture = (db: Database, captureId: string): void => {
   }
 };
 
+/** Replaces what the search index holds for one capture. */
+export const indexCapture = (db: Database, captureId: string): Effect.Effect<void, DatabaseError> =>
+  query("index.capture", () => writeIndex(db, captureId));
+
 /**
  * Rebuilds search_fts / search_vectors / search_facets purely from the
  * latest enrichment rows. Never touches captures/enrichments. Safe to call
  * after wiping the index tables entirely, or after reprocessEnrichments
  * added a new producer version for some kind.
  */
-export const rebuildSearchIndex = (db: Database): { readonly indexed: number } => {
-  wipeDisposableIndexes(db);
-  const captureIds = (db.query("SELECT id FROM captures").all() as { id: string }[]).map((r) => r.id);
-  for (const id of captureIds) indexCapture(db, id);
-  return { indexed: captureIds.length };
-};
+export const rebuildSearchIndex = (db: Database): Effect.Effect<{ readonly indexed: number }, DatabaseError> =>
+  query("index.rebuild", () => {
+    wipeDisposableIndexes(db);
+    const captureIds = (db.query("SELECT id FROM captures").all() as { id: string }[]).map((r) => r.id);
+    for (const id of captureIds) writeIndex(db, id);
+    return { indexed: captureIds.length };
+  });

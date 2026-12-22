@@ -1,3 +1,4 @@
+import { query as dbQuery } from "@infra/sqlite/query";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse, type HttpServerRequest } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
@@ -59,26 +60,31 @@ const searchQuery = (query: { q?: string; type?: string; status?: string; limit?
 };
 type Response400 = { formErrors: string[]; fieldErrors: Record<string, string[]> };
 
+/** A database or storage error becomes a defect, which the server answers with 500. */
+const orFail500 = Effect.orDie;
+
 const captureHandlers = (library: Library) =>
   HttpApiBuilder.group(Api, "captures", (handlers) =>
     handlers
       // everything the canvas lays out, newest first; no pixels. One capture per address (its newest);
       // ?all=1 returns every version, ?ids=a,b only those captures (the older versions a search found).
       .handle("list", ({ query }) =>
-        Effect.gen(function* () {
+        orFail500(
+          Effect.gen(function* () {
           const ids = query.ids;
-          const captures = listCaptures(library.db, { all: query.all === "1", ids: ids ? ids.split(",").filter(Boolean).slice(0, 500) : undefined });
-          const failures = library.failures.list().map(toCanvasFailure);
+          const captures = yield* listCaptures(library.db, { all: query.all === "1", ids: ids ? ids.split(",").filter(Boolean).slice(0, 500) : undefined });
+          const failures = (yield* library.failures.list()).map(toCanvasFailure);
           const data = [...captures, ...(ids ? [] : failures)].sort(
             (a, b) => (b.kind === "capture" ? b.capturedAt : b.attemptedAt) - (a.kind === "capture" ? a.capturedAt : a.attemptedAt),
           );
           const { counts } = yield* library.queue.status;
           return json({ meta: { count: data.length, pending: counts.queued + counts.running }, data });
         }),
-      )
+        ))
       // links to capture: one job each, so several links at once is one request
       .handleRaw("create", ({ request }) =>
-        Effect.gen(function* () {
+        orFail500(
+          Effect.gen(function* () {
           const sent = yield* body(request, CaptureBody);
           if (!sent) return problem("Send { urls: string[] } with 1 to 20 links", 400);
 
@@ -92,88 +98,101 @@ const captureHandlers = (library: Library) =>
           if (!urls.length) return problem("None of those is an http(s) link", 400, { rejected });
 
           // an address at the safety cap takes no more versions
-          const capped = urls.filter((u) => versionCount(library.db, normalizeUrl(u) ?? u) >= MAX_VERSIONS);
+          const counts = yield* Effect.forEach(urls, (u) => versionCount(library.db, normalizeUrl(u) ?? u));
+          const capped = urls.filter((_, i) => counts[i]! >= MAX_VERSIONS);
           const open = urls.filter((u) => !capped.includes(u));
           if (!open.length) return problem(limitText(), 409, { capped, rejected });
 
           const jobs = yield* library.queue.enqueue(open);
           return json({ jobs, rejected, capped }, 202);
         }),
-      )
+        ))
       .handle("search", ({ query }) =>
-        Effect.gen(function* () {
+        orFail500(
+          Effect.gen(function* () {
           const input = searchQuery(query);
           if ("formErrors" in input) return problem("Invalid query", 400, { details: input });
           const started = performance.now();
-          const { hits, interpreted } = yield* Effect.promise(() => library.search(input));
+          const { hits, interpreted } = yield* library.search(input);
           return json({ meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1), interpreted }, data: hits });
         }),
-      )
+        ))
       .handle("detail", ({ params }) =>
-        Effect.sync(() => {
-          const detail = getCaptureDetail(library.db, params.id);
+        orFail500(
+          Effect.gen(function* () {
+          const detail = yield* getCaptureDetail(library.db, params.id);
           return detail ? json(detail) : captureNotFound();
         }),
-      )
+        ))
       // every capture of this capture's address, newest first, each with what changed since the one before
       .handle("history", ({ params }) =>
-        Effect.sync(() => {
-          const history = getHistory(library.db, params.id);
+        orFail500(
+          Effect.gen(function* () {
+          const history = yield* getHistory(library.db, params.id);
           return history ? json({ ...history, limit: MAX_VERSIONS }) : captureNotFound();
         }),
-      )
+        ))
       // one version out of the history (the only version is an ordinary delete)
-      .handle("remove", ({ params }) => Effect.sync(() => (deleteCapture(library.db, params.id) ? noContent() : captureNotFound())))
+      .handle("remove", ({ params }) =>
+        orFail500(
+          deleteCapture(library.db, params.id).pipe(Effect.map((found) => (found ? noContent() : captureNotFound()))),
+        ))
       // why the site is kept, in the user's words; searchable, and never touched by reprocessing
       .handleRaw("note", ({ params, request }) =>
-        Effect.gen(function* () {
+        orFail500(
+          Effect.gen(function* () {
           const sent = yield* body(request, NoteBody);
           const note = sent?.note.trim();
           if (note === undefined || note.length > MAX_NOTE_LENGTH) return problem("Send { note: string } of at most 2000 characters", 400);
-          const ids = setNote(library.db, params.id, note);
+          const ids = yield* setNote(library.db, params.id, note);
           if (!ids.length) return captureNotFound();
-          for (const id of ids) indexCapture(library.db, id);
+          for (const id of ids) yield* indexCapture(library.db, id);
           return json({ note });
         }),
-      )
+        ))
       // the picture a card shows, at one of the zoom widths; made when the capture is saved (the small widths) or on first request, then kept
       .handle("image", ({ params, query }) =>
-        Effect.gen(function* () {
+        orFail500(
+          Effect.gen(function* () {
           const width = Number(query.w ?? 240);
           if (!isCardWidth(width)) return problem(`w must be one of ${CARD_WIDTHS.join(", ")}`, 400);
-          const asset = getScreenshotAsset(library.db, params.id);
+          const asset = yield* getScreenshotAsset(library.db, params.id);
           if (!asset) return captureNotFound();
-          const picture = yield* Effect.promise(() => cachedCardPicture(library.blobs, library.derivedDir, asset, width));
+          const picture = yield* cachedCardPicture(library.blobs, library.derivedDir, asset, width);
           return bytes(new Uint8Array(picture), "image/jpeg");
         }),
-      )
+        ))
       .handle("screenshot", ({ params }) =>
-        Effect.gen(function* () {
-          const asset = getScreenshotAsset(library.db, params.id);
+        orFail500(
+          Effect.gen(function* () {
+          const asset = yield* getScreenshotAsset(library.db, params.id);
           if (!asset) return captureNotFound();
-          const picture = yield* Effect.promise(() => library.blobs.get(asset));
+          const picture = yield* library.blobs.get(asset);
           return bytes(new Uint8Array(picture), asset.startsWith("png:") ? "image/png" : "image/jpeg");
         }),
-      )
+        ))
       // "more like this": the addresses whose screenshot looks closest to this one's, each as its newest capture (the canvas card;
       // `older` and `matchedId` say when an older version is what matched). Block pages never appear. Empty (not an error) while the capture has no image vector yet.
       .handle("similar", ({ params, query }) =>
-        Effect.sync(() => {
-          if (!library.db.query("SELECT 1 FROM captures WHERE id = ?").get(params.id)) return captureNotFound();
+        orFail500(
+          Effect.gen(function* () {
+          const found = yield* dbQuery("captures.exists", () => library.db.query("SELECT 1 FROM captures WHERE id = ?").get(params.id));
+          if (!found) return captureNotFound();
           const asked = Schema.decodeUnknownExit(Limit)(query.limit);
           const limit = Exit.isSuccess(asked) ? asked.value : 24;
           const started = performance.now();
-          const hits = similarAddresses(library.db, params.id, { limit, floor: MIN_SIMILAR_SCORE });
+          const hits = yield* similarAddresses(library.db, params.id, { limit, floor: MIN_SIMILAR_SCORE });
           return json({
             meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1) },
             data: hits.map(({ score, ...h }) => ({ ...h, kind: "capture" as const, score: +score.toFixed(4) })),
           });
         }),
-      )
+        ))
       // the texts of "Send to AI", made here so the panel and the MCP server say the same thing
       .handle("brief", ({ params, query }) =>
-        Effect.sync(() => {
-          const detail = getCaptureDetail(library.db, params.id);
+        orFail500(
+          Effect.gen(function* () {
+          const detail = yield* getCaptureDetail(library.db, params.id);
           if (!detail) return captureNotFound();
           const format = query.format ?? "prompt-build";
           const tokensIn = query.tokens ?? "css";
@@ -191,28 +210,31 @@ const captureHandlers = (library: Library) =>
           if (text === null) return problem("format must be prompt-build, prompt-discuss, design, tokens or record", 400);
           return HttpServerResponse.text(text, { contentType: format === "record" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8" });
         }),
-      )
+        ))
       // a new capture of the same address; the stored one is an original and stays
       .handle("recapture", ({ params }) =>
-        Effect.gen(function* () {
-          const detail = getCaptureDetail(library.db, params.id);
+        orFail500(
+          Effect.gen(function* () {
+          const detail = yield* getCaptureDetail(library.db, params.id);
           if (!detail) return captureNotFound();
-          if (versionCount(library.db, detail.url) >= MAX_VERSIONS) return problem(limitText(), 409);
+          if ((yield* versionCount(library.db, detail.url)) >= MAX_VERSIONS) return problem(limitText(), 409);
           return json({ jobs: yield* library.queue.enqueue([detail.urlRaw]) }, 202);
         }),
-      )
+        ))
       // try a failed address again; the failure is replaced by the new attempt's outcome
       .handle("retry", ({ params }) =>
-        Effect.gen(function* () {
-          const failure = library.failures.get(params.id);
+        orFail500(
+          Effect.gen(function* () {
+          const failure = yield* library.failures.get(params.id);
           if (!failure) return problem("Failure not found", 404);
-          library.failures.remove(failure.id);
+          yield* library.failures.remove(failure.id);
           return json({ jobs: yield* library.queue.enqueue([failure.urlRaw]) }, 202);
         }),
-      )
+        ))
       .handle("removeFailure", ({ params }) =>
-        Effect.sync(() => (library.failures.remove(params.id) ? noContent() : problem("Failure not found", 404))),
-      ),
+        orFail500(
+          library.failures.remove(params.id).pipe(Effect.map((found) => (found ? noContent() : problem("Failure not found", 404)))),
+        )),
   );
 
 const jobHandlers = (library: Library) =>

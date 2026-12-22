@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeSearchLibrary } from "./search-library.usecase";
@@ -19,12 +20,12 @@ describe("search ranking", () => {
     add("half", "onboarding only", [0, 1]);
     const search = makeSearchLibrary({
       db,
-      failures: { list: () => [] } as never,
-      embed: async () => null,
-      embedVisual: async () => [1, 0],
+      failures: { list: () => Effect.succeed([]) } as never,
+      embed: () => Effect.succeed(null),
+      embedVisual: () => Effect.succeed([1, 0]),
       minVectorScore: 0.3,
     });
-    const { hits } = await search({ q: "solves onboarding", limit: 10 });
+    const { hits } = await Effect.runPromise(search({ q: "solves onboarding", limit: 10 }));
     expect(hits.map((h) => h.id)).toEqual(["noted", "lookalike", "half"]);
   });
 });

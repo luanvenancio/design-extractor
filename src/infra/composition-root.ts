@@ -102,7 +102,7 @@ export const createLibrary = (
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
           // a job given up on is reported, not dropped
           onInterrupted: (job) =>
-            void failures.save({
+            Effect.runSync(failures.save({
               url: job.url,
               urlRaw: job.url,
               attemptedAt: job.createdAt,
@@ -110,7 +110,7 @@ export const createLibrary = (
               errorType: "Interrupted",
               cause: "The server stopped before this capture finished",
               attempts: job.attempts,
-            }),
+            })),
           logger,
         });
       }),
@@ -127,8 +127,8 @@ export const createLibrary = (
     failures,
     minVectorScore: DEFAULT_MIN_VECTOR_SCORE,
     minVisualScore: MIN_VISUAL_SCORE,
-    embedVisual: (text) => Effect.runPromise(orNothing(models.embedForImages(text))),
-    embed: (text) => Effect.runPromise(orNothing(models.embedText(text))),
+    embedVisual: (text) => orNothing(models.embedForImages(text)),
+    embed: (text) => orNothing(models.embedText(text)),
   });
 
   return {
