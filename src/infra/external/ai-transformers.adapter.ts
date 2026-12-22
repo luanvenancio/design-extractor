@@ -1,4 +1,5 @@
 import sharp from "sharp"
+import type { pipeline } from "@huggingface/transformers"
 import { ok, err, Result } from "@shared/result"
 import type { IAIService } from "@core/domain/ports"
 import type { AiError } from "@core/errors/domain"
@@ -16,6 +17,11 @@ const normalize = (values: ArrayLike<number>): number[] => {
   return Array.from({ length: values.length }, (_, i) => +(values[i]! / norm).toFixed(5))
 }
 
+const FP32 = { dtype: "fp32" } as const
+
+const missing = (model: string): Result<never, AiError> =>
+  err({ type: 'ServiceDegraded', component: 'AI', message: `The ${model} model is not loaded` })
+
 type Towers = { tokenizer: any; processor: any; text: any; vision: any; RawImage: any }
 
 export class TransformersAIAdapter implements IAIService {
@@ -27,16 +33,19 @@ export class TransformersAIAdapter implements IAIService {
     private readonly classifier: any
   ) {}
 
-  static async init(): Promise<Result<TransformersAIAdapter, AiError>> {
+  /** Each model loads on its own: one broken download does not take the others with it. */
+  static async init(load?: typeof pipeline): Promise<Result<TransformersAIAdapter, AiError>> {
     try {
       // loaded here, not at the top of the file: the package pulls in native code that may be missing,
       // and that must degrade search to words, not stop the server from starting
-      const { pipeline } = await import("@huggingface/transformers")
-      const [extractor, classifier] = await Promise.all([
-        pipeline("feature-extraction", "Xenova/all-MiniLM-L6-v2"),
-        pipeline("zero-shot-image-classification", "Xenova/clip-vit-base-patch32")
+      const run: any = load ?? (await import("@huggingface/transformers")).pipeline
+      const [extractor, classifier] = await Promise.allSettled([
+        run("feature-extraction", "Xenova/all-MiniLM-L6-v2", FP32),
+        run("zero-shot-image-classification", "Xenova/clip-vit-base-patch32", FP32)
       ])
-      return ok(new TransformersAIAdapter(extractor, classifier))
+      if (extractor.status === "rejected" && classifier.status === "rejected") throw extractor.reason
+      const loaded = (model: PromiseSettledResult<unknown>) => (model.status === "fulfilled" ? model.value : null)
+      return ok(new TransformersAIAdapter(loaded(extractor), loaded(classifier)))
     } catch (e) {
       return err({ type: 'ModelLoadFailed', modelId: 'multiple', cause: e })
     }
@@ -48,8 +57,8 @@ export class TransformersAIAdapter implements IAIService {
       const [tokenizer, processor, text, vision] = await Promise.all([
         hf.AutoTokenizer.from_pretrained(VISUAL_MODEL),
         hf.AutoProcessor.from_pretrained(VISUAL_MODEL),
-        hf.SiglipTextModel.from_pretrained(VISUAL_MODEL),
-        hf.SiglipVisionModel.from_pretrained(VISUAL_MODEL)
+        hf.SiglipTextModel.from_pretrained(VISUAL_MODEL, FP32),
+        hf.SiglipVisionModel.from_pretrained(VISUAL_MODEL, FP32)
       ])
       return { tokenizer, processor, text, vision, RawImage: hf.RawImage }
     })().catch((e) => {
@@ -60,6 +69,7 @@ export class TransformersAIAdapter implements IAIService {
   }
 
   async generateEmbedding(text: string): Promise<Result<number[], AiError>> {
+    if (!this.extractor) return missing("text embedding")
     try {
       const output = await this.extractor(text, { pooling: "mean", normalize: true })
       return ok(Array.from(output.data as number[]))
@@ -104,6 +114,7 @@ export class TransformersAIAdapter implements IAIService {
   }
 
   async classifyImage(imagePath: string, threshold = 0.8): Promise<Result<string[], AiError>> {
+    if (!this.classifier) return missing("classification")
     const CANDIDATE_LABELS = ["minimalist", "corporate", "playful", "dark theme"]
     try {
       const output = await this.classifier(imagePath, CANDIDATE_LABELS)

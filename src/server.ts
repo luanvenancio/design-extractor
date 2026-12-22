@@ -25,6 +25,8 @@ app.get("/", serveStatic({ path: "./public/index.html" }));
 
 const server = Bun.serve({
   port: env.PORT,
+  // a first search waits for the models to load
+  idleTimeout: 120,
   fetch(req, srv) {
     if (new URL(req.url).pathname === "/ws") {
       if (srv.upgrade(req)) return undefined;
