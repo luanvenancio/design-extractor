@@ -1,0 +1,112 @@
+// What a canvas node can be. A captured card is drawn on the GPU canvas (see canvas/gpu.ts);
+// its element only declares where the picture lives and what the words are.
+import { memo, useEffect, useRef } from "react"
+
+import { CARD_SIZES, fetchDetail, hostOf, imageBase, titleOf, watchJob, type Capture, type Failure, type Job } from "@/lib/api"
+import { versionDate } from "@/components/VersionHistory"
+import { mountGenerating, type GeneratingHandle } from "@/lib/generating"
+
+const FLAG: Record<string, string> = { partial: "Partial", blocked: "Blocked" }
+const SIZES = CARD_SIZES.join(",")
+
+export const shortDate = (t: number) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(t)
+
+export const CARD_MAX_RATIO = 1.7
+export const captureRatio = (c: Capture) => Math.min(c.height / Math.max(c.width, 1), CARD_MAX_RATIO)
+
+// Memoised: the canvas re-renders on every selection, and with hundreds of cards that must
+// not touch the ones that did not change.
+export const CaptureCard = memo(function CaptureCard({ capture, selected, first }: { capture: Capture; selected: boolean; first?: string | undefined }) {
+  const ratio = captureRatio(capture)
+  return (
+    <button className="card" data-selected={selected}>
+      <div className="card-shot pic" style={{ aspectRatio: `1 / ${ratio}` }}>
+        {/* left empty on purpose: the canvas surface owns the picture (a texture on the GPU canvas).
+            `first` is a picture the page already holds, shown until the texture is ready. */}
+        <div data-base={imageBase(capture.id)} data-sizes={SIZES} data-ratio={ratio} data-first={first} />
+        {FLAG[capture.status] && <span className="card-flag">{FLAG[capture.status]}</span>}
+      </div>
+      <div className="card-meta">
+        <div className="card-title">{titleOf(capture)}</div>
+        {/* an older version found by a search says which one it is */}
+        <div className="card-sub">{capture.older ? `${hostOf(capture.url)} · ${shortDate(capture.capturedAt)}` : hostOf(capture.url)}</div>
+      </div>
+    </button>
+  )
+})
+
+export const FailedCard = memo(function FailedCard({ failure, selected }: { failure: Failure; selected: boolean }) {
+  return (
+    <button className="card" data-selected={selected}>
+      <div className="card-shot hatch" style={{ aspectRatio: "1 / 0.75" }}>
+        <span>Failed</span>
+      </div>
+      <div className="card-meta">
+        <div className="card-title">{hostOf(failure.url)}</div>
+        <div className="card-sub">{failure.reason}</div>
+      </div>
+    </button>
+  )
+})
+
+/** A link being captured. The animation is imperative: one clock, no React render per frame. */
+export function GeneratingCard({ job, failure, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { id: string; height: number } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const handle = useRef<GeneratingHandle | null>(null)
+  const live = useRef({ onHeight, onDone, job })
+  live.current = { onHeight, onDone, job }
+  const played = useRef(false)
+
+  useEffect(() => {
+    const id = `job:${job.id}`
+    const g = mountGenerating(ref.current!, job.url, { onHeight: (h) => live.current.onHeight(id, h), ...(from ? { from: { pictureUrl: `${imageBase(from.id)}?w=480`, height: from.height } } : {}) })
+    handle.current = g
+    const unwatch = watchJob(job.id, g.progress)
+    return () => {
+      unwatch()
+      g.stop()
+      handle.current = null
+    }
+    // one card per job: it does not restart when the job's state changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job.id])
+
+  useEffect(() => {
+    const g = handle.current
+    if (!g || played.current) return
+    if (job.state === "done" && job.captureId) {
+      played.current = true
+      const captureId = job.captureId
+      fetchDetail(captureId).then(
+        (detail) => g.finish(detail, `${imageBase(captureId)}?w=480`, () => live.current.onDone(live.current.job)),
+        // the capture is stored either way; without its details the card simply becomes the real one
+        () => live.current.onDone(live.current.job)
+      )
+    }
+  }, [job.state, job.captureId])
+
+  useEffect(() => {
+    const g = handle.current
+    if (!g || played.current || job.state !== "unchanged") return
+    played.current = true
+    g.checked(`Nothing changed since ${versionDate(job.capturedAt ?? 0)}. Not saved.`, () => live.current.onDone(live.current.job))
+  }, [job.state, job.capturedAt])
+
+  useEffect(() => {
+    const g = handle.current
+    if (!g || played.current || job.state !== "failed") return
+    // the reason comes with the next list; the card does not wait long for it
+    const reason = failure?.reason
+    const timer = window.setTimeout(
+      () => {
+        if (played.current) return
+        played.current = true
+        g.fail(reason ?? "The page could not be captured.", () => live.current.onDone(live.current.job))
+      },
+      reason ? 0 : 1500
+    )
+    return () => window.clearTimeout(timer)
+  }, [job.state, failure])
+
+  return <div ref={ref} />
+}

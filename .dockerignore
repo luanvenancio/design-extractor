@@ -1,0 +1,11 @@
+node_modules
+web/node_modules
+data
+data-dev
+data-dev.log
+prototype
+.git
+.claude
+.cleanup-backup
+public/assets
+*.log

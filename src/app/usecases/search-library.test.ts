@@ -1,0 +1,30 @@
+import { describe, expect, it } from "bun:test";
+import { openDatabase } from "@infra/sqlite/db";
+import { makeSearchLibrary } from "./search-library.usecase";
+
+describe("search ranking", () => {
+  it("puts a capture whose note holds every search word above one that only looks alike", async () => {
+    const db = openDatabase(":memory:");
+    const add = (id: string, note: string, vector: number[]) => {
+      db.run(
+        `INSERT INTO captures (id, url, url_raw, content_hash, captured_at, status, degraded_reasons, screenshot_asset, dom_asset, regions_json)
+         VALUES (?1, ?1, ?1, ?1, 1, 'complete', '[]', 'a', 'b', '[]')`,
+        [id],
+      );
+      db.run("INSERT INTO search_fts (capture_id, title, annotations_text) VALUES (?, '', ?)", [id, note]);
+      db.run("INSERT INTO search_vectors (capture_id, kind, producer, vector_json) VALUES (?, 'visual', 'test', ?)", [id, JSON.stringify(vector)]);
+    };
+    add("lookalike", "", [1, 0]);
+    add("noted", "solves onboarding for teams", [0, 1]);
+    add("half", "onboarding only", [0, 1]);
+    const search = makeSearchLibrary({
+      db,
+      failures: { list: () => [] } as never,
+      embed: async () => null,
+      embedVisual: async () => [1, 0],
+      minVectorScore: 0.3,
+    });
+    const { hits } = await search({ q: "solves onboarding", limit: 10 });
+    expect(hits.map((h) => h.id)).toEqual(["noted", "lookalike", "half"]);
+  });
+});

@@ -1,0 +1,713 @@
+// The infinite canvas: captures in one ungrouped field (or grouped by page type), no
+// dragging, nothing overlaps. React decides WHAT is on the canvas; the Surface decides how
+// it moves and draws.
+import { useLayoutEffect, useEffect, useReducer, useRef, useState } from "react"
+import { Layers, LayoutGrid, Minus, Plus } from "lucide-react"
+import { toast } from "sonner"
+
+import { Surface } from "./engine"
+import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
+import { OmniBar, type JumpItem } from "./OmniBar"
+import { CaptureCard, FailedCard, GeneratingCard, captureRatio } from "@/components/cards"
+import { CapturePanel } from "@/components/CapturePanel"
+import { versionDate } from "@/components/VersionHistory"
+import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, startCaptures, titleOf, type Capture, type Failure, type Item, type Job } from "@/lib/api"
+import { GROUPS } from "@/lib/groups"
+import { filterOptions, hasFilter, looksLikeUrl, parseLinks, queryLabel, samePage, type Filter } from "@/lib/omni"
+import { showTip } from "@/lib/tips"
+
+/** A capture being made, as a node on the canvas. Its id is `job:` + the job's. */
+type JobNode = { kind: "job"; id: string; job: Job }
+type Node = Item | JobNode
+type Results = { q: string; hits: { id: string; score: number | null }[]; filter: Filter; /** set when the group is "more like" a capture, not a search */ label?: string }
+/** Where a link the person added should land: before this card, in this column. */
+type Slot = { before: string | null; col?: number | undefined }
+
+const jobNodeId = (jobId: string) => `job:${jobId}`
+// grouped, a capture in progress waits in its own group: its page type is not known yet
+const groupOf = (n: Node) => (n.kind === "job" ? "capturing" : n.kind === "failure" ? "failed" : n.status === "blocked" ? "blocked" : (n.pageType ?? "other"))
+
+const SHORTCUTS: [string[], string][] = [
+  [["Ctrl", "V"], "Add a link where the pointer is"],
+  [["Drop"], "Add links by dropping them"],
+  [["/"], "Search or add (also Ctrl K)"],
+  [["Ctrl", "scroll"], "Zoom"],
+  [["+", "-"], "Zoom in and out"],
+  [["F"], "Fit everything"],
+  [["Click"], "Open a capture's details"],
+  [["Double-click"], "Fly to a capture"],
+  [["Space"], "Full page, in the details"],
+  [["←", "→"], "Step through captures"],
+  [["Esc"], "Go back one level, or clear the search"],
+]
+
+// The first-time hint goes away for good once the person has searched or added a link.
+const HINT_KEY = "design-extractor.hint-seen"
+const hintSeen = () => {
+  try {
+    return localStorage.getItem(HINT_KEY) === "1"
+  } catch {
+    return false
+  }
+}
+
+export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged }: { items: Item[]; jobs: Job[]; loaded: boolean; error: string | null; onJobDone: (jobId: string) => void; onChanged: () => void }) {
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const worldRef = useRef<HTMLDivElement>(null)
+  const engine = useRef<Surface | null>(null)
+  const els = useRef(new Map<string, HTMLElement>())
+  const sticky = useRef<Sticky>(new Map())
+  const dyn = useRef(new Map<string, number>())
+  // captures that just finished here: their card starts from the picture the read pass showed
+  const fresh = useRef(new Set<string>())
+  const fitted = useRef("")
+  // written straight to the DOM: as React state it re-rendered every card on every zoom frame
+  const zoomLabel = useRef<HTMLButtonElement>(null)
+  const layoutRef = useRef<Layout | null>(null)
+  const live = useRef({ select: (_id: string | null) => {}, step: (_dir: 1 | -1) => {}, clearSearch: () => {}, addLinks: (_links: string[], _at?: { x: number; y: number }) => {}, selected: null as string | null, searchActive: false })
+  const revealTimer = useRef(0)
+  // a capture of an address that is already on the canvas plays on top of its card: job id -> that card
+  const overs = useRef(new Map<string, Capture>())
+  // how many versions each card stands for, read when the pointer rests on one
+  const versionsRef = useRef(new Map<string, number>())
+  const hovered = useRef<string | null>(null)
+  const pill = useRef<HTMLDivElement>(null)
+  const pillText = useRef<HTMLSpanElement>(null)
+  const placePill = () => {
+    const el = pill.current
+    const s = engine.current
+    if (!el || !s) return
+    const id = hovered.current
+    const at = id ? (s.positionOf(id) ?? s.targetOf(id)) : null
+    const t = id ? s.targetOf(id) : null
+    const n = id ? (versionsRef.current.get(id) ?? 0) : 0
+    const w = t ? t.w * s.cam.z : 0
+    if (!at || !t || n < 2 || w < 90) {
+      el.style.display = "none"
+      return
+    }
+    el.style.display = "flex"
+    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + 8}px) translateX(-100%)`
+    if (pillText.current) pillText.current.textContent = `${n} versions`
+  }
+  const [, bump] = useReducer((x: number) => x + 1, 0)
+
+  const [selected, setSelected] = useState<string | null>(null)
+  const [help, setHelp] = useState(false)
+  const [hint, setHint] = useState(() => !hintSeen())
+  const dismissHint = () => {
+    setHint(false)
+    try {
+      localStorage.setItem(HINT_KEY, "1")
+    } catch {
+      // private window: the hint comes back next time
+    }
+  }
+  // the capture that takes a deleted newest version's place in the panel until the list is refetched
+  const standIn = useRef<Capture[]>([])
+  const [grouped, setGrouped] = useState(() => new URLSearchParams(location.search).get("group") === "1")
+
+  // ---------- search ----------
+
+  const [text, setText] = useState("")
+  const [filter, setFilter] = useState<Filter>({})
+  const [results, setResults] = useState<Results | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [slowNote, setSlowNote] = useState(false)
+  // Older versions a search found: captures that are not the newest of their address, so not in `items`.
+  // They live only in the results group, and are dropped when the search is cleared.
+  const [extra, setExtra] = useState<Capture[]>([])
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const searchSeq = useRef(0)
+  const searchTimer = useRef(0)
+  const camBefore = useRef<ReturnType<Surface["snapshot"]> | null>(null)
+  const flyToResults = useRef(false)
+
+  // ---------- what is on the canvas, and in which order ----------
+
+  // Links being added wait for the server's answer, which says which jobs they are; until then
+  // a job we cannot place yet stays off the canvas, so it never appears in one place and jumps.
+  const adding = useRef(false)
+  const slots = useRef(new Map<string, Slot>())
+  // a finished job's capture or failure takes the job card's place in the order
+  const replaces = useRef(new Map<string, string>())
+  const order = useRef<string[]>([])
+
+  const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
+  versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
+  {
+    // the card an address already has is found when its job starts, and remembered: once the new
+    // capture is in, the newest card of that address is a different one
+    const taken = new Set([...overs.current.values()].map((c) => c.id))
+    for (const j of visibleJobs) {
+      if (overs.current.has(j.id) || (j.state !== "queued" && j.state !== "running")) continue
+      const there = items.find((it): it is Capture => it.kind === "capture" && !taken.has(it.id) && samePage(it.url, j.url))
+      if (there) {
+        overs.current.set(j.id, there)
+        taken.add(there.id)
+      }
+    }
+  }
+  for (const j of jobs.filter((j) => j.state !== "unchanged")) for (const real of [j.captureId, j.failureId]) if (real) replaces.current.set(real, jobNodeId(j.id))
+  // A finished job's capture is in the list already; its card holds the place until the read pass ends.
+  const held = new Set(jobs.filter((j) => j.state !== "unchanged").flatMap((j) => [j.captureId, j.failureId]).filter((id): id is string => !!id))
+  for (const j of jobs) {
+    const there = overs.current.get(j.id)
+    if (there) held.add(there.id)
+  }
+  const nodes: Node[] = [...visibleJobs.map((job): JobNode => ({ kind: "job", id: jobNodeId(job.id), job })), ...items.filter((it) => !held.has(it.id))]
+  const nodeIds = new Set(nodes.map((n) => n.id))
+  const extras = extra.filter((c) => !nodeIds.has(c.id) && !items.some((it) => it.id === c.id))
+  const byId = new Map<string, Node>([...nodes, ...extras].map((n) => [n.id, n]))
+
+  {
+    const present = new Set(byId.keys())
+    let next = order.current.slice()
+    // a job that plays over a card takes that card's place in the order
+    for (const j of visibleJobs) {
+      const there = overs.current.get(j.id)
+      const at = there ? next.indexOf(there.id) : -1
+      if (!there || at < 0 || next.includes(jobNodeId(j.id))) continue
+      next[at] = jobNodeId(j.id)
+      for (const memo of sticky.current.values()) {
+        const c = memo.map.get(there.id)
+        if (c != null) memo.map.set(jobNodeId(j.id), c)
+      }
+    }
+    for (const [real, jobId] of replaces.current) {
+      if (!present.has(real)) continue
+      const i = next.indexOf(jobId)
+      if (i >= 0 && !present.has(jobId)) {
+        next[i] = real
+        for (const memo of sticky.current.values()) {
+          const c = memo.map.get(jobId)
+          if (c != null) memo.map.set(real, c)
+        }
+      }
+      replaces.current.delete(real)
+    }
+    next = next.filter((id) => present.has(id))
+    const have = new Set(next)
+    const added = nodes.filter((n) => !have.has(n.id))
+    if (!next.length) next = added.map((n) => n.id)
+    else {
+      const front: string[] = []
+      for (const n of added) {
+        const slot = n.kind === "job" ? slots.current.get(n.job.id) : undefined
+        if (!slot) {
+          front.push(n.id)
+          continue
+        }
+        const at = slot.before ? next.indexOf(slot.before) : -1
+        next.splice(at < 0 ? next.length : at, 0, n.id)
+        if (slot.col != null) sticky.current.get("all")?.map.set(n.id, slot.col)
+      }
+      next = [...front, ...next]
+    }
+    order.current = next
+  }
+
+  // grouped, a job that plays over a card stays in that card's group; any other waits in "Capturing"
+  const groupFor = (n: Node) => {
+    const there = n.kind === "job" ? overs.current.get(n.job.id) : undefined
+    return there ? groupOf(there) : groupOf(n)
+  }
+
+  const resultIds = results ? results.hits.map((h) => h.id).filter((id) => byId.has(id)) : []
+  const inResults = new Set(resultIds)
+
+  const heightOf = (n: Node | undefined) => (!n ? 0 : n.kind === "job" ? (dyn.current.get(n.id) ?? (overs.current.get(n.job.id) ? CARD_W * captureRatio(overs.current.get(n.job.id)!) : CARD_W * (1080 / 1280)) + META_H) : n.kind === "failure" ? CARD_W * 0.75 + META_H : CARD_W * captureRatio(n) + META_H)
+
+  const buildLayout = () => {
+    const ids = order.current.filter((id) => !inResults.has(id))
+    // ungrouped by default; grouping by page type is a toggle
+    const groups: GroupInput[] = grouped
+      ? GROUPS.map((g) => {
+          const mine = ids.filter((id) => byId.get(id) && groupFor(byId.get(id)!) === g.key)
+          return { key: g.key, label: g.label, ids: mine, total: mine.length }
+        })
+      : [{ key: "all", label: "", ids, wide: true, total: ids.length }]
+    // search results flow into one temporary group, in columns like the rest of the canvas
+    if (resultIds.length) groups.unshift({ key: "results", label: results!.label ?? queryLabel(results!.q, results!.filter), ids: resultIds })
+    return computeLayout(groups, (id) => heightOf(byId.get(id)), sticky.current)
+  }
+  const layout = buildLayout()
+  layoutRef.current = layout
+  const fitKey = grouped ? "grouped" : "flat"
+
+  // a card that reports a new height (the capture grows as it is read) moves the cards below it
+  const relayout = useRef(() => {})
+  relayout.current = () => {
+    const next = buildLayout()
+    layoutRef.current = next
+    engine.current?.setTargets(next.rects)
+  }
+  const onHeight = useRef((id: string, h: number) => {
+    if (dyn.current.get(id) === h) return
+    dyn.current.set(id, h)
+    relayout.current()
+  })
+
+  // ---------- surface ----------
+
+  useLayoutEffect(() => {
+    const s = new Surface(viewportRef.current!, worldRef.current!)
+    engine.current = s
+    // for the benchmarks and for inspection; nothing in the app reads it
+    ;(window as unknown as { __surface?: Surface }).__surface = s
+    s.onNodeClick = (id) => live.current.select(id)
+    s.onCamera = () => {
+      const label = `${Math.round(s.cam.z * 100)}%`
+      if (zoomLabel.current && zoomLabel.current.textContent !== label) zoomLabel.current.textContent = label
+      placePill()
+    }
+    s.onHover = (id) => {
+      hovered.current = id
+      placePill()
+    }
+    s.onSignal = (name) => {
+      if (name === "plain-wheel") showTip("wheel", "Scrolling moves the canvas. Hold Ctrl and scroll to zoom where the pointer is.")
+      else showTip("drag", "Cards stay where they are. Drag the background to move around.")
+    }
+    s.onCamera()
+    s.onNodeDoubleClick = (id) => {
+      if (id.startsWith("label:") || id.startsWith("job:")) return
+      window.clearTimeout(revealTimer.current)
+      setSelected(id)
+      requestAnimationFrame(() => {
+        const t = s.targetOf(id)
+        if (t) s.flyTo(t, 2)
+      })
+    }
+    return () => {
+      s.destroy()
+      engine.current = null
+      fitted.current = ""
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const s = engine.current
+    if (!s) return
+    s.sync(els.current)
+    s.setTargets(layout.rects)
+    if (flyToResults.current) {
+      // search answered: the camera goes to the results group
+      flyToResults.current = false
+      const r = layout.groups.get("results")
+      if (r) s.flyTo(r)
+    } else if (fitted.current !== fitKey && nodes.length) {
+      // frame everything once the library has something in it, and again when the arrangement changes
+      if (fitted.current) s.flyTo(layout.bounds)
+      else s.jumpTo(layout.bounds)
+      fitted.current = fitKey
+    }
+  })
+
+  // The real card takes the job card's place: same column, and from where the job card is when grouped.
+  const jobDone = (job: Job) => {
+    const from = jobNodeId(job.id)
+    const there = overs.current.get(job.id)
+    // nothing was kept, or it failed: the card it played over comes back where the job was
+    if (there && (job.state === "unchanged" || job.state === "failed")) {
+      replaces.current.set(there.id, from)
+      if (job.failureId) replaces.current.delete(job.failureId)
+    }
+    overs.current.delete(job.id)
+    if (job.state === "done") showTip("details", "Click a card to open its details. The arrow keys step through the captures.")
+    if (job.state === "unchanged") {
+      // nothing was stored: the address's existing card is where the visit ends
+      toast(`Nothing changed since ${versionDate(job.capturedAt ?? 0)}. Not saved.`)
+      if (job.captureId) engine.current?.reveal(job.captureId)
+    } else {
+      const to = job.captureId ?? job.failureId
+      if (to) {
+        if (job.captureId) fresh.current.add(job.captureId)
+        const at = engine.current?.positionOf(from)
+        if (grouped && at) engine.current?.spawnAt(to, at)
+      }
+    }
+    dyn.current.delete(from)
+    slots.current.delete(job.id)
+    onJobDone(job.id)
+  }
+
+  // ---------- search ----------
+
+  const clearSearch = () => {
+    window.clearTimeout(searchTimer.current)
+    searchSeq.current++
+    setText("")
+    setFilter({})
+    setResults(null)
+    setExtra([])
+    setSearching(false)
+    setSlowNote(false)
+    if (camBefore.current) engine.current?.restore(camBefore.current)
+    camBefore.current = null
+  }
+
+  const runSearch = (q: string, f: Filter = filter) => {
+    dismissHint()
+    window.clearTimeout(searchTimer.current)
+    setText(q)
+    if (!q.trim() && !hasFilter(f)) return clearSearch()
+    setFilter(f)
+    camBefore.current ??= engine.current?.snapshot() ?? null
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    const mine = ++searchSeq.current
+    setSearching(true)
+    setSlowNote(false)
+    setResults(null)
+    // words may wait for a language model to load on the first search; a filter on its own does not
+    if (q.trim()) searchTimer.current = window.setTimeout(() => mine === searchSeq.current && setSlowNote(true), 2500)
+    searchLibrary(q.trim(), f).then(
+      async (hits) => {
+        // a hit can be an older version of an address: its card comes with the results
+        const known = new Set(itemsRef.current.map((it) => it.id))
+        const older = await fetchCapturesById(hits.map((h) => h.id).filter((id) => !known.has(id))).catch(() => [])
+        if (mine !== searchSeq.current) return
+        window.clearTimeout(searchTimer.current)
+        flyToResults.current = hits.length > 0
+        setExtra(older)
+        setResults({ q: q.trim(), hits, filter: f })
+        setSearching(false)
+        setSlowNote(false)
+      },
+      () => {
+        if (mine !== searchSeq.current) return
+        window.clearTimeout(searchTimer.current)
+        setSearching(false)
+        setSlowNote(false)
+        toast("The search did not work. Is the server running?")
+        clearSearch()
+      }
+    )
+  }
+
+  // "More like this" gathers in the same group as a search, and clears the same way.
+  const showSimilar = (id: string, name: string) => {
+    window.clearTimeout(searchTimer.current)
+    setText("")
+    setFilter({})
+    const before = camBefore.current ?? engine.current?.snapshot() ?? null
+    const mine = ++searchSeq.current
+    fetchSimilar(id).then(
+      async (hits) => {
+        const known = new Set(itemsRef.current.map((it) => it.id))
+        const older = await fetchCapturesById(hits.map((h) => h.id).filter((i) => !known.has(i))).catch(() => [])
+        if (mine !== searchSeq.current) return
+        if (!hits.length) return void toast(`Nothing saved looks like ${name}`)
+        camBefore.current = before
+        flyToResults.current = true
+        setSearching(false)
+        setExtra(older)
+        setResults({ q: "", hits, filter: {}, label: `Like ${name}` })
+      },
+      () => toast("Could not look for similar sites. Is the server running?")
+    )
+  }
+
+  // ---------- adding ----------
+
+  // Several links at once land side by side around the spot, each taking the place of the card nearest to it.
+  const addLinks = async (links: string[], at?: { x: number; y: number }) => {
+    const s = engine.current
+    if (!s || !links.length || adding.current) return
+    const p = at ?? s.centerWorld()
+    const perRow = Math.min(links.length, 6)
+    const ungrouped = order.current.filter((id) => !inResults.has(id))
+    const wanted: Slot[] = links.map((_, i) => {
+      if (grouped) return { before: null }
+      const point = { x: p.x + ((i % perRow) - (perRow - 1) / 2) * (CARD_W + 22), y: p.y }
+      const slot = layoutRef.current && nearestSlot(layoutRef.current, new Map([["all", ungrouped]]), point)
+      return { before: slot ? (ungrouped[slot.index] ?? null) : null, col: slot?.col }
+    })
+    adding.current = true
+    dismissHint()
+    try {
+      const { jobs: made, rejected, capped } = await startCaptures(links)
+      const taken = links.map((_, i) => i).filter((i) => !rejected.includes(links[i]!))
+      made.forEach((job, k) => slots.current.set(job.jobId, wanted[taken[k] ?? 0] ?? { before: null }))
+      if (rejected.length) toast(`Not a web link: ${rejected.join(", ")}`)
+      if (capped.length) toast(`${capped.map(hostOf).join(", ")} already has the most versions the library keeps. Delete some from its history first.`)
+      if (made.length > 1) toast(`Capturing ${made.length} links`)
+    } catch (e) {
+      toast(e instanceof Error ? e.message : "Could not start the capture. Is the server running?")
+    } finally {
+      adding.current = false
+      bump()
+    }
+  }
+
+  // ---------- selection ----------
+
+  // The details open at once. Only the pan that brings the card into view waits, until the
+  // canvas has narrowed to make room for the panel, and so that a double-click still finds the card under the pointer.
+  // the capture that was made on top of the card the panel is showing takes its place in the panel
+  useEffect(() => {
+    for (const j of jobs) {
+      const there = overs.current.get(j.id)
+      if (there && j.state === "done" && j.captureId && selected === there.id) setSelected(j.captureId)
+    }
+  }, [jobs, selected])
+
+  const select = (id: string | null) => {
+    if (id?.startsWith("job:")) return
+    window.clearTimeout(revealTimer.current)
+    const next = id && id === selected ? null : id
+    setSelected(next)
+    if (next) revealTimer.current = window.setTimeout(() => engine.current?.reveal(next), 260)
+  }
+  // the order the captures read in, for the arrows and "3 of 47"
+  const rest = order.current.filter((id) => !inResults.has(id) && !id.startsWith("job:"))
+  const flat = [...resultIds, ...(grouped ? GROUPS.flatMap((g) => rest.filter((id) => groupFor(byId.get(id)!) === g.key)) : rest)]
+  const step = (dir: 1 | -1) => {
+    const next = flat[flat.indexOf(selected ?? "") + dir]
+    if (!next) return
+    setSelected(next)
+    requestAnimationFrame(() => engine.current?.reveal(next))
+  }
+  live.current = { select, step, clearSearch, addLinks, selected, searchActive: !!results || searching }
+  const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
+  useEffect(() => engine.current?.select(selected), [selected])
+
+  // ---------- keys, paste, drop ----------
+
+  useEffect(() => {
+    const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName ?? "")
+    const openBar = () => document.querySelector<HTMLInputElement>("[data-slot=command-input]")?.focus()
+    const onKey = (e: KeyboardEvent) => {
+      const s = engine.current
+      if (!s) return
+      if (e.key === "Escape") {
+        if (typing()) (document.activeElement as HTMLElement).blur()
+        else if (live.current.selected) live.current.select(null)
+        else if (live.current.searchActive) live.current.clearSearch()
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault()
+        return openBar()
+      }
+      if (typing() || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === "?") {
+        e.preventDefault()
+        setHelp((h) => !h)
+      } else if (e.key === "/") {
+        e.preventDefault()
+        openBar()
+      } else if (e.key === "f" && layoutRef.current) s.flyTo(layoutRef.current.bounds)
+      else if (e.key === "+" || e.key === "=") s.zoomBy(1.4)
+      else if (e.key === "-") s.zoomBy(1 / 1.4)
+      else if (live.current.selected && (e.key === "ArrowRight" || e.key === "ArrowLeft")) live.current.step(e.key === "ArrowRight" ? 1 : -1)
+    }
+    const onPaste = (e: ClipboardEvent) => {
+      const s = engine.current
+      if (!s || typing()) return
+      if (e.clipboardData?.files.length) return void toast("Images and videos cannot be added yet. Paste a link instead.")
+      const [sx, sy] = s.pointer ?? [s.viewport.clientWidth / 2, s.viewport.clientHeight / 2]
+      const { links, only } = parseLinks((e.clipboardData?.getData("text") ?? "").trim())
+      if (!only) return void toast("The clipboard does not hold a link")
+      e.preventDefault()
+      void live.current.addLinks(links, s.toWorld(sx, sy))
+    }
+    document.addEventListener("keydown", onKey)
+    document.addEventListener("paste", onPaste)
+    return () => {
+      document.removeEventListener("keydown", onKey)
+      document.removeEventListener("paste", onPaste)
+    }
+  }, [])
+
+  // ---------- render ----------
+
+  const failureOf = (job: Job): Failure | undefined => items.find((it): it is Failure => it.kind === "failure" && it.id === job.failureId)
+  // what the bar can go to by name: one entry per capture
+  const jumpItems: JumpItem[] = items.flatMap((it) => (it.kind === "capture" ? [{ id: it.id, title: titleOf(it), sub: hostOf(it.url), address: it.url, thumb: `${imageBase(it.id)}?w=120` }] : []))
+
+  return (
+    <div className="flex min-h-0 flex-1">
+      <div
+        ref={viewportRef}
+        className="cv"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          if (e.dataTransfer.files.length) return void toast("Images and videos cannot be added yet. Drop a link instead.")
+          const dropped = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "").replace(/^#.*$/gm, "")
+          const { links, only } = parseLinks(dropped)
+          if (!only && !looksLikeUrl(dropped.split("\n")[0] ?? "")) return void toast("That is not a link")
+          const r = viewportRef.current!.getBoundingClientRect()
+          void addLinks(only ? links : [dropped.split("\n")[0]!.trim()], engine.current!.toWorld(e.clientX - r.left, e.clientY - r.top))
+        }}
+      >
+        <div ref={worldRef} className="cv-world">
+          {layout.labels.map((l) => (
+            <div key={l.id} className="cv-node cv-label" style={{ width: "max-content" }} ref={(el) => void (el ? els.current.set(l.id, el) : els.current.delete(l.id))}>
+              <div>
+                <strong>{l.text}</strong>
+                <span>{l.count}</span>
+              </div>
+            </div>
+          ))}
+          {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
+            <div key={n.kind === "capture" ? `${n.id}.${n.versions}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
+              {n.kind === "job" ? (
+                <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
+              ) : n.kind === "failure" ? (
+                <FailedCard failure={n} selected={selected === n.id} />
+              ) : (
+                <CaptureCard capture={n} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} />
+              )}
+            </div>
+          ))}
+        </div>
+
+        <OmniBar
+          text={text}
+          filter={filter}
+          status={{ searching, active: !!results || searching, q: searching ? text.trim() : (results?.q ?? ""), count: resultIds.length, slow: slowNote }}
+          jump={jumpItems}
+          options={filterOptions(items)}
+          grouped={grouped}
+          total={items.length}
+          onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
+          onText={setText}
+          onSearch={runSearch}
+          onClear={clearSearch}
+          onCapture={(links) => void addLinks(links)}
+          onJump={(id) => {
+            window.clearTimeout(revealTimer.current)
+            setSelected(id)
+            requestAnimationFrame(() => {
+              const t = engine.current?.targetOf(id)
+              if (t) engine.current!.flyTo(t)
+            })
+          }}
+          onCommand={(key) => {
+            const s = engine.current
+            if (key === "fit") layoutRef.current && s?.flyTo(layoutRef.current.bounds)
+            else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
+            else if (key === "group") setGrouped((g) => !g)
+            else if (key === "clear") clearSearch()
+          }}
+        />
+
+        {/* what this is and how much is in it: a label on the canvas, not a bar above it */}
+        <div className="pointer-events-none absolute top-4 left-4 flex items-baseline gap-2.5 text-sm">
+          <span className="font-semibold tracking-tight">Design Extractor</span>
+          {error && <span className="text-muted-foreground">{error}</span>}
+        </div>
+
+        <div data-ui className="absolute top-4 right-4 flex items-center gap-0.5 rounded-lg border border-input bg-background p-0.5">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Group by page type" aria-pressed={grouped} className={grouped ? "bg-secondary text-foreground" : "text-muted-foreground"} onClick={() => setGrouped((g) => !g)}>
+                <LayoutGrid />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{grouped ? "Stop grouping by page type" : "Group by page type"}</TooltipContent>
+          </Tooltip>
+          <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+          <Button variant="ghost" size="icon-sm" aria-label="Zoom out" title="Zoom out (-)" onClick={() => {
+              engine.current?.zoomBy(1 / 1.4)
+              showTip("ctrl-zoom", "Ctrl + scroll zooms where the pointer is. The buttons zoom at the centre.")
+            }}>
+            <Minus />
+          </Button>
+          <button ref={zoomLabel} className="w-12 text-center text-xs text-muted-foreground tabular-nums hover:text-foreground" title="Zoom to 100%" onClick={() => engine.current?.zoomBy(1 / engine.current.cam.z)} />
+          <Button variant="ghost" size="icon-sm" aria-label="Zoom in" title="Zoom in (+)" onClick={() => {
+              engine.current?.zoomBy(1.4)
+              showTip("ctrl-zoom", "Ctrl + scroll zooms where the pointer is. The buttons zoom at the centre.")
+            }}>
+            <Plus />
+          </Button>
+          <Button variant="ghost" size="sm" className="text-muted-foreground" title="Fit everything (F)" onClick={() => layoutRef.current && engine.current?.flyTo(layoutRef.current.bounds)}>
+            Fit
+          </Button>
+          <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+          <Popover open={help} onOpenChange={setHelp}>
+            <PopoverTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label="Keyboard shortcuts" title="Shortcuts (?)" className="text-muted-foreground">
+                ?
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80">
+              <h3 className="mb-2 text-[13px] font-medium">Shortcuts</h3>
+              <ul className="flex flex-col gap-1.5 text-xs">
+                {SHORTCUTS.map(([keys, what]) => (
+                  <li key={what} className="flex items-center gap-2">
+                    <span className="flex shrink-0 gap-1">
+                      {keys.map((k) => (
+                        <Kbd key={k}>{k}</Kbd>
+                      ))}
+                    </span>
+                    <span className="text-muted-foreground">{what}</span>
+                  </li>
+                ))}
+              </ul>
+            </PopoverContent>
+          </Popover>
+        </div>
+
+        {/* how many versions a card stands for, while the pointer is on it */}
+        <div ref={pill} aria-hidden style={{ display: "none" }} className="pointer-events-none absolute top-0 left-0 z-10 items-center gap-1 rounded bg-[rgba(20,20,20,0.86)] px-1.5 py-0.5 text-[11px] font-medium shadow-[0_0_0_1px_rgba(255,255,255,0.14)]">
+          <Layers className="size-3" />
+          <span ref={pillText} />
+        </div>
+
+        {/* one line, until the person has searched or added a link */}
+        {hint && loaded && nodes.length > 0 && !results && !searching && (
+          <p className="pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
+            Paste a link with <Kbd>Ctrl V</Kbd> to capture it, or press <Kbd>/</Kbd> to search. <Kbd>?</Kbd> lists the shortcuts.
+          </p>
+        )}
+
+        {loaded && !nodes.length && (
+          <div className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
+            <h2 className="text-xl font-medium tracking-tight">Paste a link anywhere</h2>
+            <p className="mt-1.5 text-muted-foreground">Copy a site's address and press Ctrl+V. You watch it being visited and read, right where you put it. Or type an address in the bar below.</p>
+          </div>
+        )}
+      </div>
+
+      {panelItem && (
+        <CapturePanel
+          item={panelItem}
+          position={flat.includes(panelItem.id) ? `${flat.indexOf(panelItem.id) + 1} of ${flat.length.toLocaleString("en-US")}` : ""}
+          onClose={() => select(null)}
+          onStep={step}
+          onSimilar={showSimilar}
+          onRetry={(f) => {
+            setSelected(null)
+            retryFailure(f.id).then(onChanged, onChanged)
+          }}
+          capturing={[...overs.current.entries()].some(([jid, there]) => there.id === panelItem.id && jobs.some((j) => j.id === jid))}
+          onRemoved={(id, next) => {
+            if (id !== selected) return onChanged()
+            if (!next) {
+              setSelected(null)
+              return onChanged()
+            }
+            // the newest of the address that is left takes its place in the panel
+            void fetchCapturesById([next]).then((more) => {
+              standIn.current = more
+              setSelected(next)
+              onChanged()
+            }, onChanged)
+          }}
+          onRemove={(f) => {
+            setSelected(null)
+            removeFailure(f.id).then(onChanged, onChanged)
+          }}
+        />
+      )}
+    </div>
+  )
+}

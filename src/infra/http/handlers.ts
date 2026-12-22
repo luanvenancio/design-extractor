@@ -1,0 +1,249 @@
+import { Effect, Exit, Layer, Schema } from "effect";
+import { HttpRouter, HttpServer, HttpServerResponse, type HttpServerRequest } from "effect/http";
+import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
+import { STATUS_FILTERS } from "@core/domain/capture";
+import { normalizeUrl, requestedUrl } from "@core/logic/url";
+import * as brief from "@app/usecases/capture-brief";
+import { MIN_SIMILAR_SCORE } from "@app/usecases/search-library.usecase";
+import type { Library } from "@infra/composition-root";
+import { cachedCardPicture } from "@infra/image/card-cache";
+import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
+import { similarAddresses } from "@infra/search/hybrid-search";
+import { indexCapture } from "@infra/search/reprocess";
+import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
+import {
+  Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, NoteBody, PageTypeParam, QueueBody, RequestShape, StatusParam,
+} from "./contract";
+
+const limitText = () => `This address already has ${MAX_VERSIONS} versions, the most the library keeps. Delete some from its history to capture it again.`;
+
+const IMMUTABLE = "public, max-age=31536000, immutable";
+
+const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
+const problem = (error: string, status: number, more: object = {}) => json({ error, ...more }, status);
+const captureNotFound = () => problem("Capture not found", 404);
+const noContent = () => HttpServerResponse.empty({ status: 204 });
+const bytes = (data: Uint8Array, contentType: string) =>
+  HttpServerResponse.uint8Array(data, { contentType, headers: { "cache-control": IMMUTABLE } });
+
+/** The request's JSON body as the contract shapes it, or null. Whatever content type the client named. */
+const body = <S extends Schema.ConstraintDecoder<unknown>>(request: HttpServerRequest.HttpServerRequest, schema: S) =>
+  request.json.pipe(
+    Effect.map((value) => {
+      const decoded = Schema.decodeUnknownExit(schema)(value, { onExcessProperty: schema === (QueueBody as unknown) ? "error" : "ignore" });
+      return Exit.isSuccess(decoded) ? (decoded.value as S["Type"]) : null;
+    }),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+
+type SearchInput = Parameters<Library["search"]>[0];
+
+/** The search query, or what is wrong with it, field by field. */
+const searchQuery = (query: { q?: string; type?: string; status?: string; limit?: string }): SearchInput | Response400 => {
+  const fieldErrors: Record<string, string[]> = {};
+  const read = <S extends Schema.ConstraintDecoder<unknown>>(field: string, schema: S, value: string | undefined, expected: string) => {
+    if (value === undefined) return undefined;
+    const decoded = Schema.decodeUnknownExit(schema)(value);
+    if (Exit.isSuccess(decoded)) return decoded.value as S["Type"];
+    fieldErrors[field] = [`Expected ${expected}`];
+    return undefined;
+  };
+  const q = query.q?.trim() ?? "";
+  const type = read("type", PageTypeParam, query.type, "a page type");
+  const status = read("status", StatusParam, query.status, `one of ${STATUS_FILTERS.join(", ")}`);
+  const limit = read("limit", Limit, query.limit, "a whole number from 1 to 500") ?? DEFAULT_RESULT_LIMIT;
+
+  if (Object.keys(fieldErrors).length) return { formErrors: [], fieldErrors };
+  if (!q && !type && !status) return { formErrors: ["Give a search text or a filter"], fieldErrors };
+  return { q, limit, ...(type ? { type } : {}), ...(status ? { status } : {}) };
+};
+type Response400 = { formErrors: string[]; fieldErrors: Record<string, string[]> };
+
+const captureHandlers = (library: Library) =>
+  HttpApiBuilder.group(Api, "captures", (handlers) =>
+    handlers
+      // everything the canvas lays out, newest first; no pixels. One capture per address (its newest);
+      // ?all=1 returns every version, ?ids=a,b only those captures (the older versions a search found).
+      .handle("list", ({ query }) =>
+        Effect.gen(function* () {
+          const ids = query.ids;
+          const captures = listCaptures(library.db, { all: query.all === "1", ids: ids ? ids.split(",").filter(Boolean).slice(0, 500) : undefined });
+          const failures = library.failures.list().map(toCanvasFailure);
+          const data = [...captures, ...(ids ? [] : failures)].sort(
+            (a, b) => (b.kind === "capture" ? b.capturedAt : b.attemptedAt) - (a.kind === "capture" ? a.capturedAt : a.attemptedAt),
+          );
+          const { counts } = yield* library.queue.status;
+          return json({ meta: { count: data.length, pending: counts.queued + counts.running }, data });
+        }),
+      )
+      // links to capture: one job each, so several links at once is one request
+      .handleRaw("create", ({ request }) =>
+        Effect.gen(function* () {
+          const sent = yield* body(request, CaptureBody);
+          if (!sent) return problem("Send { urls: string[] } with 1 to 20 links", 400);
+
+          const urls: string[] = [];
+          const rejected: string[] = [];
+          for (const raw of sent.urls) {
+            const url = requestedUrl(raw);
+            if (url) urls.push(url);
+            else rejected.push(raw);
+          }
+          if (!urls.length) return problem("None of those is an http(s) link", 400, { rejected });
+
+          // an address at the safety cap takes no more versions
+          const capped = urls.filter((u) => versionCount(library.db, normalizeUrl(u) ?? u) >= MAX_VERSIONS);
+          const open = urls.filter((u) => !capped.includes(u));
+          if (!open.length) return problem(limitText(), 409, { capped, rejected });
+
+          const jobs = yield* library.queue.enqueue(open);
+          return json({ jobs, rejected, capped }, 202);
+        }),
+      )
+      .handle("search", ({ query }) =>
+        Effect.gen(function* () {
+          const input = searchQuery(query);
+          if ("formErrors" in input) return problem("Invalid query", 400, { details: input });
+          const started = performance.now();
+          const { hits, interpreted } = yield* Effect.promise(() => library.search(input));
+          return json({ meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1), interpreted }, data: hits });
+        }),
+      )
+      .handle("detail", ({ params }) =>
+        Effect.sync(() => {
+          const detail = getCaptureDetail(library.db, params.id);
+          return detail ? json(detail) : captureNotFound();
+        }),
+      )
+      // every capture of this capture's address, newest first, each with what changed since the one before
+      .handle("history", ({ params }) =>
+        Effect.sync(() => {
+          const history = getHistory(library.db, params.id);
+          return history ? json({ ...history, limit: MAX_VERSIONS }) : captureNotFound();
+        }),
+      )
+      // one version out of the history (the only version is an ordinary delete)
+      .handle("remove", ({ params }) => Effect.sync(() => (deleteCapture(library.db, params.id) ? noContent() : captureNotFound())))
+      // why the site is kept, in the user's words; searchable, and never touched by reprocessing
+      .handleRaw("note", ({ params, request }) =>
+        Effect.gen(function* () {
+          const sent = yield* body(request, NoteBody);
+          const note = sent?.note.trim();
+          if (note === undefined || note.length > MAX_NOTE_LENGTH) return problem("Send { note: string } of at most 2000 characters", 400);
+          const ids = setNote(library.db, params.id, note);
+          if (!ids.length) return captureNotFound();
+          for (const id of ids) indexCapture(library.db, id);
+          return json({ note });
+        }),
+      )
+      // the picture a card shows, at one of the zoom widths; made when the capture is saved (the small widths) or on first request, then kept
+      .handle("image", ({ params, query }) =>
+        Effect.gen(function* () {
+          const width = Number(query.w ?? 240);
+          if (!isCardWidth(width)) return problem(`w must be one of ${CARD_WIDTHS.join(", ")}`, 400);
+          const asset = getScreenshotAsset(library.db, params.id);
+          if (!asset) return captureNotFound();
+          const picture = yield* Effect.promise(() => cachedCardPicture(library.blobs, library.derivedDir, asset, width));
+          return bytes(new Uint8Array(picture), "image/jpeg");
+        }),
+      )
+      .handle("screenshot", ({ params }) =>
+        Effect.gen(function* () {
+          const asset = getScreenshotAsset(library.db, params.id);
+          if (!asset) return captureNotFound();
+          const picture = yield* Effect.promise(() => library.blobs.get(asset));
+          return bytes(new Uint8Array(picture), asset.startsWith("png:") ? "image/png" : "image/jpeg");
+        }),
+      )
+      // "more like this": the addresses whose screenshot looks closest to this one's, each as its newest capture (the canvas card;
+      // `older` and `matchedId` say when an older version is what matched). Block pages never appear. Empty (not an error) while the capture has no image vector yet.
+      .handle("similar", ({ params, query }) =>
+        Effect.sync(() => {
+          if (!library.db.query("SELECT 1 FROM captures WHERE id = ?").get(params.id)) return captureNotFound();
+          const asked = Schema.decodeUnknownExit(Limit)(query.limit);
+          const limit = Exit.isSuccess(asked) ? asked.value : 24;
+          const started = performance.now();
+          const hits = similarAddresses(library.db, params.id, { limit, floor: MIN_SIMILAR_SCORE });
+          return json({
+            meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1) },
+            data: hits.map(({ score, ...h }) => ({ ...h, kind: "capture" as const, score: +score.toFixed(4) })),
+          });
+        }),
+      )
+      // the texts of "Send to AI", made here so the panel and the MCP server say the same thing
+      .handle("brief", ({ params, query }) =>
+        Effect.sync(() => {
+          const detail = getCaptureDetail(library.db, params.id);
+          if (!detail) return captureNotFound();
+          const format = query.format ?? "prompt-build";
+          const tokensIn = query.tokens ?? "css";
+          const tokenFormat = tokensIn === "tailwind" ? "tailwind" : "css";
+          const text =
+            format === "prompt-build" || format === "prompt-discuss"
+              ? brief.base(detail, format === "prompt-build" ? "build" : "discuss", tokensIn === "none" ? "none" : tokenFormat)
+              : format === "design"
+                ? brief.designMd(detail, query.withTokens === "1")
+                : format === "tokens"
+                  ? brief.tokens(detail, tokenFormat)
+                  : format === "record"
+                    ? brief.record(detail)
+                    : null;
+          if (text === null) return problem("format must be prompt-build, prompt-discuss, design, tokens or record", 400);
+          return HttpServerResponse.text(text, { contentType: format === "record" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8" });
+        }),
+      )
+      // a new capture of the same address; the stored one is an original and stays
+      .handle("recapture", ({ params }) =>
+        Effect.gen(function* () {
+          const detail = getCaptureDetail(library.db, params.id);
+          if (!detail) return captureNotFound();
+          if (versionCount(library.db, detail.url) >= MAX_VERSIONS) return problem(limitText(), 409);
+          return json({ jobs: yield* library.queue.enqueue([detail.urlRaw]) }, 202);
+        }),
+      )
+      // try a failed address again; the failure is replaced by the new attempt's outcome
+      .handle("retry", ({ params }) =>
+        Effect.gen(function* () {
+          const failure = library.failures.get(params.id);
+          if (!failure) return problem("Failure not found", 404);
+          library.failures.remove(failure.id);
+          return json({ jobs: yield* library.queue.enqueue([failure.urlRaw]) }, 202);
+        }),
+      )
+      .handle("removeFailure", ({ params }) =>
+        Effect.sync(() => (library.failures.remove(params.id) ? noContent() : problem("Failure not found", 404))),
+      ),
+  );
+
+const jobHandlers = (library: Library) =>
+  HttpApiBuilder.group(Api, "jobs", (handlers) =>
+    handlers
+      // captures still being made, for a page opened while they run
+      .handle("jobs", () => library.queue.jobs.pipe(Effect.map((data) => json({ data }))))
+      .handle("cancelQueued", () => library.queue.cancelQueued.pipe(Effect.map((cancelled) => json({ cancelled }))))
+      .handle("cancel", ({ params }) =>
+        library.queue.cancel(params.id).pipe(Effect.map((found) => (found ? noContent() : problem("Job not found", 404)))),
+      )
+      .handle("queue", () => library.queue.status.pipe(Effect.map((status) => json(status))))
+      .handleRaw("configure", ({ request }) =>
+        Effect.gen(function* () {
+          const patch = yield* body(request, QueueBody);
+          if (!patch) return problem("Send { paused?: boolean, pages?: 1 to 8, perSite?: 1 to 8 }", 400);
+          return json(yield* library.queue.configure(patch));
+        }),
+      ),
+  );
+
+const requestShape = HttpApiMiddleware.layerSchemaErrorTransform(RequestShape, (error) =>
+  Effect.succeed(problem(error.kind === "Query" ? "Invalid query" : "Invalid request", 400)),
+);
+
+export const createApiHandler = (library: Library): { handler: (req: Request) => Promise<Response>; dispose: () => Promise<void> } => {
+  const routes = HttpApiBuilder.layer(Api).pipe(
+    Layer.provide([captureHandlers(library), jobHandlers(library)]),
+    Layer.provide(requestShape),
+    Layer.provide(HttpServer.layerServices),
+  );
+  const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+  return { handler: (request) => handler(request), dispose };
+};

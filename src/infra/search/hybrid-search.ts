@@ -1,0 +1,256 @@
+import type { Database } from "bun:sqlite";
+
+export interface SearchFacetFilter {
+  readonly dominantColorBucket?: string;
+  readonly pageType?: string;
+  readonly densityBucket?: string;
+  /** Style of the heading font (the body font when there is no heading font): serif, sans or mono. */
+  readonly fontStyle?: string;
+  readonly typographyRatioMin?: number;
+  readonly typographyRatioMax?: number;
+}
+
+export interface SearchQuery {
+  readonly text?: string;
+  readonly embedding?: { readonly vector: readonly number[]; readonly kind: "text" | "visual" };
+  readonly facets?: SearchFacetFilter;
+  /** Only these captures may match (already narrowed by filters the facets table cannot answer, such as palette or font name). */
+  readonly restrictTo?: ReadonlySet<string>;
+  /** These never match (block pages, by default). */
+  readonly exclude?: ReadonlySet<string>;
+  /** A sentence in the image model's space: matches captures by how their screenshot looks. Below `floor` a capture does not match. */
+  readonly visual?: { readonly vector: readonly number[]; readonly floor: number; readonly margin?: number };
+  readonly weights?: { readonly text: number; readonly vector: number; readonly visual?: number };
+  readonly limit?: number;
+}
+
+export interface SearchResult {
+  readonly captureId: string;
+  readonly score: number;
+  readonly textScore: number;
+  readonly vectorScore: number;
+  /** Raw cosine between the query and the screenshot vector; 0 when it did not match by look. */
+  readonly visualScore: number;
+}
+
+const DEFAULT_WEIGHTS = { text: 0.4, vector: 0.6 };
+/** With a look channel: words stay important, the description's meaning counts least (it was close to random in the 10 Oct trial). */
+const WEIGHTS_WITH_VISUAL = { text: 0.35, vector: 0.15, visual: 0.5 };
+const CANDIDATE_POOL_SIZE = 50;
+
+const cosineSimilarity = (a: readonly number[], b: readonly number[]): number => {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    dot += av * bv;
+    normA += av * av;
+    normB += bv * bv;
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+};
+
+const minMaxNormalize = (values: Map<string, number>): Map<string, number> => {
+  const nums = [...values.values()];
+  if (nums.length === 0) return new Map();
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  if (max === min) return new Map([...values.keys()].map((k) => [k, 1]));
+  return new Map([...values.entries()].map(([k, v]) => [k, (v - min) / (max - min)]));
+};
+
+export const facetCandidates = (db: Database, facets: SearchFacetFilter): Set<string> | null => {
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+
+  if (facets.dominantColorBucket !== undefined) {
+    clauses.push("dominant_color_bucket = ?");
+    params.push(facets.dominantColorBucket);
+  }
+  if (facets.pageType !== undefined) {
+    clauses.push("page_type = ?");
+    params.push(facets.pageType);
+  }
+  if (facets.fontStyle !== undefined) {
+    clauses.push("font_style = ?");
+    params.push(facets.fontStyle);
+  }
+  if (facets.densityBucket !== undefined) {
+    clauses.push("density_bucket = ?");
+    params.push(facets.densityBucket);
+  }
+  if (facets.typographyRatioMin !== undefined) {
+    clauses.push("typography_ratio >= ?");
+    params.push(facets.typographyRatioMin);
+  }
+  if (facets.typographyRatioMax !== undefined) {
+    clauses.push("typography_ratio <= ?");
+    params.push(facets.typographyRatioMax);
+  }
+
+  if (clauses.length === 0) return null;
+
+  const rows = db
+    .query(`SELECT capture_id FROM search_facets WHERE ${clauses.join(" AND ")}`)
+    .all(...params) as { capture_id: string }[];
+  return new Set(rows.map((r) => r.capture_id));
+};
+
+const textCandidates = (db: Database, text: string, exclude: number): Map<string, number> => {
+  // FTS5's bm25() is "lower is better" (often negative); we only need its
+  // ordering, so raw values are fine as an intermediate before normalizing.
+  const rows = db
+    .query(
+      `SELECT capture_id, bm25(search_fts) AS raw_score FROM search_fts
+       WHERE search_fts MATCH ? ORDER BY raw_score LIMIT ${CANDIDATE_POOL_SIZE + exclude}`,
+    )
+    .all(text) as { capture_id: string; raw_score: number }[];
+  // spread over 0.1..1, not 0..1: the weakest word match must stay above 0, which means "no word match"
+  const spread = minMaxNormalize(new Map(rows.map((r) => [r.capture_id, -r.raw_score])));
+  return new Map([...spread].map(([id, v]) => [id, 0.1 + 0.9 * v]));
+};
+
+const vectorCandidates = (
+  db: Database,
+  embedding: { readonly vector: readonly number[]; readonly kind: "text" | "visual" },
+): Map<string, number> => {
+  const rows = db
+    .query(`SELECT capture_id, vector_json FROM search_vectors WHERE kind = ?`)
+    .all(embedding.kind) as { capture_id: string; vector_json: string }[];
+
+  const scored = rows
+    .map((r) => ({
+      captureId: r.capture_id,
+      score: cosineSimilarity(embedding.vector, JSON.parse(r.vector_json) as number[]),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, CANDIDATE_POOL_SIZE);
+
+  return new Map(scored.map((r) => [r.captureId, r.score]));
+};
+
+/** Captures whose screenshot vector is at least `floor` similar to the query, scored 0.1..1 among themselves; raw cosines kept aside. */
+const visualCandidates = (
+  db: Database,
+  visual: { readonly vector: readonly number[]; readonly floor: number; readonly margin?: number },
+  exclude: ReadonlySet<string>,
+): { scores: Map<string, number>; cosines: Map<string, number> } => {
+  const rows = db.query(`SELECT capture_id, vector_json FROM search_vectors WHERE kind = 'visual'`).all() as {
+    capture_id: string;
+    vector_json: string;
+  }[];
+  const cosines = new Map(
+    rows
+      .filter((r) => !exclude.has(r.capture_id))
+      .map((r) => [r.capture_id, cosineSimilarity(visual.vector, JSON.parse(r.vector_json) as number[])] as [string, number])
+      .filter(([, cos]) => cos >= visual.floor)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, CANDIDATE_POOL_SIZE),
+  );
+  // also drop what trails the best match by more than `margin`: when the best is weak the rest is noise
+  const best = Math.max(...cosines.values(), -1);
+  for (const [id, cos] of cosines) if (cos < best - (visual.margin ?? Infinity)) cosines.delete(id);
+  const spread = minMaxNormalize(cosines);
+  return { scores: new Map([...spread].map(([id, v]) => [id, 0.1 + 0.9 * v])), cosines };
+};
+
+/**
+ * "More like this": the captures whose screenshot vector is closest to this one's, best first,
+ * leaving out the capture itself and anything below `floor`. Empty when the capture has no image vector.
+ */
+export const similarCaptures = (
+  db: Database,
+  captureId: string,
+  options: { readonly limit: number; readonly floor: number; readonly exclude?: ReadonlySet<string> },
+): { captureId: string; score: number }[] => {
+  const seed = db.query(`SELECT vector_json FROM search_vectors WHERE capture_id = ? AND kind = 'visual'`).get(captureId) as
+    | { vector_json: string }
+    | null;
+  if (!seed) return [];
+  const vector = JSON.parse(seed.vector_json) as number[];
+  const rows = db.query(`SELECT capture_id, vector_json FROM search_vectors WHERE kind = 'visual' AND capture_id != ?`).all(captureId) as {
+    capture_id: string;
+    vector_json: string;
+  }[];
+  return rows
+    .filter((r) => !options.exclude?.has(r.capture_id))
+    .map((r) => ({ captureId: r.capture_id, score: cosineSimilarity(vector, JSON.parse(r.vector_json) as number[]) }))
+    .filter((r) => r.score >= options.floor)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, options.limit);
+};
+
+/**
+ * "More like this" as the canvas shows it: one result per address, named by the address's newest capture,
+ * which is the card on the canvas. When an older version is what matched, `matchedId` says which and `older` is set.
+ * The seed's own site never appears (stripe.com/en-br is no answer to "like stripe.com"). A result whose newest
+ * capture is blocked is left out, and so is a match on a blank screenshot, which only resembles other blank ones.
+ */
+export const similarAddresses = (
+  db: Database,
+  captureId: string,
+  options: { readonly limit: number; readonly floor: number },
+): { id: string; score: number; matchedId?: string; older?: true }[] => {
+  const info = db.prepare(`SELECT c.url, c.status, c.degraded_reasons AS reasons, (SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1) AS newest
+       FROM captures c WHERE c.id = ?`);
+  const newestOf = (id: string) => info.get(id) as { url: string; status: string; reasons: string; newest: string } | null;
+  const site = (url: string) => URL.parse(url)?.hostname.replace(/^www./, "") ?? url;
+  const blank = (row: { reasons: string }) => row.reasons.includes("blank_screenshot");
+  const seed = newestOf(captureId);
+  if (!seed || blank(seed)) return [];
+  const best = new Map<string, { id: string; score: number; matchedId: string }>();
+  for (const hit of similarCaptures(db, captureId, { limit: 10_000, floor: options.floor })) {
+    const row = newestOf(hit.captureId);
+    if (!row || site(row.url) === site(seed.url) || blank(row)) continue;
+    const newest = newestOf(row.newest);
+    if (!newest || newest.status === "blocked") continue;
+    if (!best.has(row.url)) best.set(row.url, { id: row.newest, score: hit.score, matchedId: hit.captureId });
+  }
+  return [...best.values()].slice(0, options.limit).map((b) => ({
+    id: b.id,
+    score: b.score,
+    ...(b.matchedId !== b.id ? { matchedId: b.matchedId, older: true as const } : {}),
+  }));
+};
+
+/**
+ * Combines three independent signals into one ranked list:
+ *  - facets are a hard pre-filter (structured fields must match, not scored)
+ *  - text and vector are weighted, min-max-normalized similarity signals,
+ *    unioned (a capture matching only one channel still competes, with 0
+ *    contribution from the missing channel)
+ */
+export const hybridSearch = (db: Database, query: SearchQuery): SearchResult[] => {
+  const weights: { text: number; vector: number; visual?: number } = query.weights ?? (query.visual ? WEIGHTS_WITH_VISUAL : DEFAULT_WEIGHTS);
+  const facetIds = query.facets ? facetCandidates(db, query.facets) : null;
+  const allowedIds = query.restrictTo ? (facetIds ? new Set([...facetIds].filter((id) => query.restrictTo!.has(id))) : query.restrictTo) : facetIds;
+  const exclude = query.exclude ?? new Set<string>();
+
+  const textScores = query.text ? textCandidates(db, query.text, exclude.size) : new Map<string, number>();
+  const vectorScores = query.embedding ? vectorCandidates(db, query.embedding) : new Map<string, number>();
+
+  const visual = query.visual ? visualCandidates(db, query.visual, exclude) : null;
+  const unionIds = new Set([...textScores.keys(), ...vectorScores.keys(), ...(visual?.scores.keys() ?? [])]);
+
+  const results: SearchResult[] = [];
+  for (const captureId of unionIds) {
+    if (allowedIds && !allowedIds.has(captureId)) continue;
+    if (exclude.has(captureId)) continue;
+    const textScore = textScores.get(captureId) ?? 0;
+    const vectorScore = vectorScores.get(captureId) ?? 0;
+    const visualScore = visual?.scores.get(captureId) ?? 0;
+    results.push({
+      captureId,
+      textScore,
+      vectorScore,
+      visualScore: visual?.cosines.get(captureId) ?? 0,
+      score: weights.text * textScore + weights.vector * vectorScore + (weights.visual ?? 0) * visualScore,
+    });
+  }
+
+  results.sort((a, b) => b.score - a.score);
+  return results.slice(0, query.limit ?? 5);
+};
