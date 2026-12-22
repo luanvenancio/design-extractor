@@ -102,6 +102,18 @@ describe("model worker", () => {
     expect(t.rows()).toBe(2);
   });
 
+  it("stops working on a capture deleted while it is being filled", async () => {
+    const t = await setup({
+      ids: ["only"],
+      during: (call, db) => {
+        if (call === "only:visual_tags") db.run("DELETE FROM captures WHERE id = 'only'");
+      },
+    });
+    await Bun.sleep(60);
+    expect(t.calls).toEqual(["only:visual_tags"]);
+    expect(t.rows()).toBe(0);
+  });
+
   it("picks up a capture after wake", async () => {
     const t = await setup();
     await tick();

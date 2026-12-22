@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 import { openDatabase } from "@infra/sqlite/db";
-import { rebuildSearchIndex, reprocessEnrichments, type CaptureRow } from "./reprocess";
+import { indexCapture, rebuildSearchIndex, reprocessEnrichments, type CaptureRow } from "./reprocess";
 
 const seedCaptures = (db: ReturnType<typeof openDatabase>) => {
   const now = Date.now();
@@ -111,5 +111,14 @@ describe("reprocessEnrichments", () => {
 
     const capturesStillThere = db.query("SELECT id FROM captures").all();
     expect(capturesStillThere.length).toBe(2);
+  });
+});
+
+describe("indexCapture", () => {
+  it("writes nothing for a capture that has been deleted", () => {
+    const db = openDatabase(":memory:");
+    db.run(`INSERT INTO enrichments VALUES ('gone', 'design_description', 'rule-based', 'v1', 1, '{"text":"left behind"}')`);
+    Effect.runSync(indexCapture(db, "gone"));
+    expect(db.query("SELECT COUNT(*) AS n FROM search_fts").get()).toEqual({ n: 0 });
   });
 });

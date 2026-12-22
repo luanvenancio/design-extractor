@@ -44,14 +44,16 @@ export const produceFor = <TPayload>(
     if (existing) return false;
 
     const payload = yield* producer.compute(capture);
-    yield* query("enrichments.insert", () =>
-      db.run(
-        `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
-      ),
+    // the capture may have been deleted while the producer was working: then nothing is stored
+    return yield* query(
+      "enrichments.insert",
+      () =>
+        db.run(
+          `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM captures WHERE id = ?1)`,
+          [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
+        ).changes > 0,
     );
-    return true;
   });
 
 /**
@@ -135,6 +137,8 @@ const writeIndex = (db: Database, captureId: string): void => {
     : null;
   const palettePayload = palette ? (JSON.parse(palette.payload_json) as { buckets: string[] }) : null;
   const capture = db.query("SELECT url FROM captures WHERE id = ?").get(captureId) as { url: string } | null;
+  // deleted meanwhile: its old rows are gone above and it gets no new ones
+  if (!capture) return;
 
   if (description || tags || signals || noteOf(db, captureId)) {
     const descriptionPayload = description ? (JSON.parse(description.payload_json) as { text: string }) : null;
@@ -148,7 +152,7 @@ const writeIndex = (db: Database, captureId: string): void => {
         descriptionPayload?.text ?? "",
         (tagsPayload?.tags ?? []).join(", "),
         noteOf(db, captureId),
-        capture ? addressWords(capture.url) : "",
+        addressWords(capture.url),
         fontText(signalsPayload?.headingFont, signalsPayload?.bodyFont),
         facetText(signalsPayload?.pageType ?? null, palettePayload?.buckets?.[0] ?? null),
         signalsPayload?.seoDescription ?? "",

@@ -52,6 +52,7 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
     const fill = (row: CaptureRow, missing: readonly EnrichmentProducer<unknown>[]) =>
       Effect.gen(function* () {
         for (const producer of missing) {
+          if (!(yield* query("captures.exists", () => exists(row.id)))) return;
           yield* produceFor(db, row, producer).pipe(
             Effect.catchCause((cause) =>
               // the server stopping is not the capture's failure
@@ -64,8 +65,7 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
             ),
           );
         }
-        // the capture may have been deleted while the models were busy
-        if (yield* query("captures.exists", () => exists(row.id))) yield* indexCapture(db, row.id);
+        yield* indexCapture(db, row.id);
       });
 
     const pass = Effect.gen(function* () {
