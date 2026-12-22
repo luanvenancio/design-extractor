@@ -26,7 +26,7 @@ The capture path and HTTP API run on Effect; the database code, search and the m
 
 - **A.** Every repository becomes a `Context.Service` with its own layer. Most uniform; every test has to build layers, and it adds wiring nobody swaps.
 - **B (picked, needs your approval).** Repositories and queries stay factories or functions that take `db`, and return Effects. Only Search and Models become services with layers, plus one layer that owns the database. This is what the goal asks for, with less churn.
-- **C.** `effect/sql` over SQLite. Needs a new package; ruled out.
+- **C.** `effect/sql` (part of `effect`), over our own small Bun SQLite driver or the `@effect/sql-sqlite-bun` package. Checked 2026-12-22 with a throwaway: a driver of about 30 lines works. Rewrites about 70 query sites, and multi-statement functions need explicit transactions. Not picked: the goal is to wrap the existing SQL.
 
 ## Design
 
