@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import type { Database } from "bun:sqlite";
+import { siteKey } from "@core/logic/site";
 import { normalizeUrl } from "@core/logic/url";
 
 /** "unchanged": the address was visited, but the page is not different enough from its newest version to keep a new one. */
@@ -27,7 +28,7 @@ const COLUMNS = "id, url, site, state, attempts, created_at AS createdAt";
 
 const keyOf = (url: string) => {
   const key = normalizeUrl(url) ?? url;
-  return { key, site: URL.canParse(key) ? new URL(key).hostname : key };
+  return { key, site: siteKey(key) };
 };
 
 /**
