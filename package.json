@@ -7,6 +7,7 @@
     "dev": "bun --watch src/server.ts",
     "reprocess": "bun src/cli/reprocess.ts",
     "import": "bun src/cli/import-bookmarks.ts",
+    "jobs": "bun src/cli/jobs.ts",
     "test": "bun test"
   },
   "devDependencies": {

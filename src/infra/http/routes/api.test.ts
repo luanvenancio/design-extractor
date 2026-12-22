@@ -208,5 +208,47 @@ describe("api", () => {
   });
 });
 
+describe("api: controlling captures", () => {
+  const send = (api: Awaited<ReturnType<typeof build>>["api"], method: string, path: string, body?: unknown) =>
+    api.request(path, { method, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+
+  /** A paused library with two links waiting. */
+  const paused = async () => {
+    const { api } = await build();
+    await send(api, "PATCH", "/queue", { paused: true });
+    const res = await send(api, "POST", "/captures", { urls: ["https://a.example", "https://b.example"] });
+    return { api, jobs: ((await res.json()) as { jobs: { jobId: string }[] }).jobs };
+  };
+
+  it("pauses, resumes and reports counts", async () => {
+    const { api } = await paused();
+    const status = (await (await send(api, "GET", "/queue")).json()) as any;
+    expect(status).toMatchObject({ paused: true, pages: 2, perSite: 1, counts: { queued: 2, running: 0 } });
+    const resumed = (await (await send(api, "PATCH", "/queue", { paused: false, perSite: 2 })).json()) as any;
+    expect(resumed).toMatchObject({ paused: false, perSite: 2 });
+  });
+
+  it("refuses a limit of 0 or 9", async () => {
+    const { api } = await build();
+    for (const body of [{ pages: 0 }, { pages: 9 }, { perSite: 0 }, { perSite: 9 }, { pause: true }, null]) {
+      const res = await send(api, "PATCH", "/queue", body);
+      expect([res.status, typeof ((await res.json()) as any).error]).toEqual([400, "string"]);
+    }
+  });
+
+  it("cancels one job, then 404 for it", async () => {
+    const { api, jobs } = await paused();
+    expect((await send(api, "DELETE", `/jobs/${jobs[0]!.jobId}`)).status).toBe(204);
+    const again = await send(api, "DELETE", `/jobs/${jobs[0]!.jobId}`);
+    expect([again.status, await again.json()]).toEqual([404, { error: "Job not found" }]);
+  });
+
+  it("cancels all queued", async () => {
+    const { api } = await paused();
+    expect(await (await send(api, "DELETE", "/jobs")).json()).toEqual({ cancelled: 2 });
+    expect(await (await send(api, "GET", "/jobs")).json()).toEqual({ data: [] });
+  });
+});
+
 // keeps the unused-import linter honest about the helper used only for its side effect
 void writeFileSync;

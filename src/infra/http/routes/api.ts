@@ -29,6 +29,12 @@ const CaptureBody = z.object({
   urls: z.array(z.string()).min(1).max(MAX_LINKS_PER_REQUEST),
 });
 
+/** How an import is controlled while it runs. */
+const QueueBody = z
+  .object({ paused: z.boolean(), pages: z.number().int().min(1).max(8), perSite: z.number().int().min(1).max(8) })
+  .partial()
+  .strict();
+
 const NoteBody = z.object({ note: z.string().trim().max(2000) });
 
 const limitText = () => `This address already has ${MAX_VERSIONS} versions, the most the library keeps. Delete some from its history to capture it again.`;
@@ -53,6 +59,22 @@ export const createApi = (library: Library): Hono => {
 
   // captures still being made, for a page opened while they run
   api.get("/jobs", async (c) => c.json({ data: await Effect.runPromise(library.queue.jobs) }));
+
+  api.get("/queue", async (c) => c.json(await Effect.runPromise(library.queue.status)));
+
+  api.patch("/queue", async (c) => {
+    const body = QueueBody.safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: "Send { paused?: boolean, pages?: 1 to 8, perSite?: 1 to 8 }" }, 400);
+    const { paused, pages, perSite } = body.data;
+    const patch = { ...(paused === undefined ? {} : { paused }), ...(pages === undefined ? {} : { pages }), ...(perSite === undefined ? {} : { perSite }) };
+    return c.json(await Effect.runPromise(library.queue.configure(patch)));
+  });
+
+  api.delete("/jobs/:id", async (c) =>
+    (await Effect.runPromise(library.queue.cancel(c.req.param("id")))) ? c.body(null, 204) : c.json({ error: "Job not found" }, 404),
+  );
+
+  api.delete("/jobs", async (c) => c.json({ cancelled: await Effect.runPromise(library.queue.cancelQueued) }));
 
   api.get("/captures/:id", (c) => {
     const detail = getCaptureDetail(library.db, c.req.param("id"));

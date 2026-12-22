@@ -46,4 +46,4 @@ for (let i = 0; i < fresh.length; i += 20) {
   if (res.ok) queued += ((await res.json()) as { jobs: unknown[] }).jobs.length;
   else console.error(`A batch was refused: ${res.status} ${await res.text()}`);
 }
-console.log(`${wanted.length} links chosen, ${wanted.length - fresh.length} already saved or repeated, ${queued} queued. The server captures them in the background.`);
+console.log(`${wanted.length} links chosen, ${wanted.length - fresh.length} already saved or repeated, ${queued} queued. The server captures them in the background. Follow it with: bun run jobs`);
