@@ -22,3 +22,20 @@ export function gatherSites(order: readonly string[], siteOf: (id: string) => st
   }
   return order.flatMap((id) => at.get(id) ?? (siteOf(id) === undefined ? [id] : []))
 }
+
+/** Gives each job not seen before the next number. `newestFirst` is the order the library hook holds them in. */
+export function noteJobs(seq: Map<string, number>, newestFirst: readonly string[]): void {
+  for (let i = newestFirst.length - 1; i >= 0; i--) if (!seq.has(newestFirst[i]!)) seq.set(newestFirst[i]!, seq.size)
+}
+
+/** A capture still being made ranks after every saved card (their ranks are times), in the order it was submitted. */
+export const pendingRank = (seq: ReadonlyMap<string, number>, jobId: string): number => 1e15 + seq.get(jobId)!
+
+/**
+ * The added cards that must not decide where their site is. None while the order holds only jobs:
+ * the saved cards are then arriving for the first time, though jobs were there before them.
+ */
+export function freshIds(have: Iterable<string>, added: readonly string[]): Set<string> {
+  for (const id of have) if (!id.startsWith("job:")) return new Set(added)
+  return new Set()
+}

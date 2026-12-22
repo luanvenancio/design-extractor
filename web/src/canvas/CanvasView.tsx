@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import { Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
-import { gatherSites } from "./sites"
+import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
 import { CaptureCard, FailedCard, GeneratingCard, captureRatio } from "@/components/cards"
 import { CapturePanel } from "@/components/CapturePanel"
 import { versionDate } from "@/components/VersionHistory"
@@ -139,7 +139,10 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   // a finished job's capture or failure takes the job card's place in the order
   const replaces = useRef(new Map<string, string>())
   const order = useRef<string[]>([])
+  // job id -> its place in the order the jobs were submitted in
+  const submitted = useRef(new Map<string, number>())
 
+  noteJobs(submitted.current, jobs.map((j) => j.id))
   const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
   versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
   {
@@ -222,10 +225,10 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
     }
     const rankOf = (id: string) => {
       const c = cardOf(id)
-      return c.kind === "job" ? Infinity : c.kind === "failure" ? c.attemptedAt : c.firstCapturedAt
+      return c.kind === "job" ? pendingRank(submitted.current, c.job.id) : c.kind === "failure" ? c.attemptedAt : c.firstCapturedAt
     }
     // on the first fill every card is new, and the order it came in says where each site is
-    next = gatherSites(next, siteOf, rankOf, new Set(have.size ? added.map((n) => n.id) : []))
+    next = gatherSites(next, siteOf, rankOf, freshIds(have, added.map((n) => n.id)))
     order.current = next
   }
 
