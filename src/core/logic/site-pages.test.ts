@@ -25,6 +25,11 @@ describe("pageCandidates", () => {
     expect(urls(["mailto:hi@acme.dev", "tel:+15551234", "javascript:void(0)", "not a link", ...files])).toEqual([]);
   });
 
+  it("drops text and data files a menu links to, like llms.txt and feeds", () => {
+    const files = ["llms.txt", "sitemap.xml", "feed.rss", "feed.atom", "openapi.json", "README.md", "data.csv", "deck.pptx", "report.docx"].map((f) => `https://acme.dev/${f}`);
+    expect(urls([...files, "https://acme.dev/docs/v1.2", "https://acme.dev/blog/node.js"])).toEqual(["https://acme.dev/docs/v1.2", "https://acme.dev/blog/node.js"]);
+  });
+
   it.each(["login", "log-in", "signin", "sign-in", "signup", "sign up", "register", "privacy", "terms", "cookie", "legal"])(
     "drops %s links by path or text",
     (word) => {

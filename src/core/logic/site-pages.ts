@@ -5,7 +5,8 @@ import { normalizeUrl } from "./url";
 const MAX_CANDIDATES = 12;
 /** Best first; a page that is none of these comes after all of them. */
 const KINDS = ["pricing", "docs", "blog", "changelog", "about", "customers", "features"].map((kind) => new RegExp(`\\b${kind}\\b`, "i"));
-const FILE = /\.(pdf|zip|dmg|exe|png|jpe?g|svg|webp|gif|mp4)$/i;
+/** Files, not pages: documents, pictures, media, archives, and the text and data files (llms.txt, feeds, sitemaps) menus link to. */
+const FILE = /\.(pdf|zip|gz|tar|dmg|exe|png|jpe?g|svg|webp|avif|gif|ico|mp4|webm|mov|mp3|wav|txt|md|xml|rss|atom|json|csv|docx?|xlsx?|pptx?)$/i;
 /** Sign-in, sign-up and legal pages say little about a site's design. */
 /** Whole words only: "designing" and "blog-index" are not sign-in pages. */
 const NOT_OFFERED = /(?<![a-z])((sign|log)[-_ ]?(in|up)|register|privacy|terms|cookies?|legal)(?![a-z])/i;
