@@ -51,7 +51,16 @@ CREATE TABLE IF NOT EXISTS capture_failures (
 CREATE TABLE IF NOT EXISTS capture_jobs (
   id         TEXT PRIMARY KEY,
   url        TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'queued',
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  site       TEXT NOT NULL DEFAULT '',
+  url_key    TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS queue_settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS enrichments (
@@ -135,6 +144,10 @@ export const ADDED_COLUMNS = [
   { table: "search_facets", column: "heading_font", ddl: "TEXT" },
   { table: "search_facets", column: "body_font", ddl: "TEXT" },
   { table: "search_facets", column: "font_style", ddl: "TEXT" },
+  { table: "capture_jobs", column: "state", ddl: "TEXT NOT NULL DEFAULT 'queued'" },
+  { table: "capture_jobs", column: "attempts", ddl: "INTEGER NOT NULL DEFAULT 0" },
+  { table: "capture_jobs", column: "site", ddl: "TEXT NOT NULL DEFAULT ''" },
+  { table: "capture_jobs", column: "url_key", ddl: "TEXT NOT NULL DEFAULT ''" },
 ] as const;
 
 /**
