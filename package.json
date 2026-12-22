@@ -17,6 +17,7 @@
     "typescript": "^5"
   },
   "dependencies": {
+    "@effect/platform-bun": "4.2.1",
     "@huggingface/transformers": "^3.8.0",
     "effect": "4.2.1",
     "hono": "^4.11.3",
