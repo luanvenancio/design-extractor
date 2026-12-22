@@ -20,7 +20,7 @@ describe("observability", () => {
         onEvent: (event) => {
           if (event.state === "done") throw new Error("socket gone");
         },
-        onInterrupted: () => {},
+        onInterrupted: () => Effect.void,
       }).pipe(Scope.provide(scope), Effect.provide(logs.layer)),
     );
     const [job] = await Effect.runPromise(queue.enqueue(["https://a.example/"]));
@@ -76,7 +76,7 @@ describe("observability", () => {
         defaultPages: 1,
         run: () => Effect.succeed({ kind: "failure" as const, id: "f1" }),
         onEvent: () => {},
-        onInterrupted: () => {},
+        onInterrupted: () => Effect.void,
       }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     await Effect.runPromise(queue.enqueue(["https://b.example/"]));

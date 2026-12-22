@@ -1,5 +1,6 @@
+import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
-import { Cause, Effect, Metric, Queue, Scope, Semaphore } from "effect";
+import { Cause, Effect, Metric, Queue, Scope } from "effect";
 import { modelEnrichmentDuration, modelEnrichments } from "@core/observability/metrics";
 import { indexCapture, produceFor, type CaptureRow, type EnrichmentProducer } from "@infra/search/reprocess";
 
@@ -11,9 +12,7 @@ export interface ModelWorker {
 export interface ModelWorkerOptions {
   readonly db: Database;
   /** The producers that need a model; empty while the models cannot be loaded. */
-  readonly producers: () => Promise<readonly EnrichmentProducer<unknown>[]>;
-  /** One permit: model inference runs one at a time, whoever asks. */
-  readonly permit: Semaphore.Semaphore;
+  readonly producers: Effect.Effect<readonly EnrichmentProducer<unknown>[]>;
 }
 
 const keyOf = (id: string, p: EnrichmentProducer<unknown>) => `${id} ${p.kind} ${p.producer} ${p.producerVersion}`;
@@ -24,52 +23,73 @@ const keyOf = (id: string, p: EnrichmentProducer<unknown>) => `${id} ${p.kind} $
  */
 export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<ModelWorker, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { db, producers, permit } = options;
+    const { db, producers } = options;
     const wake = yield* Queue.sliding<void>(1);
     /** What failed; not tried again until the server restarts. */
     const failed = new Set<string>();
 
-    const nextLacking = (all: readonly EnrichmentProducer<unknown>[]) => {
-      const rows = db.query("SELECT id, url, dom_asset, screenshot_asset FROM captures ORDER BY captured_at DESC").all() as CaptureRow[];
-      const has = db.query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`);
-      for (const row of rows) {
-        const missing = all.filter((p) => !failed.has(keyOf(row.id, p)) && !has.get(row.id, p.kind, p.producer, p.producerVersion));
-        if (missing.length) return { row, missing };
-      }
-      return null;
+    /** Every capture without a stored result from one of the producers, newest first. */
+    const listLacking = (all: readonly EnrichmentProducer<unknown>[]) => {
+      const missingOne = all
+        .map(() => "NOT EXISTS (SELECT 1 FROM enrichments e WHERE e.capture_id = c.id AND e.kind = ? AND e.producer = ? AND e.producer_version = ?)")
+        .join(" OR ");
+      return db
+        .query(`SELECT c.id, c.url, c.dom_asset, c.screenshot_asset FROM captures c WHERE ${missingOne} ORDER BY c.captured_at DESC`)
+        .all(...all.flatMap((p) => [p.kind, p.producer, p.producerVersion])) as CaptureRow[];
     };
+    const lacking = (all: readonly EnrichmentProducer<unknown>[]) => query("models.lacking", () => listLacking(all));
+    const exists = (id: string) => db.query("SELECT 1 FROM captures WHERE id = ?").get(id) !== null;
+    /** The producers still to run on a capture; none when it has been deleted since it was listed. */
+    const stillMissing = (row: CaptureRow, all: readonly EnrichmentProducer<unknown>[]) => {
+      if (!exists(row.id)) return [];
+      const has = db.query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`);
+      return all.filter((p) => !failed.has(keyOf(row.id, p)) && !has.get(row.id, p.kind, p.producer, p.producerVersion));
+    };
+
+    const missingFor = (row: CaptureRow, all: readonly EnrichmentProducer<unknown>[]) => query("models.missing", () => stillMissing(row, all));
 
     const fill = (row: CaptureRow, missing: readonly EnrichmentProducer<unknown>[]) =>
       Effect.gen(function* () {
         for (const producer of missing) {
+          if (!(yield* query("captures.exists", () => exists(row.id)))) return;
           const counted = (result: "ok" | "error") => Metric.update(Metric.withAttributes(modelEnrichments, { kind: producer.kind, result }), 1);
-          yield* permit.withPermits(1)(
-            Effect.suspend(() => {
-              const startedAt = Date.now();
-              return Effect.tryPromise(() => produceFor(db, row, producer)).pipe(
-                Effect.ensuring(Effect.suspend(() => Metric.update(modelEnrichmentDuration, Date.now() - startedAt))),
-              );
-            }),
-          ).pipe(
+          yield* Effect.suspend(() => {
+            const startedAt = Date.now();
+            return produceFor(db, row, producer).pipe(
+              Effect.ensuring(Effect.suspend(() => Metric.update(modelEnrichmentDuration, Date.now() - startedAt))),
+            );
+          }).pipe(
             Effect.andThen(counted("ok")),
-            Effect.catch((error) => {
+            Effect.catchCause((cause) => {
+              // the server stopping is not the capture's failure
+              if (Cause.hasInterrupts(cause)) return Effect.failCause(cause);
               failed.add(keyOf(row.id, producer));
-              return Effect.logWarning("Model enrichment failed", Cause.die(error.cause)).pipe(Effect.andThen(counted("error")));
+              return Effect.logWarning("Model enrichment failed", cause).pipe(Effect.andThen(counted("error")));
             }),
             Effect.withSpan("model.enrich", { attributes: { kind: producer.kind, "capture.id": row.id } }),
             Effect.annotateLogs({ kind: producer.kind, captureId: row.id }),
           );
         }
-        // the capture may have been deleted while the models were busy
-        if (db.query("SELECT 1 FROM captures WHERE id = ?").get(row.id)) indexCapture(db, row.id);
+        yield* indexCapture(db, row.id);
       });
 
     const pass = Effect.gen(function* () {
       // nothing saved, nothing to load the models for
-      if (!db.query("SELECT 1 FROM captures LIMIT 1").get()) return;
-      const all = yield* Effect.tryPromise(producers);
+      if (!(yield* query("captures.any", () => db.query("SELECT 1 FROM captures LIMIT 1").get()))) return;
+      const all = yield* producers;
       if (!all.length) return;
-      for (let next = nextLacking(all); next; next = nextLacking(all)) yield* fill(next.row, next.missing);
+      let rows = yield* lacking(all);
+      for (let i = 0; i < rows.length; i++) {
+        // something was saved meanwhile: list again, so the newest still goes first
+        if ((yield* Queue.size(wake)) > 0) {
+          yield* Queue.take(wake);
+          rows = yield* lacking(all);
+          i = -1;
+          continue;
+        }
+        const missing = yield* missingFor(rows[i]!, all);
+        if (missing.length) yield* fill(rows[i]!, missing);
+      }
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("Model results could not be filled in", cause)),
     );

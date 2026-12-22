@@ -43,6 +43,6 @@ describe("CaptureRepository", () => {
 
     const stats = await Effect.runPromise(reprocessEnrichments(db, designDescriptionProducer(blobs)));
     expect(stats.processed).toBe(1);
-    expect(rebuildSearchIndex(db).indexed).toBe(1);
+    expect(Effect.runSync(rebuildSearchIndex(db)).indexed).toBe(1);
   });
 });

@@ -87,7 +87,7 @@ describe("capture use case", () => {
     const harvester: IHarvester = { capture: (url) => Effect.fail(new NavigationFailed({ url, detail: "net::ERR_NAME_NOT_RESOLVED" })) };
     const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester })(URL_A));
     expect(outcome.kind).toBe("failure");
-    expect(t.failures.list().map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
+    expect(Effect.runSync(t.failures.list()).map((f) => [f.errorType, f.cause])).toEqual([["NavigationFailed", "net::ERR_NAME_NOT_RESOLVED"]]);
   });
 
   it("interrupting during the visit stores nothing and removes the working file", async () => {
@@ -100,7 +100,7 @@ describe("capture use case", () => {
     const site = makeCaptureSite({
       ...t.deps,
       harvester: { capture: () => Effect.promise(() => t.visit("cap-2")) },
-      embedVisual: () => new Promise<number[] | null>(() => void (comparing = true)),
+      embedVisual: () => Effect.sync(() => void (comparing = true)).pipe(Effect.andThen(Effect.never)),
     });
     const fiber = Effect.runFork(site(URL_A));
     await until(() => comparing);
@@ -116,10 +116,13 @@ describe("capture use case", () => {
         Effect.sync(() => (saving = true)).pipe(Effect.andThen(Effect.sleep("50 millis")), Effect.andThen(t.captures.save(input))),
     };
     const settled: JobOutcome[] = [];
-    const fiber = Effect.runFork(makeCaptureSite({ ...t.deps, captures })(URL_A, undefined, (o) => settled.push(o)));
+    let woken = 0;
+    const wakeModels = Effect.sync(() => void (woken += 1));
+    const fiber = Effect.runFork(makeCaptureSite({ ...t.deps, captures, wakeModels })(URL_A, undefined, (o) => settled.push(o)));
     await until(() => saving);
     await Effect.runPromise(Fiber.interrupt(fiber));
     expect(settled).toEqual([{ kind: "capture", id: "cap-1" }]);
+    expect(woken).toBe(1);
     expect([t.count("captures"), existsSync(t.shot)]).toEqual([1, false]);
   });
 
@@ -137,7 +140,7 @@ describe("capture use case", () => {
       harvester: { capture: () => Effect.sync(() => (asked = true)).pipe(Effect.andThen(Deferred.await(answer))) },
     });
     const queue = await Effect.runPromise(
-      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => {} }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
+      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => Effect.void }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     await Effect.runPromise(queue.enqueue([URL_A]));
     await until(() => asked);

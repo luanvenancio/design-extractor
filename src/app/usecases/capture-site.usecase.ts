@@ -1,3 +1,5 @@
+import type { StorageError } from "@core/errors/domain";
+import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 import { promises as fs } from "fs";
 import { Cause, Effect, Metric } from "effect";
@@ -28,9 +30,9 @@ type Deps = {
   /** Tells the model worker there is a new capture; model results are not part of the job. */
   readonly wakeModels: Effect.Effect<void>;
   /** The image model's vector for a screenshot file; null when the model is not available. Used to tell whether a page looks different. */
-  readonly embedVisual?: (screenshotPath: string) => Promise<number[] | null>;
+  readonly embedVisual?: (screenshotPath: string) => Effect.Effect<number[] | null>;
   /** Makes the small card pictures ahead of the first request. A failure here never fails the capture. */
-  readonly warmCards?: (screenshotAsset: string) => Promise<void>;
+  readonly warmCards?: (screenshotAsset: string) => Effect.Effect<void, StorageError>;
 };
 
 /**
@@ -51,24 +53,22 @@ export const makeCaptureSite =
         return outcome;
       };
 
-      const failed = (errorType: string, cause: string, attempts = 1): JobOutcome => {
-        const failure = failures.save({
-          url: normalizeUrl(url) ?? url,
-          urlRaw: url,
-          attemptedAt: startedAt,
-          durationMs: Date.now() - startedAt,
-          errorType,
-          cause,
-          attempts,
-        });
-        return done({ kind: "failure", id: failure.id });
-      };
+      const failed = (errorType: string, cause: string, attempts = 1) =>
+        failures
+          .save({
+            url: normalizeUrl(url) ?? url,
+            urlRaw: url,
+            attemptedAt: startedAt,
+            durationMs: Date.now() - startedAt,
+            errorType,
+            cause,
+            attempts,
+          })
+          .pipe(Effect.map((failure) => done({ kind: "failure", id: failure.id })));
 
       /** A failure is stored and counted; the job's outcome points at it. */
       const failWith = (errorType: string, cause: string) =>
-        Metric.update(Metric.withAttributes(captureFailures, { error: errorType }), 1).pipe(
-          Effect.andThen(Effect.sync(() => failed(errorType, cause))),
-        );
+        Metric.update(Metric.withAttributes(captureFailures, { error: errorType }), 1).pipe(Effect.andThen(failed(errorType, cause)));
 
       const saveFailed = (cause: unknown) =>
         Effect.logError("Saving a capture failed", Cause.die(cause)).pipe(Effect.andThen(failWith("SaveFailed", String(cause))));
@@ -92,26 +92,33 @@ export const makeCaptureSite =
             });
             const row = { id: saved.id, url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
 
-            /** A step the capture is worth keeping without: a failure is only logged. */
-            const optional = (message: string, step: () => Promise<unknown> | undefined) =>
-              Effect.tryPromise(async () => await step()).pipe(
-                Effect.catch((error) => Effect.logWarning(message, Cause.die(error.cause)).pipe(Effect.annotateLogs({ captureId: row.id }))),
+            if (deps.warmCards)
+              yield* deps.warmCards(row.screenshot_asset).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Card pictures could not be made ahead", cause).pipe(Effect.annotateLogs({ captureId: row.id })),
+                ),
               );
-
-            yield* optional("Card pictures could not be made ahead", () => deps.warmCards?.(row.screenshot_asset));
             // the vector made for the comparison is the capture's own; the model producer finds it and does not run again
             if (embedding) {
-              db.run(
-                `INSERT OR IGNORE INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json) VALUES (?, 'visual_embedding', ?, ?, ?, ?)`,
-                [row.id, VISUAL_EMBEDDING_PRODUCER.producer, VISUAL_EMBEDDING_PRODUCER.version, Date.now(), JSON.stringify({ dimensions: embedding.length, vector: embedding })],
+              yield* query("enrichments.insert", () =>
+                db.run(
+                  `INSERT OR IGNORE INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json) VALUES (?, 'visual_embedding', ?, ?, ?, ?)`,
+                  [row.id, VISUAL_EMBEDDING_PRODUCER.producer, VISUAL_EMBEDDING_PRODUCER.version, Date.now(), JSON.stringify({ dimensions: embedding.length, vector: embedding })],
+                ),
               );
             }
             onProgress?.({ stage: "reading" });
             for (const producer of deps.quickProducers) {
-              yield* optional("Enrichment failed", () => produceFor(db, row, producer)).pipe(Effect.annotateLogs({ kind: producer.kind }));
+              yield* produceFor(db, row, producer).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Enrichment failed", cause).pipe(Effect.annotateLogs({ kind: producer.kind, captureId: row.id })),
+                ),
+              );
             }
-            indexCapture(db, row.id);
+            yield* indexCapture(db, row.id);
             done({ kind: "capture", id: row.id });
+            // inside the uninterruptible part: a job cancelled now was still saved and needs its model results
+            yield* deps.wakeModels;
             return row;
           }).pipe(Effect.withSpan("capture.save")),
         );
@@ -134,15 +141,12 @@ export const makeCaptureSite =
           // An address already in the library is kept again only if the page differs considerably from its
           // newest version; otherwise the visit leaves nothing behind (the working file goes with the visit).
           const address = normalizeUrl(snapshot.url) ?? snapshot.url;
-          const prior = newestVersion(db, address);
+          const prior = yield* newestVersion(db, address);
           let embedding: number[] | null = null;
           if (prior) {
             const embed = deps.embedVisual;
             if (prior.facts.embedding && embed)
-              embedding = yield* Effect.tryPromise(() => embed(paths.screenshotAbsolute)).pipe(
-                Effect.catch((error) => Effect.logWarning("Comparing without the picture: embedding failed", Cause.die(error.cause)).pipe(Effect.as(null))),
-                Effect.withSpan("capture.embed"),
-              );
+              embedding = yield* embed(paths.screenshotAbsolute).pipe(Effect.withSpan("capture.embed"));
             const signals = deriveSignals(snapshot, status);
             const next: VersionFacts = {
               contentHash: contentHashOf(snapshot),
@@ -164,11 +168,12 @@ export const makeCaptureSite =
           }
 
           const row = yield* keep(captured, status, reasons, embedding);
-          yield* deps.wakeModels;
           return { kind: "capture", id: row.id } as const;
         }).pipe(
           Effect.catch((error) => saveFailed(error.cause)),
           Effect.catchDefect(saveFailed),
+          // a failure that cannot even be recorded is for the queue to report
+          Effect.orDie,
           // the file is in the blob store now (or the attempt failed); the working copy is not needed
           Effect.ensuring(Effect.promise(() => fs.rm(captured.paths.screenshotAbsolute, { force: true }))),
         );
@@ -179,7 +184,7 @@ export const makeCaptureSite =
           onFailure: (cause) => {
             // a runner that goes down while the job is being stopped is not the page's fault
             const error = Cause.hasInterrupts(cause) ? undefined : cause.reasons.find(Cause.isFailReason)?.error;
-            return error ? failWith(error._tag, error.detail) : (Effect.failCause(cause) as Effect.Effect<never>);
+            return error ? failWith(error._tag, error.detail).pipe(Effect.orDie) : (Effect.failCause(cause) as Effect.Effect<never>);
           },
         }),
       );

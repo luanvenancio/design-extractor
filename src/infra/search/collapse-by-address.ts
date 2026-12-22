@@ -1,3 +1,6 @@
+import { Effect } from "effect";
+import type { DatabaseError } from "@core/errors/domain";
+import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 
 export interface AddressHit {
@@ -19,7 +22,7 @@ export type CollapsedHit<T extends AddressHit> = T & {
  * its best version: it stays, in its place; the others are folded into it and counted.
  * Failures and captures without an address pass through untouched.
  */
-export const collapseByAddress = <T extends AddressHit>(db: Database, hits: readonly T[]): CollapsedHit<T>[] => {
+const collapse = <T extends AddressHit>(db: Database, hits: readonly T[]): CollapsedHit<T>[] => {
   const ids = hits.filter((h) => h.kind === "capture").map((h) => h.id);
   if (!ids.length) return hits.slice();
 
@@ -53,3 +56,6 @@ export const collapseByAddress = <T extends AddressHit>(db: Database, hits: read
   }
   return out;
 };
+
+export const collapseByAddress = <T extends AddressHit>(db: Database, hits: readonly T[]): Effect.Effect<CollapsedHit<T>[], DatabaseError> =>
+  query("search.collapse", () => collapse(db, hits));
