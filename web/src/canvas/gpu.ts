@@ -85,6 +85,8 @@ type Card = {
   flag: string
   /** The count of versions of the address, drawn at the picture's top right; empty for a single version. */
   badge: string
+  /** the badge as drawn, so a changed count swaps only it */
+  badgeSprite: Sprite | null
   /** title and address, cut to fit once */
   fitted: [string, string] | null
   tbox: Container | null
@@ -201,7 +203,18 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.dirty = true
+  }
+
+  /** A site gained or lost a page: swap the badge alone, keeping the picture and the text. */
+  setBadge(id: string, badge: string) {
+    const c = this.cards.get(id)
+    if (!c || c.badge === badge) return
+    c.badge = badge
+    c.badgeSprite?.destroy()
+    c.badgeSprite = null
+    if (c.tbox && badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(badge, true)))
     this.dirty = true
   }
 
@@ -469,6 +482,7 @@ export class GpuPictures {
       c.text = c.textNext = null
       c.tbox?.destroy({ children: true })
       c.tbox = null
+      c.badgeSprite = null
       this.dirty = true
       return
     }
@@ -533,7 +547,7 @@ export class GpuPictures {
       c.tbox.position.copyFrom(c.box.position)
       this.textLayer.addChild(c.tbox)
       if (c.flag) c.tbox.addChild(this.flagSprite(c.flag))
-      if (c.badge) c.tbox.addChild(this.flagSprite(c.badge, true))
+      if (c.badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(c.badge, true)))
     }
     const layer = this.layerFrom(bitmap, scale, now)
     c.tbox.addChild(layer.sprite)

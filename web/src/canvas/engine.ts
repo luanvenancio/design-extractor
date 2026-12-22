@@ -269,7 +269,12 @@ export class Surface {
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
     this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score"))
     this.counterScale()
-    for (const n of this.nodes.values()) if (n.pic) n.keep = !!n.first || !!n.el.querySelector(".card-score")
+    for (const [id, n] of this.nodes) {
+      if (!n.pic) continue
+      n.keep = !!n.first || !!n.el.querySelector(".card-score")
+      // the card stays mounted when its site gains or loses a page: only the badge is redrawn
+      this.gpu.setBadge(id, n.el.querySelector(".card-pages")?.textContent ?? "")
+    }
     this.cull()
     // after the caller has placed the camera, so new cards ask for the right size straight away
     clearTimeout(this.detailTimer)

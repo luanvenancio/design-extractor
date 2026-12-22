@@ -95,7 +95,9 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       return
     }
     el.style.display = "flex"
-    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + (badgedRef.current.has(id!) ? 34 : 8)}px) translateX(-100%)`
+    // the badge grows with the zoom, from 8z to 28.5z below the card's top; it is hidden at 0.4 and under
+    const below = badgedRef.current.has(id!) && s.cam.z > 0.4 ? Math.max(8, 28.5 * s.cam.z + 6) : 8
+    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + below}px) translateX(-100%)`
     if (pillText.current) pillText.current.textContent = `${n} versions`
   }
   const [, bump] = useReducer((x: number) => x + 1, 0)
@@ -581,7 +583,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
             </div>
           ))}
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
-            <div key={n.kind === "capture" ? `${n.id}.${n.versions}.${n.pages}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
+            <div key={n.kind === "capture" ? `${n.id}.${n.versions}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
                 <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
