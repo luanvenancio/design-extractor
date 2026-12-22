@@ -13,10 +13,7 @@ export const MAX_CAPTURE_ATTEMPTS = 3;
 export const isRetryableHarvestError = (error: HarvestError): boolean =>
   error.type === "NavigationTimeout";
 
-export const captureRetrySchedule: Schedule.Schedule<unknown> = Schedule.exponential(
-  Duration.millis(250),
-  2,
-).pipe(Schedule.jittered, Schedule.intersect(Schedule.recurs(MAX_CAPTURE_ATTEMPTS - 1)));
+export const captureRetrySchedule = Schedule.exponential(Duration.millis(250), 2).pipe(Schedule.jittered);
 
 export interface CaptureResilienceOptions {
   readonly url: string;
@@ -35,16 +32,18 @@ export const withCaptureResilience = <A, R>(
   options: CaptureResilienceOptions,
 ): Effect.Effect<A, HarvestError, R> =>
   attempt.pipe(
-    Effect.timeoutFail({
+    Effect.timeoutOrElse({
       duration: Duration.millis(options.timeoutMs ?? CAPTURE_TIMEOUT_MS),
-      onTimeout: (): HarvestError => ({
-        type: "NavigationTimeout",
-        url: options.url,
-        snapshotId: options.snapshotId,
-      }),
+      orElse: () =>
+        Effect.fail<HarvestError>({
+          type: "NavigationTimeout",
+          url: options.url,
+          snapshotId: options.snapshotId,
+        }),
     }),
     Effect.retry({
       schedule: captureRetrySchedule,
+      times: MAX_CAPTURE_ATTEMPTS - 1,
       while: isRetryableHarvestError,
     }),
   );

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Either } from "effect";
+import { Effect, Result } from "effect";
 import type { HarvestError } from "@core/errors/domain";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
 
@@ -49,16 +49,16 @@ describe("acquireScoped", () => {
       snapshotId: "s1",
     };
 
-    const either = await Effect.runPromise(
+    const outcome = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
           yield* acquireScoped(resource);
           yield* Effect.fail(boom);
         }),
-      ).pipe(Effect.either),
+      ).pipe(Effect.result),
     );
 
-    expect(Either.isLeft(either)).toBe(true);
+    expect(Result.isFailure(outcome)).toBe(true);
     expect(calls.acquired).toBe(1);
     expect(calls.released).toBe(1);
   });
@@ -70,11 +70,11 @@ describe("acquireScoped", () => {
       },
     });
 
-    const either = await Effect.runPromise(Effect.scoped(acquireScoped(resource)).pipe(Effect.either));
+    const outcome = await Effect.runPromise(Effect.scoped(acquireScoped(resource)).pipe(Effect.result));
 
-    expect(Either.isLeft(either)).toBe(true);
-    if (Either.isLeft(either)) {
-      expect(either.left.type).toBe("BrowserInitFailed");
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome)) {
+      expect(outcome.failure.type).toBe("BrowserInitFailed");
     }
     expect(calls.released).toBe(0);
   });

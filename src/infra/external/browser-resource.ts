@@ -14,7 +14,7 @@ export interface ManagedResource<T> {
 
 /**
  * A release failure must never crash the effect that's tearing things
- * down — it's logged-and-swallowed (Effect.catchAllCause) rather than
+ * down — it's logged-and-swallowed (Effect.catchCause) rather than
  * propagated, matching how the previous implementation only ever
  * best-effort closed the browser context.
  */
@@ -26,5 +26,5 @@ export const acquireScoped = <T>(
       try: resource.acquire,
       catch: (cause): HarvestError => ({ type: "BrowserInitFailed", cause }),
     }),
-    (value) => Effect.promise(() => resource.release(value)).pipe(Effect.catchAllCause(() => Effect.void)),
+    (value) => Effect.promise(() => resource.release(value)).pipe(Effect.catchCause(() => Effect.void)),
   );

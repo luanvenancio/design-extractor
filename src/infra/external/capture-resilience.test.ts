@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { Effect, Either, Fiber, Ref, TestClock, TestContext } from "effect";
+import { Effect, Fiber, Ref, Result } from "effect";
+import { TestClock } from "effect/testing";
 import type { HarvestError } from "@core/errors/domain";
 import { MAX_CAPTURE_ATTEMPTS, withCaptureResilience } from "./capture-resilience";
 
@@ -36,8 +37,8 @@ describe("withCaptureResilience", () => {
         Effect.flatMap((n) => Effect.fail(navigationTimeout(`s${n}`))),
       );
 
-      const fiber = yield* Effect.fork(
-        withCaptureResilience(attempt, { url: "https://example.com", snapshotId: "s0" }).pipe(Effect.either),
+      const fiber = yield* Effect.forkChild(
+        withCaptureResilience(attempt, { url: "https://example.com", snapshotId: "s0" }).pipe(Effect.result),
       );
 
       // The backoff schedule tops out at a couple of seconds even with
@@ -45,17 +46,17 @@ describe("withCaptureResilience", () => {
       // elapsed, without the test ever waiting on real wall-clock time.
       yield* TestClock.adjust("1 minute");
 
-      const either = yield* Fiber.join(fiber);
+      const outcome = yield* Fiber.join(fiber);
       const attempts = yield* Ref.get(counter);
-      return { either, attempts };
-    }).pipe(Effect.provide(TestContext.TestContext));
+      return { outcome, attempts };
+    }).pipe(Effect.provide(TestClock.layer()));
 
-    const { either, attempts } = await Effect.runPromise(program);
+    const { outcome, attempts } = await Effect.runPromise(program);
 
     expect(attempts).toBe(MAX_CAPTURE_ATTEMPTS);
-    expect(Either.isLeft(either)).toBe(true);
-    if (Either.isLeft(either)) {
-      expect(either.left.type).toBe("NavigationTimeout");
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome)) {
+      expect(outcome.failure.type).toBe("NavigationTimeout");
     }
   });
 
@@ -66,20 +67,20 @@ describe("withCaptureResilience", () => {
         Effect.flatMap(() => Effect.fail(browserInitFailed)),
       );
 
-      const either = yield* withCaptureResilience(attempt, {
+      const outcome = yield* withCaptureResilience(attempt, {
         url: "https://example.com",
         snapshotId: "s0",
-      }).pipe(Effect.either);
+      }).pipe(Effect.result);
       const attempts = yield* Ref.get(counter);
-      return { either, attempts };
-    }).pipe(Effect.provide(TestContext.TestContext));
+      return { outcome, attempts };
+    }).pipe(Effect.provide(TestClock.layer()));
 
-    const { either, attempts } = await Effect.runPromise(program);
+    const { outcome, attempts } = await Effect.runPromise(program);
 
     expect(attempts).toBe(1);
-    expect(Either.isLeft(either)).toBe(true);
-    if (Either.isLeft(either)) {
-      expect(either.left.type).toBe("BrowserInitFailed");
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome)) {
+      expect(outcome.failure.type).toBe("BrowserInitFailed");
     }
   });
 
@@ -91,27 +92,27 @@ describe("withCaptureResilience", () => {
         Effect.as("unreachable" as const),
       );
 
-      const fiber = yield* Effect.fork(
+      const fiber = yield* Effect.forkChild(
         withCaptureResilience(neverSettles, {
           url: "https://example.com",
           snapshotId: "s0",
           timeoutMs: 50,
-        }).pipe(Effect.either),
+        }).pipe(Effect.result),
       );
 
       yield* TestClock.adjust("1 minute");
 
-      const either = yield* Fiber.join(fiber);
+      const outcome = yield* Fiber.join(fiber);
       const attempts = yield* Ref.get(counter);
-      return { either, attempts };
-    }).pipe(Effect.provide(TestContext.TestContext));
+      return { outcome, attempts };
+    }).pipe(Effect.provide(TestClock.layer()));
 
-    const { either, attempts } = await Effect.runPromise(program);
+    const { outcome, attempts } = await Effect.runPromise(program);
 
     expect(attempts).toBe(MAX_CAPTURE_ATTEMPTS);
-    expect(Either.isLeft(either)).toBe(true);
-    if (Either.isLeft(either)) {
-      expect(either.left.type).toBe("NavigationTimeout");
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome)) {
+      expect(outcome.failure.type).toBe("NavigationTimeout");
     }
   });
 });

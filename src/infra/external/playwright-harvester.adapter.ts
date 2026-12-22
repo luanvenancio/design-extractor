@@ -2,7 +2,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from "playwrig
 import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
-import { Effect, Either } from "effect";
+import { Effect, Result as EffectResult } from "effect";
 import { Result, ok, err } from "@shared/result";
 import type { IHarvester, ILogger } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
@@ -127,13 +127,13 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
       snapshotId: randomUUID(),
       timeoutMs: ATTEMPT_TIMEOUT_MS,
     });
-    const either = await Effect.runPromise(Effect.either(resilient));
+    const outcome = await Effect.runPromise(Effect.result(resilient));
 
-    if (Either.isLeft(either)) {
-      this.logger.error("Capture failed after retries", { url, error: either.left });
-      return err(either.left);
+    if (EffectResult.isFailure(outcome)) {
+      this.logger.error("Capture failed after retries", { url, error: outcome.failure });
+      return err(outcome.failure);
     }
-    const success = either.right;
+    const success = outcome.success;
     return ok({ ...success, diagnostics: { ...success.diagnostics, durationMs: Date.now() - startedAt, attempts } });
   }
 }
