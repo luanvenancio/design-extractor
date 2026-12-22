@@ -1,8 +1,9 @@
-import { Effect, Exit, Layer, Schema } from "effect";
-import { HttpRouter, HttpServer, HttpServerResponse, type HttpServerRequest } from "effect/http";
+import { Cause, Effect, Exit, Layer, Metric, Schema } from "effect";
+import { HttpRouter, HttpServer, HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import { STATUS_FILTERS } from "@core/domain/capture";
 import { normalizeUrl, requestedUrl } from "@core/logic/url";
+import { httpDuration, httpRequests } from "@core/observability/metrics";
 import * as brief from "@app/usecases/capture-brief";
 import type { SearchInput } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
@@ -110,7 +111,7 @@ const captureHandlers = (library: Library) =>
           const input = searchQuery(query);
           if ("formErrors" in input) return problem("Invalid query", 400, { details: input });
           const started = performance.now();
-          const { hits, interpreted } = yield* library.search.search(input);
+          const { hits, interpreted } = yield* library.search.search(input).pipe(Effect.withSpan("library.search"));
           return json({ meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1), interpreted }, data: hits });
         }),
         ))
@@ -256,12 +257,44 @@ const requestShape = HttpApiMiddleware.layerSchemaErrorTransform(RequestShape, (
   Effect.succeed(problem(error.kind === "Query" ? "Invalid query" : "Invalid request", 400)),
 );
 
+/**
+ * Counts and times every request, and logs the ones that end in a server error.
+ * The request's span is the router's own.
+ */
+const reporting = HttpRouter.middleware(
+  (app) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const started = performance.now();
+      const measure = (status: number) => {
+        const attributes = { method: request.method, status: String(status) };
+        return Metric.update(Metric.withAttributes(httpRequests, attributes), 1).pipe(
+          Effect.andThen(Metric.update(Metric.withAttributes(httpDuration, attributes), performance.now() - started)),
+        );
+      };
+      return yield* app.pipe(
+        Effect.tap((response) => measure(response.status)),
+        Effect.tapCause((cause) =>
+          Effect.gen(function* () {
+            if (Cause.hasInterruptsOnly(cause)) return;
+            const [response] = yield* HttpServerError.causeResponse(cause);
+            yield* measure(response.status);
+            if (response.status >= 500)
+              yield* Effect.logError("Request failed", cause).pipe(Effect.annotateLogs({ method: request.method, path: request.url }));
+          }),
+        ),
+      );
+    }),
+  { global: true },
+);
+
 export const createApiHandler = (library: Library): { handler: (req: Request) => Promise<Response>; dispose: () => Promise<void> } => {
-  const routes = HttpApiBuilder.layer(Api).pipe(
+  const api = HttpApiBuilder.layer(Api).pipe(
     Layer.provide([captureHandlers(library), jobHandlers(library)]),
     Layer.provide(requestShape),
     Layer.provide(HttpServer.layerServices),
   );
+  const routes = Layer.mergeAll(api, reporting, library.observability);
   const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
   return { handler: (request) => handler(request), dispose };
 };

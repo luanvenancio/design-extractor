@@ -4,13 +4,6 @@ import type { HarvestDiagnostics, SiteSnapshot } from "./types";
 import type { AiError } from "../errors/domain";
 import type { HarvestError } from "../errors/harvest";
 
-export interface ILogger {
-  info(message: string, context?: object): void;
-  error(message: string, context?: object): void;
-  debug(message: string, context?: object): void;
-  warn(message: string, context?: object): void;
-}
-
 export interface Captured {
   readonly snapshot: SiteSnapshot;
   readonly paths: {

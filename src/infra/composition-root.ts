@@ -1,16 +1,16 @@
 import { mkdirSync } from "fs";
 import path from "path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Context, Effect, Layer, ManagedRuntime } from "effect";
+import { Cause, Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { Env } from "@config/env";
-import type { IHarvester, ILogger } from "@core/domain/ports";
+import type { IHarvester } from "@core/domain/ports";
 import type { AiError } from "@core/errors/domain";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, Search, makeSearch } from "@app/usecases/search-library.usecase";
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
 import { Models, makeModels } from "@infra/external/models";
-import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
+import { observability as defaultObservability } from "@infra/observability/observability";
 import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import {
@@ -40,11 +40,17 @@ export interface Library {
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearch>;
   readonly derivedDir: string;
+  /** Where logs, spans and metrics go; provide it to whatever runs outside the runtime. */
+  readonly observability: Layer.Layer<never>;
   readonly shutdown: () => Promise<void>;
 }
 
 /** A vector for the callers that can do without: null when the model cannot give one. */
-const orNothing = (vector: Effect.Effect<number[], AiError>) => Effect.orElseSucceed(vector, () => null);
+const orNothing = (vector: Effect.Effect<number[], AiError>) =>
+  vector.pipe(
+    Effect.tapCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("The model gave no vector", cause))),
+    Effect.orElseSucceed(() => null),
+  );
 
 /**
  * Everything the server needs, wired once. The library is one folder
@@ -57,10 +63,10 @@ export const createLibrary = (
   options: {
     readonly onJobEvent: (event: JobEvent) => void;
     readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
-    readonly logger?: ILogger;
+    readonly observability?: Layer.Layer<never>;
   },
 ): Library => {
-  const logger = options.logger ?? new PinoLoggerAdapter();
+  const observability = options.observability ?? defaultObservability({ level: env.LOG_LEVEL });
   const dataDir = path.resolve(env.DATA_DIR);
   const workDir = path.join(dataDir, "tmp");
   const derivedDir = path.join(dataDir, "derived");
@@ -75,9 +81,9 @@ export const createLibrary = (
       (db) => Effect.sync(() => db.close()),
     ),
   );
-  const modelsLayer = Layer.effect(Models, makeModels({ logger }));
+  const modelsLayer = Layer.effect(Models, makeModels());
   // the browser runs in a Node child process, started on the first capture
-  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir, logger })).pipe(Layer.provide(BunServices.layer));
+  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir })).pipe(Layer.provide(BunServices.layer));
 
   const searchLayer = Layer.effect(
     Search,
@@ -105,7 +111,7 @@ export const createLibrary = (
       const modelProducers = Effect.map(models.ready, (ready) =>
         ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : [],
       );
-      const worker = yield* makeModelWorker({ db, producers: modelProducers, logger });
+      const worker = yield* makeModelWorker({ db, producers: modelProducers });
       const captureSite = makeCaptureSite({
         db,
         captures: createCaptureRepository(db, blobs),
@@ -113,7 +119,6 @@ export const createLibrary = (
         quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
         embedVisual: (screenshotPath) => orNothing(models.embedImage(screenshotPath)),
         warmCards: (asset) => warmCardPictures(blobs, derivedDir, asset),
-        logger,
         harvester: yield* Harvester,
         wakeModels: worker.wake,
       });
@@ -125,18 +130,21 @@ export const createLibrary = (
         ...(options.onProgress ? { onProgress: options.onProgress } : {}),
         // a job given up on is reported, not dropped
         onInterrupted: (job) =>
-          Effect.asVoid(
-            failures.save({
-              url: job.url,
-              urlRaw: job.url,
-              attemptedAt: job.createdAt,
-              durationMs: 0,
-              errorType: "Interrupted",
-              cause: "The server stopped before this capture finished",
-              attempts: job.attempts,
-            }),
+          Effect.logWarning("Giving up on a capture the server stopped twice").pipe(
+            Effect.annotateLogs({ jobId: job.id, url: job.url }),
+            Effect.andThen(
+              failures.save({
+                url: job.url,
+                urlRaw: job.url,
+                attemptedAt: job.createdAt,
+                durationMs: 0,
+                errorType: "Interrupted",
+                cause: "The server stopped before this capture finished",
+                attempts: job.attempts,
+              }),
+            ),
+            Effect.asVoid,
           ),
-        logger,
       });
     }),
   );
@@ -147,6 +155,7 @@ export const createLibrary = (
       Layer.provide(modelsLayer),
       Layer.provide(harvesterLayer),
       Layer.provideMerge(databaseLayer),
+      Layer.provide(observability),
     ),
   );
   const services = runtime.runSync(
@@ -160,6 +169,7 @@ export const createLibrary = (
     blobs,
     failures: createFailureRepository(services.db),
     derivedDir,
+    observability,
     shutdown: () => runtime.dispose(),
   };
 };

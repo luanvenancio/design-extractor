@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { loadEnv } from "@config/env";
 import { createLibrary } from "@infra/composition-root";
 import { createApiHandler } from "@infra/http/handlers";
@@ -57,4 +58,6 @@ const stop = async () => {
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);
 
-console.log(`Design Extractor on http://localhost:${server.port}  (library: ${env.DATA_DIR})`);
+Effect.runFork(
+  Effect.logInfo(`Design Extractor on http://localhost:${server.port}  (library: ${env.DATA_DIR})`).pipe(Effect.provide(library.observability)),
+);

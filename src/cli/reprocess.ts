@@ -1,5 +1,5 @@
 import path from "path";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { loadEnv } from "@config/env";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
@@ -16,7 +16,7 @@ import {
 } from "@infra/search/producers";
 import { gemmaLabelsProducerIfAvailable } from "@infra/search/ollama-labels";
 import { makeModels } from "@infra/external/models";
-import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
+import { observability } from "@infra/observability/observability";
 
 // usage: bun src/cli/reprocess.ts [dataDir] [--gemma]      (dataDir defaults to DATA_DIR, then ./data)
 // --gemma adds labels from a local Ollama model if one is running (see src/infra/search/ollama-labels.ts); without Ollama it does nothing.
@@ -27,11 +27,11 @@ const dataDir = path.resolve(args.find((a) => !a.startsWith("--")) ?? loadEnv().
 const db = openDatabase(path.join(dataDir, "library.db"));
 const blobs = createFileBlobStore(path.join(dataDir, "blobs"));
 // loaded up front, so a broken install stops the run before anything is written
-const backend = await TransformersAIAdapter.init().catch((error) => {
-  console.error("[FATAL] AI init failed:", error);
+const backend = await TransformersAIAdapter.init().catch(async (error) => {
+  await Effect.runPromise(Effect.logFatal("The models could not be loaded", Cause.die(error)).pipe(Effect.provide(observability())));
   process.exit(1);
 });
-const models = await Effect.runPromise(makeModels({ logger: new PinoLoggerAdapter(), load: async () => backend }));
+const models = await Effect.runPromise(makeModels({ load: async () => backend }));
 
 const producers: EnrichmentProducer<unknown>[] = [
   signalsProducer(blobs),
@@ -51,7 +51,7 @@ if (withGemma) {
 }
 
 for (const producer of producers) {
-  const stats = await Effect.runPromise(reprocessEnrichments(db, producer));
+  const stats = await Effect.runPromise(reprocessEnrichments(db, producer).pipe(Effect.provide(observability())));
   console.log(`${producer.kind}: processed=${stats.processed} skipped=${stats.skipped}`);
 }
 

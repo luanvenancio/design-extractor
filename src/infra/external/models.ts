@@ -1,5 +1,5 @@
 import { Context, Effect, Fiber, Semaphore } from "effect";
-import type { ILogger, IModels } from "@core/domain/ports";
+import type { IModels } from "@core/domain/ports";
 import { InferenceFailed, ModelLoadFailed, ModelUnavailable } from "@core/errors/domain";
 import { TransformersAIAdapter } from "./ai-transformers.adapter";
 
@@ -11,7 +11,7 @@ export class Models extends Context.Service<Models, IModels>()("design-extractor
  * The models on this machine, loaded on first use and tried again after a failed load.
  * Inference runs one at a time, whoever asks: the permit lives here so no caller can go around it.
  */
-export const makeModels = (options: { readonly logger: ILogger; readonly load?: () => Promise<ModelBackend> }): Effect.Effect<IModels> =>
+export const makeModels = (options: { readonly load?: () => Promise<ModelBackend> } = {}): Effect.Effect<IModels> =>
   Effect.sync(() => {
     const load = options.load ?? (() => TransformersAIAdapter.init());
     const permit = Semaphore.makeUnsafe(1);
@@ -21,11 +21,10 @@ export const makeModels = (options: { readonly logger: ILogger; readonly load?: 
       try: () =>
         (loading ??= load().catch((error) => {
           loading = null;
-          options.logger.warn("Language models could not be loaded; search uses words only", { error });
           throw error;
         })),
       catch: (cause) => (cause instanceof ModelLoadFailed ? cause : new ModelLoadFailed({ cause })),
-    });
+    }).pipe(Effect.tapCause((cause) => Effect.logWarning("Language models could not be loaded; search uses words only", cause)));
 
     const infer = <A>(task: string, input: string, run: (models: ModelBackend) => Promise<A>) =>
       Effect.flatMap(backend, (models) => {

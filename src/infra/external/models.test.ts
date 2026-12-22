@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test";
 import { Effect, Fiber } from "effect";
 import { makeModels, type ModelBackend } from "./models";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 
 /** Each call takes a moment and is recorded, with how many were running at once. */
 const fakeBackend = () => {
@@ -25,7 +24,7 @@ const fakeBackend = () => {
   return { backend, log, peak: () => peak };
 };
 
-const modelsFor = (backend: ModelBackend) => Effect.runPromise(makeModels({ logger: silent, load: async () => backend }));
+const modelsFor = (backend: ModelBackend) => Effect.runPromise(makeModels({ load: async () => backend }));
 
 describe("models", () => {
   it("runs one inference at a time, whoever asks", async () => {
@@ -61,7 +60,6 @@ describe("models", () => {
     let attempts = 0;
     const models = await Effect.runPromise(
       makeModels({
-        logger: silent,
         load: async () => {
           if (++attempts === 1) throw new Error("corrupt download");
           return t.backend;

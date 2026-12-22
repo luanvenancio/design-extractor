@@ -2,10 +2,11 @@ import type { StorageError } from "@core/errors/domain";
 import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 import { promises as fs } from "fs";
-import { Cause, Effect } from "effect";
-import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
+import { Cause, Effect, Metric } from "effect";
+import type { Captured, IHarvester } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
 import type { CaptureStatus } from "@core/domain/capture";
+import { captureFailures } from "@core/observability/metrics";
 import { assessCapture } from "@core/logic/assess";
 import { normalizeUrl } from "@core/logic/url";
 import { judge, type VersionFacts } from "@core/logic/considerable-change";
@@ -32,7 +33,6 @@ type Deps = {
   readonly embedVisual?: (screenshotPath: string) => Effect.Effect<number[] | null>;
   /** Makes the small card pictures ahead of the first request. A failure here never fails the capture. */
   readonly warmCards?: (screenshotAsset: string) => Effect.Effect<void, StorageError>;
-  readonly logger: ILogger;
 };
 
 /**
@@ -45,7 +45,7 @@ export const makeCaptureSite =
   (deps: Deps) =>
   (url: string, onProgress?: ProgressSink, settled?: (outcome: JobOutcome) => void): Effect.Effect<JobOutcome> =>
     Effect.suspend(() => {
-      const { db, harvester, captures, failures, logger } = deps;
+      const { db, harvester, captures, failures } = deps;
       const startedAt = Date.now();
 
       const done = (outcome: JobOutcome): JobOutcome => {
@@ -66,11 +66,12 @@ export const makeCaptureSite =
           })
           .pipe(Effect.map((failure) => done({ kind: "failure", id: failure.id })));
 
+      /** A failure is stored and counted; the job's outcome points at it. */
+      const failWith = (errorType: string, cause: string) =>
+        Metric.update(Metric.withAttributes(captureFailures, { error: errorType }), 1).pipe(Effect.andThen(failed(errorType, cause)));
+
       const saveFailed = (cause: unknown) =>
-        Effect.suspend(() => {
-          logger.error("Saving a capture failed", { url, cause: String(cause) });
-          return failed("SaveFailed", String(cause));
-        });
+        Effect.logError("Saving a capture failed", Cause.die(cause)).pipe(Effect.andThen(failWith("SaveFailed", String(cause))));
 
       /** The new capture, from the database row to the search index. Never half done. */
       const keep = ({ snapshot, paths, diagnostics }: Captured, status: CaptureStatus, reasons: readonly string[], embedding: number[] | null) =>
@@ -94,7 +95,7 @@ export const makeCaptureSite =
             if (deps.warmCards)
               yield* deps.warmCards(row.screenshot_asset).pipe(
                 Effect.catchCause((cause) =>
-                  Effect.sync(() => logger.warn("Card pictures could not be made ahead", { id: row.id, cause: Cause.pretty(cause) })),
+                  Effect.logWarning("Card pictures could not be made ahead", cause).pipe(Effect.annotateLogs({ captureId: row.id })),
                 ),
               );
             // the vector made for the comparison is the capture's own; the model producer finds it and does not run again
@@ -110,7 +111,7 @@ export const makeCaptureSite =
             for (const producer of deps.quickProducers) {
               yield* produceFor(db, row, producer).pipe(
                 Effect.catchCause((cause) =>
-                  Effect.sync(() => logger.warn("Enrichment failed", { kind: producer.kind, id: row.id, cause: Cause.pretty(cause) })),
+                  Effect.logWarning("Enrichment failed", cause).pipe(Effect.annotateLogs({ kind: producer.kind, captureId: row.id })),
                 ),
               );
             }
@@ -119,7 +120,7 @@ export const makeCaptureSite =
             // inside the uninterruptible part: a job cancelled now was still saved and needs its model results
             yield* deps.wakeModels;
             return row;
-          }),
+          }).pipe(Effect.withSpan("capture.save")),
         );
 
       const store = (captured: Captured) =>
@@ -145,7 +146,7 @@ export const makeCaptureSite =
           if (prior) {
             const embed = deps.embedVisual;
             if (prior.facts.embedding && embed)
-              embedding = yield* embed(paths.screenshotAbsolute);
+              embedding = yield* embed(paths.screenshotAbsolute).pipe(Effect.withSpan("capture.embed"));
             const signals = deriveSignals(snapshot, status);
             const next: VersionFacts = {
               contentHash: contentHashOf(snapshot),
@@ -160,10 +161,10 @@ export const makeCaptureSite =
             };
             const verdict = judge(prior.facts, next);
             if (!verdict.considerable) {
-              logger.info("Capture not kept: not different enough from the newest version", { url: address, newest: prior.id });
+              yield* Effect.logInfo("Capture not kept: not different enough from the newest version").pipe(Effect.annotateLogs({ address, newest: prior.id }));
               return done({ kind: "unchanged", id: prior.id, capturedAt: prior.capturedAt });
             }
-            logger.info("Capture kept as a new version", { url: address, because: verdict.reasons });
+            yield* Effect.logInfo("Capture kept as a new version").pipe(Effect.annotateLogs({ address, because: verdict.reasons }));
           }
 
           const row = yield* keep(captured, status, reasons, embedding);
@@ -183,7 +184,7 @@ export const makeCaptureSite =
           onFailure: (cause) => {
             // a runner that goes down while the job is being stopped is not the page's fault
             const error = Cause.hasInterrupts(cause) ? undefined : cause.reasons.find(Cause.isFailReason)?.error;
-            return error ? failed(error._tag, error.detail).pipe(Effect.orDie) : (Effect.failCause(cause) as Effect.Effect<never>);
+            return error ? failWith(error._tag, error.detail).pipe(Effect.orDie) : (Effect.failCause(cause) as Effect.Effect<never>);
           },
         }),
       );

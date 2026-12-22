@@ -1,11 +1,13 @@
 import { randomUUID } from "crypto";
 import { mkdirSync } from "fs";
 import path from "path";
-import { Cause, Deferred, Effect, Exit, Fiber, Queue, Schema, Scope, Semaphore, Stream } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Metric, Option, Queue, Schema, Scope, Semaphore, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
+import type { Captured, IHarvester } from "@core/domain/ports";
 import type { CaptureProgress, ProgressSink } from "@core/domain/progress";
 import { BrowserInitFailed, RunnerFailed, detailOf, type HarvestError } from "@core/errors/harvest";
+import { captureAttempts, runnerLost, runnerStarts } from "@core/observability/metrics";
+import { relayLog } from "@infra/observability/relay";
 import { RunnerMessage, type RunnerRequest, type WireCaptureSuccess } from "./capture-protocol";
 
 const RUNNER_ENTRY = path.join(import.meta.dir, "capture-runner.ts");
@@ -34,7 +36,6 @@ interface Runner {
 
 export interface SubprocessHarvesterOptions {
   readonly workDir: string;
-  readonly logger: ILogger;
   /** For tests; by default the runner is built and run with Node. */
   readonly command?: readonly [string, ...string[]];
   readonly deadlineMs?: number;
@@ -62,9 +63,11 @@ export const makeSubprocessHarvester = (
   options: SubprocessHarvesterOptions,
 ): Effect.Effect<IHarvester, never, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
-    const { workDir, logger } = options;
+    const { workDir } = options;
     const deadlineMs = options.deadlineMs ?? DEADLINE_MS;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    // a runner outlives the job that started it, so what watches it logs with these, not with that job's fields and span
+    const own = yield* Effect.context<never>();
     // Holds every runner. Forked before the finalizer below is added: finalizers run newest first,
     // so runners are asked to leave before this scope kills what is left.
     const home = yield* Scope.fork(yield* Effect.scope);
@@ -81,9 +84,16 @@ export const makeSubprocessHarvester = (
         runner.dead = true;
         live.delete(runner);
         if (shared === runner) shared = null;
-        for (const { url, done } of runner.waiting.values()) Deferred.doneUnsafe(done, Effect.fail(new RunnerFailed({ url, detail })));
+        const abandoned = [...runner.waiting.values()];
+        for (const { url, done } of abandoned) Deferred.doneUnsafe(done, Effect.fail(new RunnerFailed({ url, detail })));
         runner.waiting.clear();
-        return Scope.close(runner.scope, Exit.void);
+        const close = Scope.close(runner.scope, Exit.void);
+        if (!abandoned.length) return close;
+        return Effect.logError("Capture runner discarded with captures waiting").pipe(
+          Effect.annotateLogs({ detail, urls: abandoned.map((w) => w.url) }),
+          Effect.andThen(Metric.update(runnerLost, 1)),
+          Effect.andThen(close),
+        );
       });
 
     /** Ends stdin so the runner can close its browser, and kills it if it does not leave. */
@@ -93,23 +103,27 @@ export const makeSubprocessHarvester = (
         return runner.exited.pipe(Effect.timeoutOption(CLOSE_WAIT), Effect.andThen(discard(runner, "The capture process was closed")));
       });
 
-    const onLine = (runner: Runner, line: string) => {
-      let message: typeof RunnerMessage.Type;
-      try {
-        message = decode(line);
-      } catch {
-        logger.warn("Unreadable line from the capture runner", { line: line.slice(0, 200) });
-        return;
-      }
-      const waiting = runner.waiting.get(message.id);
-      if (!waiting) return;
-      if ("progress" in message) return waiting.sink?.(message.progress as CaptureProgress);
-      runner.waiting.delete(message.id);
-      Deferred.doneUnsafe(
-        waiting.done,
-        message.result._tag === "Ok" ? Effect.succeed(fromWire(message.result.value as WireCaptureSuccess)) : Effect.fail(message.result.error),
-      );
-    };
+    const onLine = (runner: Runner, line: string): Effect.Effect<void> =>
+      Effect.suspend(() => {
+        let message: typeof RunnerMessage.Type;
+        try {
+          message = decode(line);
+        } catch {
+          return Effect.logWarning("Unreadable line from the capture runner").pipe(Effect.annotateLogs({ line: line.slice(0, 200) }));
+        }
+        const waiting = runner.waiting.get(message.id);
+        if (!waiting) return Effect.void;
+        if ("progress" in message) {
+          waiting.sink?.(message.progress as CaptureProgress);
+          return Effect.void;
+        }
+        runner.waiting.delete(message.id);
+        Deferred.doneUnsafe(
+          waiting.done,
+          message.result._tag === "Ok" ? Effect.succeed(fromWire(message.result.value as WireCaptureSuccess)) : Effect.fail(message.result.error),
+        );
+        return Effect.void;
+      });
 
     const command = (url: string) =>
       Effect.tryPromise({
@@ -147,23 +161,26 @@ export const makeSubprocessHarvester = (
           );
         const runner: Runner = { scope, input, waiting: new Map(), exited: Effect.ignore(handle.exitCode), dead: false };
         live.add(runner);
+        yield* Metric.update(runnerStarts, 1);
 
-        const lines = (stream: typeof handle.stdout, use: (line: string) => void) =>
+        const lines = (stream: typeof handle.stdout, use: (line: string) => Effect.Effect<void>) =>
           stream.pipe(
             Stream.decodeText(),
             Stream.splitLines,
-            Stream.runForEach((line) => Effect.sync(() => void (line.trim() && use(line)))),
+            Stream.runForEach((line) => (line.trim() ? use(line) : Effect.void)),
             Effect.ignore,
+            Effect.updateContext((_: Context.Context<never>) => own),
             Effect.forkIn(home),
           );
         const reading = yield* lines(handle.stdout, (line) => onLine(runner, line));
-        yield* lines(handle.stderr, (line) => logger.info("capture-runner", { line }));
+        yield* lines(handle.stderr, (line) => relayLog("capture-runner", line));
         yield* handle.exitCode.pipe(
           Effect.map((code) => `The capture runner exited with code ${code}`),
           Effect.catch((cause) => Effect.succeed(`The capture runner was lost: ${detailOf(cause)}`)),
           // what it wrote before leaving still counts
           Effect.tap(() => Fiber.await(reading).pipe(Effect.timeoutOption("1 second"))),
           Effect.flatMap((detail) => discard(runner, detail)),
+          Effect.updateContext((_: Context.Context<never>) => own),
           Effect.forkIn(home),
         );
         return runner;
@@ -175,12 +192,13 @@ export const makeSubprocessHarvester = (
       );
 
     const ask = (runner: Runner, url: string, sink: ProgressSink | undefined): Effect.Effect<Captured, HarvestError> =>
-      Effect.suspend(() => {
+      Effect.flatMap(Effect.option(Effect.currentParentSpan), (parent) => {
         if (runner.dead) return Effect.fail(new RunnerFailed({ url, detail: "The capture runner exited" }));
         const id = randomUUID();
         const done = Deferred.makeUnsafe<Captured, HarvestError>();
         runner.waiting.set(id, { url, done, sink });
-        send(runner, { type: "capture", id, url });
+        const trace = Option.isSome(parent) ? { traceId: parent.value.traceId, spanId: parent.value.spanId, sampled: parent.value.sampled } : undefined;
+        send(runner, { type: "capture", id, url, ...(trace ? { trace } : {}) });
         return Deferred.await(done).pipe(
           Effect.timeoutOrElse({
             duration: deadlineMs,
@@ -208,7 +226,11 @@ export const makeSubprocessHarvester = (
           tries += 1;
           if (tries === 1) return sharedRunner(url).pipe(Effect.flatMap((runner) => ask(runner, url, onProgress)));
           return Effect.acquireUseRelease(start(url), (runner) => ask(runner, url, onProgress), stop);
-        }).pipe(Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" }));
+        }).pipe(
+          Effect.retry({ times: RUNNER_TRIES - 1, while: (error) => error._tag === "RunnerFailed" }),
+          Effect.tap((captured) => Metric.update(captureAttempts, captured.diagnostics.attempts)),
+          Effect.withSpan("capture.visit", { attributes: { url } }),
+        );
       },
     };
   });

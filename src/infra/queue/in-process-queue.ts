@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite";
-import { Cause, Context, Effect, Exit, FiberMap, Queue, Scope } from "effect";
-import type { ILogger } from "@core/domain/ports";
+import { Cause, Context, Effect, Exit, FiberMap, Metric, Queue, Scope } from "effect";
 import type { CaptureProgress, ProgressSink } from "@core/domain/progress";
 import type { DatabaseError } from "@core/errors/domain";
+import { captureJobDuration, captureJobs, queueQueued, queueRunning } from "@core/observability/metrics";
 import { createJobStore, type Job, type JobState, type Settings } from "./job-store";
 
 export type { Job, JobState, Settings } from "./job-store";
@@ -54,7 +54,6 @@ export interface CaptureQueueOptions {
   readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
   /** A job given up on at startup, because it was running at two unclean stops. */
   readonly onInterrupted: (job: Job) => Effect.Effect<void, DatabaseError>;
-  readonly logger: ILogger;
 }
 
 /**
@@ -63,7 +62,7 @@ export interface CaptureQueueOptions {
  */
 export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<CaptureQueue, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { db, run, onEvent, onProgress, logger } = options;
+    const { db, run, onEvent, onProgress } = options;
     const store = createJobStore(db);
     const settings = () => store.settings({ paused: false, pages: options.defaultPages, perSite: 1 });
     const emit = (job: Job, event: Omit<JobEvent, "jobId" | "url">) => onEvent({ jobId: job.id, url: job.url, ...event });
@@ -96,23 +95,40 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
 
     const runJob = (job: Job) => {
       let stored: JobOutcome | undefined;
+      const startedAt = Date.now();
+      const counted = (outcome: string) =>
+        Metric.update(Metric.withAttributes(captureJobs, { outcome }), 1).pipe(
+          Effect.andThen(Metric.update(captureJobDuration, Date.now() - startedAt)),
+        );
       return Effect.suspend(() => run(job.url, (progress) => onProgress?.(job.id, progress), (outcome) => void (stored = outcome))).pipe(
         Effect.onExit((exit) =>
           Effect.gen(function* () {
             const outcome = Exit.isSuccess(exit) ? exit.value : stored;
             if (outcome) {
               cancelling.delete(job.id);
-              return yield* record(job, outcome);
+              yield* record(job, outcome);
+              return yield* counted(outcome.kind);
             }
             if (Exit.isSuccess(exit)) return;
-            if (Cause.hasInterrupts(exit.cause)) return yield* cancelling.delete(job.id) ? cancelled(job) : store.release(job.id);
+            if (Cause.hasInterrupts(exit.cause)) {
+              if (cancelling.delete(job.id)) {
+                yield* cancelled(job);
+                return yield* counted("cancelled");
+              }
+              yield* store.release(job.id);
+              return yield* counted("requeued");
+            }
             // run() reports its own failures as outcomes; reaching here is a bug worth seeing
-            logger.error("Capture job crashed", { url: job.url, cause: Cause.pretty(exit.cause) });
+            yield* Effect.logError("Capture job crashed", exit.cause);
             yield* store.finish(job.id, "failed");
             emit(job, { state: "failed" });
+            yield* counted("crashed");
           }).pipe(Effect.orDie),
         ),
-        Effect.catchCause(() => Effect.void),
+        // the job itself is over either way; what is left is a failure to record it
+        Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logError("Recording a capture job failed", cause))),
+        Effect.withSpan("capture.job", { attributes: { "job.id": job.id, url: job.url } }),
+        Effect.annotateLogs({ jobId: job.id, url: job.url }),
       );
     };
 
@@ -131,10 +147,15 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     // a database that refuses once (locked, full disk) must not end the scheduling for good
     const schedule = fill.pipe(
       Effect.catchCause((cause) =>
-        Cause.hasInterrupts(cause) ? Effect.failCause(cause) : Effect.sync(() => logger.error("Scheduling captures failed", { cause: Cause.pretty(cause) })),
+        Cause.hasInterrupts(cause) ? Effect.failCause(cause) : Effect.logError("Scheduling captures failed", cause),
       ),
     );
-    yield* Effect.forkScoped(Effect.forever(Queue.take(wake).pipe(Effect.andThen(schedule))));
+    const measure = store.counts().pipe(
+      Effect.flatMap(({ running: active, queued }) => Metric.update(queueRunning, active).pipe(Effect.andThen(Metric.update(queueQueued, queued)))),
+      Effect.catchCause((cause) => Effect.logWarning("Measuring the queue failed", cause)),
+    );
+
+    yield* Effect.forkScoped(Effect.forever(Queue.take(wake).pipe(Effect.andThen(schedule), Effect.andThen(measure))));
     poke();
 
     const status = Effect.gen(function* (): Effect.fn.Return<QueueStatus, DatabaseError> {

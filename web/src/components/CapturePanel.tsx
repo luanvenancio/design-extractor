@@ -109,7 +109,7 @@ function Shot({ item, detail, marks, sheet, onOpen }: { item: Capture; detail: C
 }
 
 /** Scrolls the page. A colour pointed at in the palette is brought into view. */
-function ShotScroller({ item, detail, hot, all, tabStop, className, onOpen, children }: { item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
+function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClassName, onOpen, children }: { item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const colors = detail?.palette?.colors ?? []
@@ -135,9 +135,14 @@ function ShotScroller({ item, detail, hot, all, tabStop, className, onOpen, chil
   const shot = <Shot item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
   return (
     // focusable, so the page can be scrolled with the keyboard
-    <div ref={scroller} tabIndex={tabStop ? 0 : -1} role="region" aria-label={`Screenshot of ${hostOf(item.url)}, scrollable`} data-shot-scroller className={`${className} outline-none ${tabStop ? "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" : ""}`}>
+    <ScrollArea
+      className={className}
+      orientation="both"
+      viewportRef={scroller}
+      viewportProps={{ tabIndex: tabStop ? 0 : -1, role: "region", "aria-label": `Screenshot of ${hostOf(item.url)}, scrollable`, "data-shot-scroller": true, className: `${viewportClassName ?? ""} ${tabStop ? "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" : ""}` }}
+    >
       {children ? children(shot) : shot}
-    </div>
+    </ScrollArea>
   )
 }
 
@@ -414,7 +419,7 @@ function Reader({ item, detail, hot, onClose }: { item: Capture; detail: Capture
           </a>
         </Button>
       </div>
-      <ShotScroller item={item} detail={detail} hot={hot} all={all} tabStop={false} className="relative min-h-0 flex-1 overflow-auto">
+      <ShotScroller item={item} detail={detail} hot={hot} all={all} tabStop={false} className="relative min-h-0 flex-1" viewportClassName={actual ? "" : "[&>div]:block!"}>
         {(shot) => (
           <div className="mx-auto p-6 max-sm:p-3" style={actual ? { width: shape.width + 48 } : { maxWidth: shape.width + 48 }}>
             <div data-grow className="overflow-hidden rounded-md shadow-[0_0_0_1px_rgba(255,255,255,0.09)]">
@@ -637,7 +642,7 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
         </div>
         {c && !open && (
           <div className="relative shrink-0 border-b">
-            <ShotScroller item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="relative max-h-[38vh] overflow-y-auto bg-card" />
+            <ShotScroller item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="bg-card" viewportClassName="max-h-[38vh] [&>div]:block!" />
             <OpenHint onOpen={toggle} />
           </div>
         )}

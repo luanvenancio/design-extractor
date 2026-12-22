@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Kbd } from "@/components/ui/kbd"
 import { EXAMPLES, MATERIALS, clearSearches, filterLabel, forgetSearch, hasFilter, markCorner, parseLinks, recentSearches, rememberSearch, samePage, setMaterial, type Filter, type FilterOption } from "@/lib/omni"
+import { fileRefusal } from "@/lib/links"
 
 export type BarStatus = { searching: boolean; active: boolean; q: string; count: number; slow: boolean }
 export type JumpItem = { id: string; title: string; sub: string; address: string; thumb?: string }
@@ -32,6 +33,8 @@ type Props = {
   onCapture: (links: string[]) => void
   onJump: (id: string) => void
   onCommand: (key: string) => void
+  /** Variant harness: the import queue, as part of the panel. */
+  queue?: (barOpen: boolean) => ReactNode
 }
 
 type Row = { value: string; node: ReactNode; hint?: ReactNode; run: () => void }
@@ -369,10 +372,10 @@ export function OmniBar(p: Props) {
           if (e.key === "Backspace" && !text && hasFilter(filter)) p.onSearch(status.q, filter.status ? { ...filter, status: undefined } : {})
         }}
         onPaste={(e) => {
-          // a copied image cannot be added yet (images and videos come later); text stays in the field
+          // files cannot be added here (images and videos come later); text stays in the field
           if (!e.clipboardData.files.length) return
           e.preventDefault()
-          toast("Images and videos cannot be added yet. Paste a link instead.")
+          toast(fileRefusal([...e.clipboardData.files].map((f) => f.name), "Paste"))
         }}
       />
       {status.active && <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">{count}</span>}
@@ -390,6 +393,7 @@ export function OmniBar(p: Props) {
       <Notes p={p} className="mb-2" />
       <div ref={frameRef} className="omni-focus" data-busy={status.searching}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
+          {p.queue?.(open)}
           {list}
           {field}
         </Command>

@@ -5,14 +5,14 @@ import { tmpdir } from "os";
 import path from "path";
 import { Effect } from "effect";
 import { loadEnv } from "@config/env";
+import { recordLogs } from "@infra/observability/testing";
 import { createLibrary } from "./composition-root";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 
 describe("library shutdown", () => {
   it("stops the queue while the database is still open, so a running job goes back in the queue", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "library-"));
-    const library = createLibrary(loadEnv({ DATA_DIR: dir }), { onJobEvent: () => {}, logger: silent });
+    const library = createLibrary(loadEnv({ DATA_DIR: dir }), { onJobEvent: () => {}, observability: recordLogs().layer });
     // nothing listens on this port; the shutdown arrives long before the visit could matter
     await Effect.runPromise(library.queue.enqueue(["http://127.0.0.1:9/"]));
     await library.shutdown();

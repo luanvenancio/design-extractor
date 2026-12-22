@@ -10,6 +10,7 @@ import { colorPaletteProducer, designDescriptionProducer } from "@infra/search/p
 import { indexCapture, produceFor } from "@infra/search/reprocess";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { makeCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
@@ -84,8 +85,7 @@ const build = async () => {
       run: (url) => Effect.succeed({ kind: "failure" as const, id: `f-${url}` }),
       onEvent: (e) => events.push(e),
       onInterrupted: () => Effect.void,
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-    }).pipe(Scope.provide(Scope.makeUnsafe())),
+          }).pipe(Scope.provide(Scope.makeUnsafe())),
   );
   const library: Library = {
     db,
@@ -94,6 +94,7 @@ const build = async () => {
     queue,
     search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
+    observability: recordLogs().layer,
     shutdown: async () => {},
   };
   return { api: client(library), library, events, derivedDir };
