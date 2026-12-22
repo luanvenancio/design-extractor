@@ -173,8 +173,32 @@ describe("capture use case", () => {
 
   it("stores an empty list for a page without links", async () => {
     const t = await build();
-    await Effect.runPromise(makeCaptureSite(t.deps)(URL_A));
+    await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", []) })(URL_A));
     expect(readLinks(t.db, "cap-1")).toEqual([]);
+  });
+
+  it("leaves a capture whose links could not be read as never read", async () => {
+    const t = await build();
+    await Effect.runPromise(makeCaptureSite(t.deps)(URL_A));
+    expect(readLinks(t.db, "cap-1")).toBeNull();
+  });
+
+  it("keeps the earlier links when an unchanged recapture could not read them", async () => {
+    const t = await build();
+    await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) })(URL_A));
+    const unread: IHarvester = { capture: () => Effect.promise(() => t.visit("cap-2")) };
+    const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: unread })(URL_A));
+    expect(outcome.kind).toBe("unchanged");
+    expect(readLinks(t.db, "cap-1")).toEqual(LINKS);
+  });
+
+  it("keeps and indexes a capture whose links cannot be saved, on a first visit and a later one", async () => {
+    const t = await build();
+    t.db.run("DROP TABLE site_links");
+    const site = makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) });
+    expect(await Effect.runPromise(site(URL_A))).toEqual({ kind: "capture", id: "cap-1" });
+    expect((await Effect.runPromise(site(URL_A))).kind).toBe("unchanged");
+    expect([t.count("search_fts"), t.count("capture_failures")]).toEqual([1, 0]);
   });
 
   it("forgets the links of a deleted capture", async () => {

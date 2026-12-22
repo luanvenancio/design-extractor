@@ -180,7 +180,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       signals,
       designDescription: "",
       screenshotPath,
-      links,
+      ...(links && { links }),
     },
     paths: { screenshotRelative: screenshotPath, screenshotAbsolute: screenshotPath },
     diagnostics: {
@@ -199,8 +199,8 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
   };
 }
 
-/** The links of the page's menus, in document order. A page that cannot be read has none. */
-export async function readPageLinks(page: Page): Promise<PageLink[]> {
+/** The links of the page's menus, in document order. Undefined when the page cannot be read. */
+export async function readPageLinks(page: Page): Promise<PageLink[] | undefined> {
   try {
     return await page.evaluate(
       ({ selector, max }) =>
@@ -208,15 +208,16 @@ export async function readPageLinks(page: Page): Promise<PageLink[]> {
           // an <a> inside an <svg> has no address string
           .filter((a): a is HTMLAnchorElement => a instanceof HTMLAnchorElement)
           .slice(0, max)
-          .map((a) => ({
-            href: a.href,
-            // textContent, not innerText: the items of a closed menu count too
-            text: (a.textContent ?? "").replace(/\s+/g, " ").trim() || (a.getAttribute("aria-label") ?? "").trim(),
-          })),
+          .map((a) => {
+            // textContent, not innerText: the items of a closed menu count too. It would also read inline styles and scripts.
+            const copy = a.cloneNode(true) as HTMLAnchorElement;
+            copy.querySelectorAll("style, script").forEach((el) => el.remove());
+            return { href: a.href, text: (copy.textContent ?? "").replace(/\s+/g, " ").trim() || (a.getAttribute("aria-label") ?? "").trim() };
+          }),
       { selector: MENU_LINKS, max: MAX_MENU_LINKS },
     );
   } catch {
-    return [];
+    return undefined;
   }
 }
 

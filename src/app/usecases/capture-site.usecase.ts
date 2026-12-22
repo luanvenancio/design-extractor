@@ -71,6 +71,16 @@ export const makeCaptureSite =
           return failed("SaveFailed", String(cause));
         });
 
+      /** Links that were not read say nothing, so what is stored stays. Failing to store them never costs the capture. */
+      const keepLinks = (captureId: string, links: Captured["snapshot"]["links"]) => {
+        if (links === undefined) return;
+        try {
+          saveLinks(db, captureId, links);
+        } catch (cause) {
+          logger.warn("Menu links could not be saved", { id: captureId, cause: String(cause) });
+        }
+      };
+
       /** The new capture, from the database row to the search index. Never half done. */
       const keep = ({ snapshot, paths, diagnostics }: Captured, status: CaptureStatus, reasons: readonly string[], embedding: number[] | null) =>
         Effect.uninterruptible(
@@ -88,7 +98,7 @@ export const makeCaptureSite =
               status,
               degradedReasons: reasons,
             });
-            saveLinks(db, saved.id, snapshot.links ?? []);
+            keepLinks(saved.id, snapshot.links);
             const row = { id: saved.id, url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
 
             yield* Effect.promise(async () => {
@@ -158,7 +168,7 @@ export const makeCaptureSite =
             const verdict = judge(prior.facts, next);
             if (!verdict.considerable) {
               // the page was visited all the same: its menu is the newest one known
-              saveLinks(db, prior.id, snapshot.links ?? []);
+              keepLinks(prior.id, snapshot.links);
               logger.info("Capture not kept: not different enough from the newest version", { url: address, newest: prior.id });
               return done({ kind: "unchanged", id: prior.id, capturedAt: prior.capturedAt });
             }
