@@ -1,4 +1,5 @@
 import path from "path";
+import { Effect } from "effect";
 import { loadEnv } from "@config/env";
 import { openDatabase } from "@infra/sqlite/db";
 import { deleteCapture } from "@infra/sqlite/library-queries";
@@ -14,7 +15,7 @@ const dataDir = path.resolve(args.find((a) => !a.startsWith("--")) ?? loadEnv().
 
 const db = openDatabase(path.join(dataDir, "library.db"));
 const total = (db.query(`SELECT COUNT(*) AS n FROM captures`).get() as { n: number }).n;
-const { prunable } = prunableVersions(db);
+const { prunable } = await Effect.runPromise(prunableVersions(db));
 
 const byUrl = new Map<string, typeof prunable>();
 for (const p of prunable) byUrl.set(p.url, [...(byUrl.get(p.url) ?? []), p]);
@@ -27,6 +28,6 @@ console.log(`\n${prunable.length} of ${total} versions in ${dataDir} would not h
 if (!apply) {
   console.log("Dry run. Nothing was deleted. Run again with --apply to delete them.");
 } else {
-  for (const p of prunable) deleteCapture(db, p.id);
+  for (const p of prunable) await Effect.runPromise(deleteCapture(db, p.id));
   console.log(`Deleted ${prunable.length} versions.`);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 import { openDatabase } from "@infra/sqlite/db";
-import { rebuildSearchIndex, reprocessEnrichments, type CaptureRow } from "./reprocess";
+import { indexCapture, rebuildSearchIndex, reprocessEnrichments, type CaptureRow } from "./reprocess";
 
 const seedCaptures = (db: ReturnType<typeof openDatabase>) => {
   const now = Date.now();
@@ -23,10 +23,11 @@ describe("reprocessEnrichments", () => {
       kind: "design_description" as const,
       producer: "rule-based",
       producerVersion: "v1",
-      compute: async (capture: CaptureRow) => {
-        callCount += 1;
-        return { text: `description for ${capture.url}` };
-      },
+      compute: (capture: CaptureRow) =>
+        Effect.sync(() => {
+          callCount += 1;
+          return { text: `description for ${capture.url}` };
+        }),
     };
 
     const first = await Effect.runPromise(reprocessEnrichments(db, producer));
@@ -49,9 +50,9 @@ describe("reprocessEnrichments", () => {
       kind: "design_description" as const,
       producer: "rule-based",
       producerVersion: "v1",
-      compute: async () => ({ text: "old description" }),
+      compute: () => Effect.succeed({ text: "old description" }),
     };
-    const v2 = { ...v1, producerVersion: "v2", compute: async () => ({ text: "new description" }) };
+    const v2 = { ...v1, producerVersion: "v2", compute: () => Effect.succeed({ text: "new description" }) };
 
     await Effect.runPromise(reprocessEnrichments(db, v1));
     await Effect.runPromise(reprocessEnrichments(db, v2));
@@ -74,7 +75,7 @@ describe("reprocessEnrichments", () => {
         kind: "design_description",
         producer: "rule-based",
         producerVersion: "v1",
-        compute: async (c) => ({ text: `dark minimalist page for ${c.id}` }),
+        compute: (c) => Effect.succeed({ text: `dark minimalist page for ${c.id}` }),
       }),
     );
     await Effect.runPromise(
@@ -82,11 +83,11 @@ describe("reprocessEnrichments", () => {
         kind: "text_embedding",
         producer: "fake-embedder",
         producerVersion: "v1",
-        compute: async () => ({ vector: [1, 0, 0] }),
+        compute: () => Effect.succeed({ vector: [1, 0, 0] }),
       }),
     );
 
-    const { indexed } = rebuildSearchIndex(db);
+    const { indexed } = Effect.runSync(rebuildSearchIndex(db));
     expect(indexed).toBe(2);
 
     const fts = db.query("SELECT description FROM search_fts WHERE capture_id = 'c1'").get() as {
@@ -103,12 +104,21 @@ describe("reprocessEnrichments", () => {
     // wipe the index AND the enrichments, then rebuild from captures alone
     // plus a fresh reprocessing pass — captures were never touched.
     db.run("DELETE FROM enrichments");
-    const rebuiltEmpty = rebuildSearchIndex(db);
+    const rebuiltEmpty = Effect.runSync(rebuildSearchIndex(db));
     expect(rebuiltEmpty.indexed).toBe(2); // captures still exist
     const emptyFts = db.query("SELECT * FROM search_fts").all();
     expect(emptyFts.length).toBe(0); // but nothing to index until reprocessed again
 
     const capturesStillThere = db.query("SELECT id FROM captures").all();
     expect(capturesStillThere.length).toBe(2);
+  });
+});
+
+describe("indexCapture", () => {
+  it("writes nothing for a capture that has been deleted", () => {
+    const db = openDatabase(":memory:");
+    db.run(`INSERT INTO enrichments VALUES ('gone', 'design_description', 'rule-based', 'v1', 1, '{"text":"left behind"}')`);
+    Effect.runSync(indexCapture(db, "gone"));
+    expect(db.query("SELECT COUNT(*) AS n FROM search_fts").get()).toEqual({ n: 0 });
   });
 });

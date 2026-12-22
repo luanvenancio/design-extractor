@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { Effect } from "effect";
 import sharp from "sharp";
 import { mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -55,7 +56,7 @@ describe("ollama labels", () => {
     expect(producer.kind).toBe("visual_tags");
     expect(producer.producer).toBe("ollama:gemma3:4b");
 
-    const payload = await producer.compute(capture);
+    const payload = await Effect.runPromise(producer.compute(capture));
     expect(payload).toEqual({ tags: ["minimalist", "dark theme"], pageType: "saas" });
 
     const sent = chatBodies[0];
@@ -74,6 +75,7 @@ describe("ollama labels", () => {
 
   it("fails the capture, storing nothing, when the server errors", async () => {
     reply = { status: 500, content: "" };
-    await expect(gemmaLabelsProducer(blobs, { baseUrl }).compute(capture)).rejects.toThrow("500");
+    const error = await Effect.runPromise(Effect.flip(gemmaLabelsProducer(blobs, { baseUrl }).compute(capture)));
+    expect([error._tag, String((error as { cause?: unknown }).cause)]).toEqual(["EnrichmentFailed", expect.stringContaining("500")]);
   });
 });

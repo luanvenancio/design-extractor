@@ -1,3 +1,6 @@
+import { Effect } from "effect";
+import type { DatabaseError } from "@core/errors/domain";
+import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 
 export interface SearchFacetFilter {
@@ -62,7 +65,7 @@ const minMaxNormalize = (values: Map<string, number>): Map<string, number> => {
   return new Map([...values.entries()].map(([k, v]) => [k, (v - min) / (max - min)]));
 };
 
-export const facetCandidates = (db: Database, facets: SearchFacetFilter): Set<string> | null => {
+const facetIdsFor = (db: Database, facets: SearchFacetFilter): Set<string> | null => {
   const clauses: string[] = [];
   const params: (string | number)[] = [];
 
@@ -98,6 +101,9 @@ export const facetCandidates = (db: Database, facets: SearchFacetFilter): Set<st
     .all(...params) as { capture_id: string }[];
   return new Set(rows.map((r) => r.capture_id));
 };
+
+export const facetCandidates = (db: Database, facets: SearchFacetFilter): Effect.Effect<Set<string> | null, DatabaseError> =>
+  query("search.facets", () => facetIdsFor(db, facets));
 
 const textCandidates = (db: Database, text: string, exclude: number): Map<string, number> => {
   // FTS5's bm25() is "lower is better" (often negative); we only need its
@@ -161,7 +167,7 @@ const visualCandidates = (
  * "More like this": the captures whose screenshot vector is closest to this one's, best first,
  * leaving out the capture itself and anything below `floor`. Empty when the capture has no image vector.
  */
-export const similarCaptures = (
+const closest = (
   db: Database,
   captureId: string,
   options: { readonly limit: number; readonly floor: number; readonly exclude?: ReadonlySet<string> },
@@ -183,6 +189,12 @@ export const similarCaptures = (
     .slice(0, options.limit);
 };
 
+export const similarCaptures = (
+  db: Database,
+  captureId: string,
+  options: Parameters<typeof closest>[2],
+): Effect.Effect<{ captureId: string; score: number }[], DatabaseError> => query("search.similarCaptures", () => closest(db, captureId, options));
+
 /**
  * "More like this" as the canvas shows it: one result per address, named by the address's newest capture,
  * which is the card on the canvas. When an older version is what matched, `matchedId` says which and `older` is set.
@@ -193,28 +205,29 @@ export const similarAddresses = (
   db: Database,
   captureId: string,
   options: { readonly limit: number; readonly floor: number },
-): { id: string; score: number; matchedId?: string; older?: true }[] => {
-  const info = db.prepare(`SELECT c.url, c.status, c.degraded_reasons AS reasons, (SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1) AS newest
-       FROM captures c WHERE c.id = ?`);
-  const newestOf = (id: string) => info.get(id) as { url: string; status: string; reasons: string; newest: string } | null;
-  const site = (url: string) => URL.parse(url)?.hostname.replace(/^www./, "") ?? url;
-  const blank = (row: { reasons: string }) => row.reasons.includes("blank_screenshot");
-  const seed = newestOf(captureId);
-  if (!seed || blank(seed)) return [];
-  const best = new Map<string, { id: string; score: number; matchedId: string }>();
-  for (const hit of similarCaptures(db, captureId, { limit: 10_000, floor: options.floor })) {
-    const row = newestOf(hit.captureId);
-    if (!row || site(row.url) === site(seed.url) || blank(row)) continue;
-    const newest = newestOf(row.newest);
-    if (!newest || newest.status === "blocked") continue;
-    if (!best.has(row.url)) best.set(row.url, { id: row.newest, score: hit.score, matchedId: hit.captureId });
-  }
-  return [...best.values()].slice(0, options.limit).map((b) => ({
-    id: b.id,
-    score: b.score,
-    ...(b.matchedId !== b.id ? { matchedId: b.matchedId, older: true as const } : {}),
-  }));
-};
+): Effect.Effect<{ id: string; score: number; matchedId?: string; older?: true }[], DatabaseError> =>
+  query("search.similarAddresses", (): { id: string; score: number; matchedId?: string; older?: true }[] => {
+    const info = db.prepare(`SELECT c.url, c.status, c.degraded_reasons AS reasons, (SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1) AS newest
+         FROM captures c WHERE c.id = ?`);
+    const newestOf = (id: string) => info.get(id) as { url: string; status: string; reasons: string; newest: string } | null;
+    const site = (url: string) => URL.parse(url)?.hostname.replace(/^www./, "") ?? url;
+    const blank = (row: { reasons: string }) => row.reasons.includes("blank_screenshot");
+    const seed = newestOf(captureId);
+    if (!seed || blank(seed)) return [];
+    const best = new Map<string, { id: string; score: number; matchedId: string }>();
+    for (const hit of closest(db, captureId, { limit: 10_000, floor: options.floor })) {
+      const row = newestOf(hit.captureId);
+      if (!row || site(row.url) === site(seed.url) || blank(row)) continue;
+      const newest = newestOf(row.newest);
+      if (!newest || newest.status === "blocked") continue;
+      if (!best.has(row.url)) best.set(row.url, { id: row.newest, score: hit.score, matchedId: hit.captureId });
+    }
+    return [...best.values()].slice(0, options.limit).map((b) => ({
+      id: b.id,
+      score: b.score,
+      ...(b.matchedId !== b.id ? { matchedId: b.matchedId, older: true as const } : {}),
+    }));
+  });
 
 /**
  * Combines three independent signals into one ranked list:
@@ -223,34 +236,35 @@ export const similarAddresses = (
  *    unioned (a capture matching only one channel still competes, with 0
  *    contribution from the missing channel)
  */
-export const hybridSearch = (db: Database, query: SearchQuery): SearchResult[] => {
-  const weights: { text: number; vector: number; visual?: number } = query.weights ?? (query.visual ? WEIGHTS_WITH_VISUAL : DEFAULT_WEIGHTS);
-  const facetIds = query.facets ? facetCandidates(db, query.facets) : null;
-  const allowedIds = query.restrictTo ? (facetIds ? new Set([...facetIds].filter((id) => query.restrictTo!.has(id))) : query.restrictTo) : facetIds;
-  const exclude = query.exclude ?? new Set<string>();
-
-  const textScores = query.text ? textCandidates(db, query.text, exclude.size) : new Map<string, number>();
-  const vectorScores = query.embedding ? vectorCandidates(db, query.embedding) : new Map<string, number>();
-
-  const visual = query.visual ? visualCandidates(db, query.visual, exclude) : null;
-  const unionIds = new Set([...textScores.keys(), ...vectorScores.keys(), ...(visual?.scores.keys() ?? [])]);
-
-  const results: SearchResult[] = [];
-  for (const captureId of unionIds) {
-    if (allowedIds && !allowedIds.has(captureId)) continue;
-    if (exclude.has(captureId)) continue;
-    const textScore = textScores.get(captureId) ?? 0;
-    const vectorScore = vectorScores.get(captureId) ?? 0;
-    const visualScore = visual?.scores.get(captureId) ?? 0;
-    results.push({
-      captureId,
-      textScore,
-      vectorScore,
-      visualScore: visual?.cosines.get(captureId) ?? 0,
-      score: weights.text * textScore + weights.vector * vectorScore + (weights.visual ?? 0) * visualScore,
-    });
-  }
-
-  results.sort((a, b) => b.score - a.score);
-  return results.slice(0, query.limit ?? 5);
-};
+export const hybridSearch = (db: Database, q: SearchQuery): Effect.Effect<SearchResult[], DatabaseError> =>
+  query("search.hybrid", (): SearchResult[] => {
+    const weights: { text: number; vector: number; visual?: number } = q.weights ?? (q.visual ? WEIGHTS_WITH_VISUAL : DEFAULT_WEIGHTS);
+    const facetIds = q.facets ? facetIdsFor(db, q.facets) : null;
+    const allowedIds = q.restrictTo ? (facetIds ? new Set([...facetIds].filter((id) => q.restrictTo!.has(id))) : q.restrictTo) : facetIds;
+    const exclude = q.exclude ?? new Set<string>();
+  
+    const textScores = q.text ? textCandidates(db, q.text, exclude.size) : new Map<string, number>();
+    const vectorScores = q.embedding ? vectorCandidates(db, q.embedding) : new Map<string, number>();
+  
+    const visual = q.visual ? visualCandidates(db, q.visual, exclude) : null;
+    const unionIds = new Set([...textScores.keys(), ...vectorScores.keys(), ...(visual?.scores.keys() ?? [])]);
+  
+    const results: SearchResult[] = [];
+    for (const captureId of unionIds) {
+      if (allowedIds && !allowedIds.has(captureId)) continue;
+      if (exclude.has(captureId)) continue;
+      const textScore = textScores.get(captureId) ?? 0;
+      const vectorScore = vectorScores.get(captureId) ?? 0;
+      const visualScore = visual?.scores.get(captureId) ?? 0;
+      results.push({
+        captureId,
+        textScore,
+        vectorScore,
+        visualScore: visual?.cosines.get(captureId) ?? 0,
+        score: weights.text * textScore + weights.vector * vectorScore + (weights.visual ?? 0) * visualScore,
+      });
+    }
+  
+    results.sort((a, b) => b.score - a.score);
+    return results.slice(0, q.limit ?? 5);
+  });

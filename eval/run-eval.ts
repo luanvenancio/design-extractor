@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { openDatabase } from "@infra/sqlite/db";
 import { hybridSearch } from "@infra/search/hybrid-search";
 import { embed, tokensInVocab } from "./embedding";
@@ -55,12 +56,12 @@ export const runEval = (weights?: { text: number; vector: number }): EvalRunResu
   seedFixtures(db);
 
   const perQuery = QUERIES.map((query) => {
-    const results = hybridSearch(db, {
+    const results = Effect.runSync(hybridSearch(db, {
       text: ftsMatchQuery(query.text),
       embedding: { vector: embed(tokensInVocab(query.text)), kind: "text" },
       ...(weights ? { weights } : {}),
       limit: 5,
-    });
+    }));
     const got = results.map((r) => r.captureId);
     const hit = query.expected.some((id) => got.includes(id));
     const [first, second] = results;

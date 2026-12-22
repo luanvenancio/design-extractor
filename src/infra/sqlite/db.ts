@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { Database } from "bun:sqlite";
 import { ADDED_COLUMNS, FACETS_MARKER_COLUMN, FTS_MARKER_COLUMN, SCHEMA_SQL } from "./schema";
 import { rebuildSearchIndex } from "@infra/search/reprocess";
@@ -17,6 +18,6 @@ export const openDatabase = (location: string): Database => {
     const have = (db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
     if (!have) db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
   }
-  if (staleIndex) rebuildSearchIndex(db);
+  if (staleIndex) Effect.runSync(rebuildSearchIndex(db));
   return db;
 };

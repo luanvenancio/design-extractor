@@ -1,4 +1,6 @@
+import { Effect } from "effect";
 import sharp from "sharp";
+import { EnrichmentFailed } from "@core/errors/domain";
 import { PAGE_TYPES, type PageType } from "@core/domain/capture";
 import type { BlobStore } from "@infra/sqlite/blob-store";
 import type { EnrichmentProducer } from "./reprocess";
@@ -102,9 +104,13 @@ export const gemmaLabelsProducer = (
     producer: `ollama:${model}`,
     // bump when PROMPT or the lists change: old rows stay, the new ones are added beside them
     producerVersion: "v1",
-    compute: async (capture) => {
+    compute: (capture) =>
+      Effect.tryPromise({
+        catch: (cause) => new EnrichmentFailed({ kind: "visual_tags", cause }),
+        try: async (signal) => {
       const res = await fetchFn(`${baseUrl}/api/chat`, {
         method: "POST",
+        signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           model,
@@ -124,7 +130,8 @@ export const gemmaLabelsProducer = (
       if (!res.ok) throw new Error(`ollama answered ${res.status} for ${capture.id}`);
       const body = (await res.json()) as { message?: { content?: string } };
       return parseLabels(body.message?.content ?? "{}");
-    },
+        },
+      }),
   };
 };
 

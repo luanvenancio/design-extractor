@@ -24,7 +24,7 @@ const setup = async (pages = 3, db = openDatabase(":memory:")) => {
       defaultPages: pages,
       logger: silent,
       onEvent: (e) => events.push(e),
-      onInterrupted: () => {},
+      onInterrupted: () => Effect.void,
       run: (url) =>
         Effect.gen(function* () {
           const gate = yield* Deferred.make<JobOutcome>();
@@ -141,7 +141,7 @@ describe("capture queue", () => {
         defaultPages: 1,
         logger: silent,
         onEvent: (e) => events.push(e),
-        onInterrupted: () => {},
+        onInterrupted: () => Effect.void,
         run: (_url, _progress, settled) =>
           Effect.uninterruptible(
             Effect.sleep("30 millis").pipe(
@@ -168,7 +168,7 @@ describe("capture queue", () => {
         defaultPages: 1,
         logger: silent,
         onEvent: (e) => events.push(e),
-        onInterrupted: () => {},
+        onInterrupted: () => Effect.void,
         run: () =>
           Effect.suspend(() =>
             ++runs === 1 ? Effect.failCause(Cause.combine(Cause.interrupt(1), Cause.die(new Error("late")))) : Effect.never,
@@ -203,7 +203,7 @@ describe("capture queue", () => {
         defaultPages: 1,
         logger: silent,
         onEvent: (e) => events.push(e),
-        onInterrupted: () => {},
+        onInterrupted: () => Effect.void,
         run: (url) => (url === A ? Effect.die(new Error("bug")) : Effect.succeed({ kind: "capture" as const, id: "c" })),
       }).pipe(Scope.provide(scope)),
     );

@@ -1,8 +1,7 @@
 import type { Effect } from "effect";
-import type { Result } from "@shared/result";
 import type { ProgressSink } from "./progress";
-import type { HarvestDiagnostics, SearchResultItem, SiteSnapshot } from "./types";
-import type { AiError, AppError } from "../errors/domain";
+import type { HarvestDiagnostics, SiteSnapshot } from "./types";
+import type { AiError } from "../errors/domain";
 import type { HarvestError } from "../errors/harvest";
 
 export interface ILogger {
@@ -29,85 +28,14 @@ export interface IHarvester {
   capture(url: string, onProgress?: ProgressSink): Effect.Effect<Captured, HarvestError>;
 }
 
-export interface IAIService {
-  /**
-   * Generates vector embeddings for a given string of text.
-   */
-  generateEmbedding(text: string): Promise<Result<number[], AiError>>;
-
-  /**
-   * The top of a screenshot as a vector in the image model's space (unit length).
-   */
-  embedImage(imagePath: string): Promise<Result<number[], AiError>>;
-
-  /**
-   * A sentence as a vector in the same space as embedImage, so the two can be compared.
-   */
-  embedTextForImages(text: string): Promise<Result<number[], AiError>>;
-
-  /**
-   * Classifies an image based on predefined design labels.
-   */
-  classifyImage(
-    imagePath: string,
-    threshold?: number,
-  ): Promise<Result<string[], AiError>>;
-}
-
-export type NotifyPayload =
-  | { readonly type: "STATUS"; readonly message: string }
-  | { readonly type: "PERCENT"; readonly value: number }
-  | { readonly type: "SUCCESS"; readonly siteId: string }
-  | { readonly type: "ERROR"; readonly message: string };
-
-export interface INotifier {
-  notify(
-    jobId: string,
-    payload: NotifyPayload,
-  ): Promise<Result<void, AppError>>;
-}
-
-export interface ISiteRepository {
-  save(
-    data: SiteSnapshot & {
-      readonly embedding: number[];
-      readonly designDescription: string;
-      readonly visualStyleTags: readonly string[];
-    },
-  ): Promise<
-    Result<
-      void,
-      {
-        readonly type: "DatabaseError";
-        readonly operation: string;
-        readonly cause: unknown;
-      }
-    >
-  >;
-
-  searchByVector(
-    vector: number[],
-    threshold: number,
-    limit: number,
-  ): Promise<
-    Result<
-      SearchResultItem[],
-      {
-        readonly type: "DatabaseError";
-        readonly operation: string;
-        readonly cause: unknown;
-      }
-    >
-  >;
-}
-
-export interface IQueuePublisher {
-  enqueueCapture(
-    url: string,
-  ): Promise<
-    Result<
-      { readonly jobId: string },
-      { readonly type: "QueueError"; readonly cause: unknown }
-    >
-  >;
+/** The models, as the rest of the program sees them. */
+export interface IModels {
+  /** Loads the models if needed; false when they cannot be loaded now. */
+  readonly ready: Effect.Effect<boolean>;
+  readonly embedText: (text: string) => Effect.Effect<number[], AiError>;
+  /** A sentence as a vector in the same space as embedImage, so the two can be compared. */
+  readonly embedForImages: (text: string) => Effect.Effect<number[], AiError>;
+  /** The top of a screenshot as a vector in the image model's space (unit length). */
+  readonly embedImage: (imagePath: string) => Effect.Effect<number[], AiError>;
+  readonly classifyImage: (imagePath: string, threshold?: number) => Effect.Effect<string[], AiError>;
 }

@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { Cause, Context, Effect, Exit, FiberMap, Queue, Scope } from "effect";
 import type { ILogger } from "@core/domain/ports";
 import type { CaptureProgress, ProgressSink } from "@core/domain/progress";
+import type { DatabaseError } from "@core/errors/domain";
 import { createJobStore, type Job, type JobState, type Settings } from "./job-store";
 
 export type { Job, JobState, Settings } from "./job-store";
@@ -52,7 +53,7 @@ export interface CaptureQueueOptions {
   /** Steps and live frames of a running job. */
   readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
   /** A job given up on at startup, because it was running at two unclean stops. */
-  readonly onInterrupted: (job: Job) => void;
+  readonly onInterrupted: (job: Job) => Effect.Effect<void, DatabaseError>;
   readonly logger: ILogger;
 }
 
@@ -67,50 +68,49 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     const settings = () => store.settings({ paused: false, pages: options.defaultPages, perSite: 1 });
     const emit = (job: Job, event: Omit<JobEvent, "jobId" | "url">) => onEvent({ jobId: job.id, url: job.url, ...event });
 
-    for (const job of store.recover()) options.onInterrupted(job);
+    // inside the queue a database error is a defect: the scheduler logs it and carries on
+    for (const job of yield* Effect.orDie(store.recover())) yield* Effect.orDie(options.onInterrupted(job));
 
     // added first, so it runs last: a job whose fiber was closed before it could start is released too
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        for (const job of store.open()) if (job.state === "running") store.release(job.id);
-      }),
+      Effect.gen(function* () {
+        for (const job of yield* store.open()) if (job.state === "running") yield* store.release(job.id);
+      }).pipe(Effect.orDie),
     );
     const running = yield* FiberMap.make<string>();
     const wake = yield* Queue.sliding<void>(1);
     const poke = () => void Queue.offerUnsafe(wake, undefined);
     const cancelling = new Set<string>();
 
-    const record = (job: Job, outcome: JobOutcome) => {
-      const state = outcome.kind === "capture" ? "done" : outcome.kind === "unchanged" ? "unchanged" : "failed";
-      store.finish(job.id, state);
-      emit(job, {
-        state,
-        ...(outcome.kind === "failure" ? { failureId: outcome.id } : { captureId: outcome.id }),
-        ...(outcome.kind === "unchanged" ? { capturedAt: outcome.capturedAt } : {}),
+    const record = (job: Job, outcome: JobOutcome) =>
+      Effect.gen(function* () {
+        const state = outcome.kind === "capture" ? "done" : outcome.kind === "unchanged" ? "unchanged" : "failed";
+        yield* store.finish(job.id, state);
+        emit(job, {
+          state,
+          ...(outcome.kind === "failure" ? { failureId: outcome.id } : { captureId: outcome.id }),
+          ...(outcome.kind === "unchanged" ? { capturedAt: outcome.capturedAt } : {}),
+        });
       });
-    };
-    const cancelled = (job: Job) => {
-      store.finish(job.id, "cancelled");
-      emit(job, { state: "cancelled" });
-    };
+    const cancelled = (job: Job) => Effect.map(store.finish(job.id, "cancelled"), () => emit(job, { state: "cancelled" }));
 
     const runJob = (job: Job) => {
       let stored: JobOutcome | undefined;
       return Effect.suspend(() => run(job.url, (progress) => onProgress?.(job.id, progress), (outcome) => void (stored = outcome))).pipe(
         Effect.onExit((exit) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
             const outcome = Exit.isSuccess(exit) ? exit.value : stored;
             if (outcome) {
               cancelling.delete(job.id);
-              return record(job, outcome);
+              return yield* record(job, outcome);
             }
             if (Exit.isSuccess(exit)) return;
-            if (Cause.hasInterrupts(exit.cause)) return cancelling.delete(job.id) ? cancelled(job) : store.release(job.id);
+            if (Cause.hasInterrupts(exit.cause)) return yield* cancelling.delete(job.id) ? cancelled(job) : store.release(job.id);
             // run() reports its own failures as outcomes; reaching here is a bug worth seeing
             logger.error("Capture job crashed", { url: job.url, cause: Cause.pretty(exit.cause) });
-            store.finish(job.id, "failed");
+            yield* store.finish(job.id, "failed");
             emit(job, { state: "failed" });
-          }),
+          }).pipe(Effect.orDie),
         ),
         Effect.catchCause(() => Effect.void),
       );
@@ -118,9 +118,9 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
 
     const fill = Effect.gen(function* () {
       for (;;) {
-        const { paused, pages, perSite } = settings();
+        const { paused, pages, perSite } = yield* settings();
         if (paused || (yield* FiberMap.size(running)) >= pages) return;
-        const job = store.claim(perSite);
+        const job = yield* store.claim(perSite);
         if (!job) return;
         emit(job, { state: "running" });
         const fiber = yield* FiberMap.run(running, job.id, runJob(job));
@@ -137,22 +137,25 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     yield* Effect.forkScoped(Effect.forever(Queue.take(wake).pipe(Effect.andThen(schedule))));
     poke();
 
-    const status = Effect.sync((): QueueStatus => ({ ...settings(), counts: store.counts() }));
+    const status = Effect.gen(function* (): Effect.fn.Return<QueueStatus, DatabaseError> {
+      return { ...(yield* settings()), counts: yield* store.counts() };
+    }).pipe(Effect.orDie);
 
     return {
       enqueue: (urls) =>
-        Effect.sync(() => {
-          const jobs = urls.map((url) => {
-            const { job, created } = store.add(url);
+        Effect.gen(function* () {
+          const jobs: { jobId: string; url: string }[] = [];
+          for (const url of urls) {
+            const { job, created } = yield* store.add(url);
             if (created) emit(job, { state: "queued" });
-            return { jobId: job.id, url: job.url };
-          });
+            jobs.push({ jobId: job.id, url: job.url });
+          }
           poke();
           return jobs;
-        }),
+        }).pipe(Effect.orDie),
       cancel: (jobId) =>
         Effect.gen(function* () {
-          const job = store.open().find((j) => j.id === jobId);
+          const job = (yield* store.open()).find((j) => j.id === jobId);
           if (!job) return false;
           if (job.state === "running") {
             cancelling.add(jobId);
@@ -160,22 +163,25 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
             // still marked: the fiber was stopped before it started, so nothing recorded it
             if (!cancelling.delete(jobId)) return true;
           }
-          cancelled(job);
+          yield* cancelled(job);
           poke();
           return true;
-        }),
-      cancelQueued: Effect.sync(() => {
-        const jobs = store.cancelQueued();
+        }).pipe(Effect.orDie),
+      cancelQueued: Effect.gen(function* () {
+        const jobs = yield* store.cancelQueued();
         for (const job of jobs) emit(job, { state: "cancelled" });
         return jobs.length;
-      }),
+      }).pipe(Effect.orDie),
       status,
       configure: (patch) =>
-        Effect.suspend(() => {
-          store.saveSettings(patch);
+        Effect.gen(function* () {
+          yield* Effect.orDie(store.saveSettings(patch));
           poke();
-          return status;
+          return yield* status;
         }),
-      jobs: Effect.sync(() => store.open().map((j) => ({ jobId: j.id, url: j.url, state: j.state as "queued" | "running" }))),
+      jobs: store.open().pipe(
+        Effect.map((all) => all.map((j) => ({ jobId: j.id, url: j.url, state: j.state as "queued" | "running" }))),
+        Effect.orDie,
+      ),
     };
   });

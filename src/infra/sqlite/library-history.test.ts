@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import { openDatabase } from "./db";
 import { deleteCapture, getHistory, listCaptures } from "./library-queries";
@@ -24,16 +25,16 @@ describe("capture history", () => {
 
   it("lists one card per address with its version count, and every version on request", () => {
     const db = build();
-    const list = listCaptures(db);
+    const list = Effect.runSync(listCaptures(db));
     expect(list.map((c) => [c.id, c.versions])).toEqual([["b1", 1], ["a3", 3]]);
-    expect(listCaptures(db, { all: true })).toHaveLength(4);
-    const older = listCaptures(db, { ids: ["a1"] });
+    expect(Effect.runSync(listCaptures(db, { all: true }))).toHaveLength(4);
+    const older = Effect.runSync(listCaptures(db, { ids: ["a1"] }));
     expect(older[0]?.older).toBe(true);
     expect(older[0]?.versions).toBe(3);
   });
 
   it("says nothing changed when the content hash is equal, and what changed otherwise", () => {
-    const h = getHistory(build(), "a1")!;
+    const h = Effect.runSync(getHistory(build(), "a1"))!;
     expect(h.versions.map((v) => v.id)).toEqual(["a3", "a2", "a1"]);
     expect(h.versions[2]!.changes).toBeNull();
     expect(h.versions[1]!.changes!.same).toBe(true);
@@ -47,9 +48,9 @@ describe("capture history", () => {
 
   it("deletes one version and what hangs on it, leaving the others", () => {
     const db = build();
-    expect(deleteCapture(db, "a3")).toBe(true);
-    expect(deleteCapture(db, "a3")).toBe(false);
-    expect(listCaptures(db).map((c) => [c.id, c.versions])).toEqual([["b1", 1], ["a2", 2]]);
+    expect(Effect.runSync(deleteCapture(db, "a3"))).toBe(true);
+    expect(Effect.runSync(deleteCapture(db, "a3"))).toBe(false);
+    expect(Effect.runSync(listCaptures(db)).map((c) => [c.id, c.versions])).toEqual([["b1", 1], ["a2", 2]]);
     expect(db.query(`SELECT COUNT(*) AS n FROM enrichments WHERE capture_id = 'a3'`).get()).toEqual({ n: 0 });
   });
 });

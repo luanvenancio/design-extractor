@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import { openDatabase } from "@infra/sqlite/db";
 import { hybridSearch, similarAddresses, similarCaptures } from "./hybrid-search";
@@ -23,29 +24,29 @@ const seed = () => {
 
 describe("visual channel", () => {
   it("matches by look above the floor only", () => {
-    const hits = hybridSearch(seed(), { visual: { vector: [1, 0, 0], floor: 0.5 }, limit: 10 });
+    const hits = Effect.runSync(hybridSearch(seed(), { visual: { vector: [1, 0, 0], floor: 0.5 }, limit: 10 }));
     expect(hits.map((h) => h.captureId).sort()).toEqual(["a", "a-again", "near"]);
     expect(hits.every((h) => h.visualScore >= 0.5 && h.score > 0)).toBe(true);
   });
 
   it("returns nothing when no screenshot is similar enough", () => {
-    expect(hybridSearch(seed(), { visual: { vector: [0, 1, 0], floor: 0.9 }, limit: 10 })).toEqual([]);
+    expect(Effect.runSync(hybridSearch(seed(), { visual: { vector: [0, 1, 0], floor: 0.9 }, limit: 10 }))).toEqual([]);
   });
 
   it("can leave captures out", () => {
-    const hits = hybridSearch(seed(), { visual: { vector: [1, 0, 0], floor: 0.5 }, exclude: new Set(["a"]), limit: 10 });
+    const hits = Effect.runSync(hybridSearch(seed(), { visual: { vector: [1, 0, 0], floor: 0.5 }, exclude: new Set(["a"]), limit: 10 }));
     expect(hits.map((h) => h.captureId)).not.toContain("a");
   });
 });
 
 describe("similarCaptures", () => {
   it("lists the closest screenshots, never the capture itself, versions of one address included", () => {
-    const hits = similarCaptures(seed(), "a", { limit: 5, floor: 0.5 });
+    const hits = Effect.runSync(similarCaptures(seed(), "a", { limit: 5, floor: 0.5 }));
     expect(hits.map((h) => h.captureId)).toEqual(["a-again", "near"]);
   });
 
   it("is empty for a capture without an image vector", () => {
-    expect(similarCaptures(seed(), "missing", { limit: 5, floor: 0 })).toEqual([]);
+    expect(Effect.runSync(similarCaptures(seed(), "missing", { limit: 5, floor: 0 }))).toEqual([]);
   });
 });
 
@@ -67,7 +68,7 @@ describe("similarAddresses", () => {
     add("fresh", "https://fresh.example", 1, [0.9, 0.1, 0]);
     add("blocked-1", "https://b.example", 1, [1, 0, 0], "blocked");
 
-    const hits = similarAddresses(db, "seed-old", { limit: 10, floor: 0.5 });
+    const hits = Effect.runSync(similarAddresses(db, "seed-old", { limit: 10, floor: 0.5 }));
     expect(hits.map((h) => h.id)).toEqual(["other-new", "fresh"]);
     expect(hits[0]).toMatchObject({ matchedId: "other-old", older: true });
     expect(hits[1]).not.toHaveProperty("older");
