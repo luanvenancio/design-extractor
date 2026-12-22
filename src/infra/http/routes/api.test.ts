@@ -3,6 +3,7 @@ import { mkdtempSync, existsSync, writeFileSync, mkdirSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import sharp from "sharp";
+import { Effect, Scope } from "effect";
 import { makeSearchLibrary } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
 import { colorPaletteProducer, designDescriptionProducer } from "@infra/search/producers";
@@ -11,7 +12,7 @@ import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
-import { createCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
+import { makeCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import { createApi } from "./api";
 
 const hints = { articles: 0, codeBlocks: 0, priceMatches: 0, cartControls: 0, forms: 0, headings: 3, images: 5, links: 20, words: 400 };
@@ -71,13 +72,16 @@ const build = async () => {
   failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 });
 
   const events: JobEvent[] = [];
-  const queue = createCaptureQueue({
-    db,
-    concurrency: 2,
-    run: async (url) => ({ kind: "failure", id: `f-${url}` }),
-    onEvent: (e) => events.push(e),
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
-  });
+  const queue = Effect.runSync(
+    makeCaptureQueue({
+      db,
+      defaultPages: 2,
+      run: (url) => Effect.succeed({ kind: "failure" as const, id: `f-${url}` }),
+      onEvent: (e) => events.push(e),
+      onInterrupted: () => {},
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+    }).pipe(Scope.provide(Scope.makeUnsafe())),
+  );
   const library: Library = {
     db,
     blobs,

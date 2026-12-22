@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { Hono } from "hono";
 import { z } from "zod";
 import { PAGE_TYPES } from "@core/domain/capture";
@@ -39,18 +40,19 @@ export const createApi = (library: Library): Hono => {
 
   // everything the canvas lays out, newest first; no pixels. One capture per address (its newest);
   // ?all=1 returns every version, ?ids=a,b only those captures (the older versions a search found).
-  api.get("/captures", (c) => {
+  api.get("/captures", async (c) => {
     const ids = c.req.query("ids");
     const captures = listCaptures(library.db, { all: c.req.query("all") === "1", ids: ids ? ids.split(",").filter(Boolean).slice(0, 500) : undefined });
     const failures = library.failures.list().map(toCanvasFailure);
     const data = [...captures, ...(ids ? [] : failures)].sort(
       (a, b) => (b.kind === "capture" ? b.capturedAt : b.attemptedAt) - (a.kind === "capture" ? a.capturedAt : a.attemptedAt),
     );
-    return c.json({ meta: { count: data.length, pending: library.queue.pending() }, data });
+    const { counts } = await Effect.runPromise(library.queue.status);
+    return c.json({ meta: { count: data.length, pending: counts.queued + counts.running }, data });
   });
 
   // captures still being made, for a page opened while they run
-  api.get("/jobs", (c) => c.json({ data: library.queue.jobs() }));
+  api.get("/jobs", async (c) => c.json({ data: await Effect.runPromise(library.queue.jobs) }));
 
   api.get("/captures/:id", (c) => {
     const detail = getCaptureDetail(library.db, c.req.param("id"));
@@ -143,7 +145,7 @@ export const createApi = (library: Library): Hono => {
     const open = urls.filter((u) => !capped.includes(u));
     if (!open.length) return c.json({ error: limitText(), capped, rejected }, 409);
 
-    const jobs = library.queue.enqueue(open);
+    const jobs = await Effect.runPromise(library.queue.enqueue(open));
     return c.json({ jobs, rejected, capped }, 202);
   });
 
@@ -169,19 +171,19 @@ export const createApi = (library: Library): Hono => {
   });
 
   // a new capture of the same address; the stored one is an original and stays
-  api.post("/captures/:id/recapture", (c) => {
+  api.post("/captures/:id/recapture", async (c) => {
     const detail = getCaptureDetail(library.db, c.req.param("id"));
     if (!detail) return c.json({ error: "Capture not found" }, 404);
     if (versionCount(library.db, detail.url) >= MAX_VERSIONS) return c.json({ error: limitText() }, 409);
-    return c.json({ jobs: library.queue.enqueue([detail.urlRaw]) }, 202);
+    return c.json({ jobs: await Effect.runPromise(library.queue.enqueue([detail.urlRaw])) }, 202);
   });
 
   // try a failed address again; the failure is replaced by the new attempt's outcome
-  api.post("/failures/:id/retry", (c) => {
+  api.post("/failures/:id/retry", async (c) => {
     const failure = library.failures.get(c.req.param("id"));
     if (!failure) return c.json({ error: "Failure not found" }, 404);
     library.failures.remove(failure.id);
-    return c.json({ jobs: library.queue.enqueue([failure.urlRaw]) }, 202);
+    return c.json({ jobs: await Effect.runPromise(library.queue.enqueue([failure.urlRaw])) }, 202);
   });
 
   api.delete("/failures/:id", (c) =>

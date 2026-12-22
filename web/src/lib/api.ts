@@ -159,7 +159,7 @@ export const removeFailure = async (id: string) => {
   if (!res.ok && res.status !== 404) throw new Error(`The library answered ${res.status}`)
 }
 
-export type JobState = "queued" | "running" | "done" | "failed" | "unchanged"
+export type JobState = "queued" | "running" | "done" | "failed" | "unchanged" | "cancelled"
 /** A capture being made. `done` and `failed` stay until the card has played its last moment. */
 export type Job = { id: string; url: string; state: JobState; captureId?: string; failureId?: string; capturedAt?: number }
 
@@ -283,6 +283,12 @@ export function useLibrary() {
         const msg = JSON.parse(m.data as string) as JobMsg | ProgressMsg
         if (msg.type === "frame" || msg.type === "progress") return remember(msg)
         if (msg.type !== "job") return
+        // a cancelled job leaves nothing: its card goes at once
+        if (msg.state === "cancelled") {
+          latest.delete(msg.jobId)
+          setJobs((all) => all.filter((j) => j.id !== msg.jobId))
+          return soon()
+        }
         upsert({ id: msg.jobId, url: msg.url, state: msg.state, ...(msg.captureId ? { captureId: msg.captureId } : {}), ...(msg.failureId ? { failureId: msg.failureId } : {}), ...(msg.capturedAt ? { capturedAt: msg.capturedAt } : {}) })
         if (msg.state === "done" || msg.state === "failed") soon()
       }

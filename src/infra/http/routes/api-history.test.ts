@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { describe, expect, it } from "bun:test";
 import type { Library } from "@infra/composition-root";
 import { openDatabase } from "@infra/sqlite/db";
@@ -13,7 +14,7 @@ const build = () => {
   const library = {
     db,
     failures: createFailureRepository(db),
-    queue: { enqueue: (urls: string[]) => urls.map((url) => (queued.push(url), { jobId: `j-${queued.length}`, url })), pending: () => 0, jobs: () => [] },
+    queue: { enqueue: (urls: string[]) => Effect.sync(() => urls.map((url) => (queued.push(url), { jobId: `j-${queued.length}`, url }))), status: Effect.succeed({ counts: { queued: 0, running: 0 } }) },
   } as unknown as Library;
   return { api: createApi(library), db, insert, queued };
 };

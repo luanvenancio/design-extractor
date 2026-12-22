@@ -1,5 +1,6 @@
 import { mkdirSync } from "fs";
 import path from "path";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import type { Env } from "@config/env";
 import type { IAIService, ILogger } from "@core/domain/ports";
 import type { CaptureProgress } from "@core/domain/progress";
@@ -8,7 +9,7 @@ import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-librar
 import { createSubprocessHarvester } from "@infra/external/subprocess-harvester";
 import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
 import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
-import { createCaptureQueue, takeInterruptedJobs, type JobEvent } from "@infra/queue/in-process-queue";
+import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import {
   colorPaletteProducer,
   designDescriptionProducer,
@@ -29,7 +30,7 @@ export interface Library {
   readonly db: ReturnType<typeof openDatabase>;
   readonly blobs: ReturnType<typeof createFileBlobStore>;
   readonly failures: ReturnType<typeof createFailureRepository>;
-  readonly queue: ReturnType<typeof createCaptureQueue>;
+  readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearchLibrary>;
   readonly derivedDir: string;
   readonly shutdown: () => Promise<void>;
@@ -94,27 +95,36 @@ export const createLibrary = (
     logger,
   });
 
-  // jobs that a previous run accepted and never finished are reported, not dropped
-  for (const job of takeInterruptedJobs(db)) {
-    failures.save({
-      url: job.url,
-      urlRaw: job.url,
-      attemptedAt: job.createdAt,
-      durationMs: 0,
-      errorType: "Interrupted",
-      cause: "The server stopped before this capture finished",
-      attempts: 0,
-    });
-  }
-
-  const queue = createCaptureQueue({
-    db,
-    concurrency: env.CAPTURE_CONCURRENCY,
-    run: (url, _jobId, progress) => captureSite(url, progress),
-    onEvent: options.onJobEvent,
-    ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-    logger,
-  });
+  // the queue starts the jobs an earlier run left, and stops with the runtime
+  const runtime = ManagedRuntime.make(
+    Layer.effect(
+      CaptureQueueService,
+      makeCaptureQueue({
+        db,
+        defaultPages: env.CAPTURE_CONCURRENCY,
+        run: (url, progress) => Effect.promise(() => captureSite(url, progress)),
+        onEvent: options.onJobEvent,
+        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+        // a job given up on is reported, not dropped
+        onInterrupted: (job) =>
+          void failures.save({
+            url: job.url,
+            urlRaw: job.url,
+            attemptedAt: job.createdAt,
+            durationMs: 0,
+            errorType: "Interrupted",
+            cause: "The server stopped before this capture finished",
+            attempts: job.attempts,
+          }),
+        logger,
+      }),
+    ),
+  );
+  const queue = runtime.runSync(
+    Effect.gen(function* () {
+      return yield* CaptureQueueService;
+    }),
+  );
 
   const search = makeSearchLibrary({
     db,
@@ -143,6 +153,7 @@ export const createLibrary = (
     search,
     derivedDir,
     shutdown: async () => {
+      await runtime.dispose();
       await harvester.close();
       db.close();
     },
