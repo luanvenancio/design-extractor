@@ -83,7 +83,7 @@ const build = async () => {
       defaultPages: 2,
       run: (url) => Effect.succeed({ kind: "failure" as const, id: `f-${url}` }),
       onEvent: (e) => events.push(e),
-      onInterrupted: () => {},
+      onInterrupted: () => Effect.void,
       logger: { info() {}, warn() {}, error() {}, debug() {} },
     }).pipe(Scope.provide(Scope.makeUnsafe())),
   );

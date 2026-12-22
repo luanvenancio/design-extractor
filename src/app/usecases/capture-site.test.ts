@@ -140,7 +140,7 @@ describe("capture use case", () => {
       harvester: { capture: () => Effect.sync(() => (asked = true)).pipe(Effect.andThen(Deferred.await(answer))) },
     });
     const queue = await Effect.runPromise(
-      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => {}, logger: silent }).pipe(Scope.provide(scope)),
+      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => Effect.void, logger: silent }).pipe(Scope.provide(scope)),
     );
     await Effect.runPromise(queue.enqueue([URL_A]));
     await until(() => asked);

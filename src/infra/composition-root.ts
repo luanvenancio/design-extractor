@@ -102,7 +102,7 @@ export const createLibrary = (
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
           // a job given up on is reported, not dropped
           onInterrupted: (job) =>
-            Effect.runSync(failures.save({
+            Effect.asVoid(failures.save({
               url: job.url,
               urlRaw: job.url,
               attemptedAt: job.createdAt,
