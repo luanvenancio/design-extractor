@@ -81,6 +81,17 @@ export const makeCaptureSite =
         }
       };
 
+      /** A redirect to a saved page stores no capture, so the address is noted or it would be offered for ever. */
+      const keepAddress = (captureId: string, address: string) => {
+        const asked = normalizeUrl(url) ?? url;
+        if (asked === address) return;
+        try {
+          db.run(`INSERT OR REPLACE INTO seen_addresses (url, capture_id) VALUES (?, ?)`, [asked, captureId]);
+        } catch (cause) {
+          logger.warn("The requested address could not be saved", { id: captureId, cause: String(cause) });
+        }
+      };
+
       /** The new capture, from the database row to the search index. Never half done. */
       const keep = ({ snapshot, paths, diagnostics }: Captured, status: CaptureStatus, reasons: readonly string[], embedding: number[] | null) =>
         Effect.uninterruptible(
@@ -169,6 +180,7 @@ export const makeCaptureSite =
             if (!verdict.considerable) {
               // the page was visited all the same: its menu is the newest one known
               keepLinks(prior.id, snapshot.links);
+              keepAddress(prior.id, address);
               logger.info("Capture not kept: not different enough from the newest version", { url: address, newest: prior.id });
               return done({ kind: "unchanged", id: prior.id, capturedAt: prior.capturedAt });
             }

@@ -5,24 +5,27 @@ import { normalizeUrl } from "./url";
 const MAX_CANDIDATES = 12;
 /** Best first; a page that is none of these comes after all of them. */
 const KINDS = ["pricing", "docs", "blog", "changelog", "about", "customers", "features"].map((kind) => new RegExp(`\\b${kind}\\b`, "i"));
-const FILE = /\.(pdf|zip|dmg|exe|png|jpg)$/i;
+const FILE = /\.(pdf|zip|dmg|exe|png|jpe?g|svg|webp|gif|mp4)$/i;
 /** Sign-in, sign-up and legal pages say little about a site's design. */
-const NOT_OFFERED = /login|log-in|signin|sign-in|sign ?up|register|privacy|terms|cookie|legal/i;
+/** Whole words only: "designing" and "blog-index" are not sign-in pages. */
+const NOT_OFFERED = /(?<![a-z])((sign|log)[-_ ]?(in|up)|register|privacy|terms|cookies?|legal)(?![a-z])/i;
+/** An address stored as https is the same page as the menu's http link to it, and the reverse. */
+const schemeless = (url: string) => url.replace(/^https?:/, "");
 
 /** The pages worth offering out of a page's menu links: same site, not the page itself, not already `taken`. */
 export const pageCandidates = (pageUrl: string, links: readonly PageLink[], taken: ReadonlySet<string>): { url: string; label: string }[] => {
   const site = siteKey(pageUrl);
-  const seen = new Set([...taken, normalizeUrl(pageUrl) ?? pageUrl]);
+  const seen = new Set([...taken, normalizeUrl(pageUrl) ?? pageUrl].map(schemeless));
   const found: { url: string; label: string; rank: number }[] = [];
   for (const { href, text } of links) {
     // checked before normalising, which would read "mailto:a@b.c" as a bare host
     if (!URL.canParse(href) || !/^https?:$/.test(new URL(href).protocol)) continue;
     const url = normalizeUrl(href);
-    if (!url || seen.has(url) || siteKey(url) !== site) continue;
+    if (!url || seen.has(schemeless(url)) || siteKey(url) !== site) continue;
     const { hostname, pathname } = new URL(url);
     const words = text.replace(/\s+/g, " ").trim();
     if (FILE.test(pathname) || NOT_OFFERED.test(pathname) || NOT_OFFERED.test(words)) continue;
-    seen.add(url);
+    seen.add(schemeless(url));
     const subdomain = hostname.endsWith(`.${site}`) ? hostname.slice(0, -site.length - 1) : "";
     const kind = KINDS.findIndex((k) => [pathname, subdomain, words].some((part) => k.test(part)));
     found.push({ url, label: words || pathname, rank: kind < 0 ? KINDS.length : kind });

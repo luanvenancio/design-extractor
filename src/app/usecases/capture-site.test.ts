@@ -11,7 +11,7 @@ import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { contentHashOf, createCaptureRepository, type CaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
-import { deleteCapture } from "@infra/sqlite/library-queries";
+import { deleteCapture, getSitePages } from "@infra/sqlite/library-queries";
 import { readLinks } from "@infra/sqlite/site-links";
 import { makeCaptureSite } from "./capture-site.usecase";
 
@@ -206,6 +206,36 @@ describe("capture use case", () => {
     await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) })(URL_A));
     deleteCapture(t.db, "cap-1");
     expect([readLinks(t.db, "cap-1"), t.count("site_links")]).toEqual([null, 0]);
+  });
+
+  it("stops offering an address that led to an unchanged saved page, until that capture is deleted", async () => {
+    const t = await build();
+    const old = "https://a.example/old";
+    const site = makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", [{ href: old, text: "Old" }]) });
+    await Effect.runPromise(site(URL_A));
+    const offered = () => getSitePages(t.db, "cap-1", [])!.candidates.map((c) => c.url);
+    expect(offered()).toEqual([old]);
+    expect((await Effect.runPromise(site(`${old}/`))).kind).toBe("unchanged");
+    expect(offered()).toEqual([]);
+    deleteCapture(t.db, "cap-1");
+    expect(t.count("seen_addresses")).toBe(0);
+  });
+
+  it("remembers no address that is the stored one", async () => {
+    const t = await build();
+    const site = makeCaptureSite(t.deps);
+    await Effect.runPromise(site(URL_A));
+    await Effect.runPromise(site("https://www.a.example"));
+    expect(t.count("seen_addresses")).toBe(0);
+  });
+
+  it("does not fail a capture when the address cannot be remembered", async () => {
+    const t = await build();
+    const site = makeCaptureSite(t.deps);
+    await Effect.runPromise(site(URL_A));
+    t.db.run("DROP TABLE seen_addresses");
+    expect((await Effect.runPromise(site("https://a.example/old"))).kind).toBe("unchanged");
+    expect(t.count("capture_failures")).toBe(0);
   });
 
   it("leaves the links out of the content hash", async () => {

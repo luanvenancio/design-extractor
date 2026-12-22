@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS site_links (
   found_at   INTEGER NOT NULL
 );
 
+-- Addresses that were asked for and led to a page already saved, unchanged: nothing else records them.
+CREATE TABLE IF NOT EXISTS seen_addresses (
+  url        TEXT PRIMARY KEY,
+  capture_id TEXT NOT NULL
+);
+
 -- Everything below this line is a disposable index. Dropping and
 -- rebuilding these four objects from "enrichments" must always be safe.
 

@@ -177,7 +177,9 @@ export const getSitePages = (db: Database, id: string, waiting: readonly string[
   const links = readLinks(db, id);
   // an address is also taken by the one that was asked for, when the page answered from another
   const stored = db.query(`SELECT url, url_raw FROM captures`).all() as { url: string; url_raw: string }[];
-  const taken = new Set([...stored.map((c) => c.url), ...[...stored.map((c) => c.url_raw), ...waiting].map((u) => normalizeUrl(u) ?? u)]);
+  const seen = db.query(`SELECT url FROM seen_addresses`).all() as { url: string }[];
+  const asked = [...stored.map((c) => c.url_raw), ...waiting].map((u) => normalizeUrl(u) ?? u);
+  const taken = new Set([...[...stored, ...seen].map((c) => c.url), ...asked]);
   return { links: links ? ("read" as const) : ("unread" as const), saved, candidates: pageCandidates(row.url, links ?? [], taken) };
 };
 
@@ -316,7 +318,7 @@ export const deleteCapture = (db: Database, id: string): boolean =>
          AND EXISTS (SELECT 1 FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1)`,
       [id],
     );
-    for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets", "site_links"]) {
+    for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets", "site_links", "seen_addresses"]) {
       db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [id]);
     }
     return db.run(`DELETE FROM captures WHERE id = ?`, [id]).changes > 0;
