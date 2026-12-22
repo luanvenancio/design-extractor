@@ -113,6 +113,8 @@ export const makeCaptureSite =
               indexCapture(db, row.id);
             });
             done({ kind: "capture", id: row.id });
+            // inside the uninterruptible part: a job cancelled now was still saved and needs its model results
+            yield* deps.wakeModels;
             return row;
           }),
         );
@@ -162,7 +164,6 @@ export const makeCaptureSite =
           }
 
           const row = yield* keep(captured, status, reasons, embedding);
-          yield* deps.wakeModels;
           return { kind: "capture", id: row.id } as const;
         }).pipe(
           Effect.catch((error) => saveFailed(error.cause)),

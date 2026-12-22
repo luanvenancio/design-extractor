@@ -116,10 +116,13 @@ describe("capture use case", () => {
         Effect.sync(() => (saving = true)).pipe(Effect.andThen(Effect.sleep("50 millis")), Effect.andThen(t.captures.save(input))),
     };
     const settled: JobOutcome[] = [];
-    const fiber = Effect.runFork(makeCaptureSite({ ...t.deps, captures })(URL_A, undefined, (o) => settled.push(o)));
+    let woken = 0;
+    const wakeModels = Effect.sync(() => void (woken += 1));
+    const fiber = Effect.runFork(makeCaptureSite({ ...t.deps, captures, wakeModels })(URL_A, undefined, (o) => settled.push(o)));
     await until(() => saving);
     await Effect.runPromise(Fiber.interrupt(fiber));
     expect(settled).toEqual([{ kind: "capture", id: "cap-1" }]);
+    expect(woken).toBe(1);
     expect([t.count("captures"), existsSync(t.shot)]).toEqual([1, false]);
   });
 
