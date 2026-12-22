@@ -62,16 +62,19 @@ function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sti
       let end = i + 1
       while (site !== undefined && end < ids.length && group.siteOf!(ids[end]!) === site) end++
       if (end - i >= 2) {
+        // where the run's first row starts; the rows after it start there too, so they read as one block
+        let first = -1
         for (let at = i; at < end; at += cols) {
           const chunk = ids.slice(at, Math.min(at + cols, end))
           const k = chunk.length
           const top = (s: number) => Math.max(...tops.slice(s, s + k))
-          let start = memo?.map.get(chunk[0]!) ?? -1
+          let start = at === i ? (memo?.map.get(chunk[0]!) ?? -1) : first
           if (start >= 0) start = Math.min(start, cols - k)
           else {
             start = 0
             for (let s = 1; s <= cols - k; s++) if (top(s) < top(start) - 0.5) start = s
           }
+          if (at === i) first = start
           const y = top(start)
           chunk.forEach((id, j) => {
             const c = start + j

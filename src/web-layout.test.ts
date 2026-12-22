@@ -110,9 +110,34 @@ describe("a site's pages in level rows", () => {
     const first = r.get("a0")!;
     const second = r.get("a4")!;
     expect(second.y).toBeGreaterThan(first.y);
-    // the second row takes the two shortest columns, level with the lower of them
+    // the second row starts under the first row's first column, level with the lower of its two columns
     expect(colOf(second)).toBe(0);
     expect(second.y).toBe(first.y + 130 + 22);
+  });
+
+  it("starts a site's second row under its first row's first column, even where other columns are shorter", () => {
+    // 4 columns; the first cards are the tallest, so the shortest columns are on the right
+    const ids = Array.from({ length: 6 }, (_, i) => `a${i}`);
+    const r = lay(ids, (id) => 400 - Number(id.slice(1)) * 60, { total: 5 });
+    expectLevel(r, ids, 4);
+    const first = r.get("a0")!;
+    const second = r.get("a4")!;
+    expect(colOf(second)).toBe(colOf(first));
+    expect(colOf(r.get("a5")!)).toBe(colOf(first) + 1);
+    // level with the lower of the two columns it takes: under a0, the tallest
+    expect(second.y).toBe(first.y + 400 + 22);
+    expectNoOverlap(r, ids);
+  });
+
+  it("keeps a second row under the first when cards come before the site", () => {
+    const sticky: Sticky = new Map();
+    const ids = ["x1", "x2", "x3", ...Array.from({ length: 6 }, (_, i) => `a${i}`)];
+    const h = (id: string) => (id[0] === "x" ? 50 + Number(id.slice(1)) * 40 : 300 - Number(id.slice(1)) * 40);
+    const r = lay(ids, h, { total: 5 }, sticky);
+    expectLevel(r, ids.slice(3), 4);
+    expect(colOf(r.get("a4")!)).toBe(colOf(r.get("a0")!));
+    expectNoOverlap(r, ids);
+    expect([...lay(ids, h, { total: 5 }, sticky)]).toEqual([...r]);
   });
 
   it("never overlaps two cards, for 200 random heights with several sites", () => {
