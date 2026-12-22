@@ -2,6 +2,9 @@ import type { Database } from "bun:sqlite";
 import type { CaptureFailure, CaptureStatus, ColorPalettePayload, PageType, SignalsPayload } from "@core/domain/capture";
 import { failureText, reasonText } from "@core/logic/reasons";
 import { siteKey } from "@core/logic/site";
+import { pageCandidates } from "@core/logic/site-pages";
+import { normalizeUrl } from "@core/logic/url";
+import { readLinks } from "./site-links";
 
 /** One capture as the canvas needs it: enough to place and label a card, no pixels. */
 export interface CanvasCapture {
@@ -158,6 +161,24 @@ export const listCaptures = (db: Database, { all, ids }: ListOptions = {}): Canv
       )
       .all(...(ids ?? [])) as CaptureRow[]
   ).map((row) => toCanvasCapture(row, pages));
+};
+
+/**
+ * The other pages of the site capture `id` is on: the ones stored (newest capture of each address), and the ones its menu
+ * links to that are neither stored nor among the `waiting` addresses. Null when there is no such capture.
+ */
+export const getSitePages = (db: Database, id: string, waiting: readonly string[]) => {
+  const row = db.query(`SELECT url FROM captures WHERE id = ?`).get(id) as { url: string } | null;
+  if (!row) return null;
+  const site = siteKey(row.url);
+  const saved = listCaptures(db)
+    .filter((c) => c.site === site && c.url !== row.url)
+    .map((c) => ({ id: c.id, url: c.url, title: c.title }));
+  const links = readLinks(db, id);
+  // an address is also taken by the one that was asked for, when the page answered from another
+  const stored = db.query(`SELECT url, url_raw FROM captures`).all() as { url: string; url_raw: string }[];
+  const taken = new Set([...stored.map((c) => c.url), ...[...stored.map((c) => c.url_raw), ...waiting].map((u) => normalizeUrl(u) ?? u)]);
+  return { links: links ? ("read" as const) : ("unread" as const), saved, candidates: pageCandidates(row.url, links ?? [], taken) };
 };
 
 // ---------- history of one address ----------

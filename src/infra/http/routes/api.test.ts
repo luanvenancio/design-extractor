@@ -11,6 +11,7 @@ import { indexCapture, produceFor } from "@infra/search/reprocess";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
+import { saveLinks } from "@infra/sqlite/site-links";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { makeCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import { createApiHandler } from "../handlers";
@@ -97,7 +98,7 @@ const build = async () => {
     shutdown: async () => {},
   };
   /** Another capture, of any address at any time. */
-  const capture = (id: string, url: string, at: number) =>
+  const capture = (id: string, url: string, at: number, urlRaw = url) =>
     Effect.runPromise(createCaptureRepository(db, blobs).save({
       snapshot: {
         id,
@@ -107,7 +108,7 @@ const build = async () => {
         designDescription: "",
         signals: { domDepth: 1, nodeCount: 1, pageHeight: 2400, mainContentWidth: 640, typographyRatio: 1, interactiveElements: 0, dominantColors: [], headingFont: { family: null, weight: null }, bodyFont: { family: null, weight: null }, hints },
       },
-      urlRaw: url,
+      urlRaw,
       screenshotPath: shot,
       screenshotExtension: "jpg",
       screenshotSize: { width: 640, height: 2400 },
@@ -316,6 +317,41 @@ describe("api: the pages of a site", () => {
     await api.request("/captures", { method: "POST", headers, body: JSON.stringify({ urls: ["https://docs.a.example/start"] }) });
     expect(events).toMatchObject([{ state: "queued", site: "a.example" }]);
     expect(await (await api.request("/jobs")).json()).toMatchObject({ data: [{ state: "queued", site: "a.example" }] });
+  });
+});
+
+describe("api: the pages to offer", () => {
+  type Pages = { links: string; saved: unknown[]; candidates: { url: string; label: string }[] };
+
+  it("offers the menu's pages that are neither saved nor waiting, and lists the saved ones", async () => {
+    const { api, library, capture } = await build();
+    await capture("old", "https://acme.example/about", 1_600_000_000_000);
+    await capture("new", "https://acme.example/about", 1_750_000_000_000);
+    await capture("moved", "https://acme.example/docs/intro", 1_740_000_000_000, "https://www.acme.example/docs/");
+    await capture("other", "https://other.example/", 1_750_000_000_000);
+    const headers = { "content-type": "application/json" };
+    await api.request("/queue", { method: "PATCH", headers, body: JSON.stringify({ paused: true }) });
+    await api.request("/captures", { method: "POST", headers, body: JSON.stringify({ urls: ["https://www.acme.example/blog/"] }) });
+    saveLinks(
+      library.db,
+      "cap-1",
+      ["/pricing", "/about", "/docs", "/docs/intro", "/blog", "/careers"].map((p) => ({ href: `https://acme.example${p}`, text: "" })),
+    );
+
+    expect((await (await api.request("/captures/cap-1/pages")).json()) as Pages).toEqual({
+      links: "read",
+      saved: [
+        { id: "new", url: "https://acme.example/about", title: "new" },
+        { id: "moved", url: "https://acme.example/docs/intro", title: "moved" },
+      ],
+      candidates: [{ url: "https://acme.example/careers", label: "/careers" }],
+    });
+  });
+
+  it("says when the links were never read, and 404s for an unknown capture", async () => {
+    const { api } = await build();
+    expect(await (await api.request("/captures/cap-1/pages")).json()).toEqual({ links: "unread", saved: [], candidates: [] });
+    expect((await api.request("/captures/missing/pages")).status).toBe(404);
   });
 });
 

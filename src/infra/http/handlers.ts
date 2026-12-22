@@ -10,7 +10,7 @@ import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { similarAddresses } from "@infra/search/hybrid-search";
 import { indexCapture } from "@infra/search/reprocess";
-import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
+import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
   Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, NoteBody, PageTypeParam, QueueBody, RequestShape, StatusParam,
 } from "./contract";
@@ -113,6 +113,14 @@ const captureHandlers = (library: Library) =>
         Effect.sync(() => {
           const detail = getCaptureDetail(library.db, params.id);
           return detail ? json(detail) : captureNotFound();
+        }),
+      )
+      // the other pages of its site: those stored, and those its menu links to that could be captured
+      .handle("pages", ({ params }) =>
+        Effect.gen(function* () {
+          const waiting = (yield* library.queue.jobs).map((job) => job.url);
+          const pages = getSitePages(library.db, params.id, waiting);
+          return pages ? json(pages) : captureNotFound();
         }),
       )
       // every capture of this capture's address, newest first, each with what changed since the one before
