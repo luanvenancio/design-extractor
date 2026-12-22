@@ -16,8 +16,9 @@
 //  - camera flights that any input cancels
 
 import { GpuPictures } from "./gpu"
+import type { Rect } from "./layout"
 
-export type Rect = { x: number; y: number; w: number; h: number }
+export type { Rect }
 
 type Node = {
   el: HTMLElement

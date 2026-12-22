@@ -169,6 +169,15 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   const nodeIds = new Set(nodes.map((n) => n.id))
   const extras = extra.filter((c) => !nodeIds.has(c.id) && !items.some((it) => it.id === c.id))
   const byId = new Map<string, Node>([...nodes, ...extras].map((n) => [n.id, n]))
+  // a capture that plays over a card stands in for it, so it keeps that card's site and rank
+  const cardOf = (id: string) => {
+    const n = byId.get(id)!
+    return n.kind === "job" ? (overs.current.get(n.job.id) ?? n) : n
+  }
+  const siteOf = (id: string) => {
+    const c = cardOf(id)
+    return c.kind === "job" ? c.job.site : c.site
+  }
 
   {
     const present = new Set(byId.keys())
@@ -214,15 +223,6 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       }
       next = [...front, ...next]
     }
-    // a capture that plays over a card stands in for it, so it keeps that card's site and rank
-    const cardOf = (id: string) => {
-      const n = byId.get(id)!
-      return n.kind === "job" ? (overs.current.get(n.job.id) ?? n) : n
-    }
-    const siteOf = (id: string) => {
-      const c = cardOf(id)
-      return c.kind === "job" ? c.job.site : c.site
-    }
     const rankOf = (id: string) => {
       const c = cardOf(id)
       return c.kind === "job" ? pendingRank(submitted.current, c.job.id) : c.kind === "failure" ? c.attemptedAt : c.firstCapturedAt
@@ -251,7 +251,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
           const mine = ids.filter((id) => byId.get(id) && groupFor(byId.get(id)!) === g.key)
           return { key: g.key, label: g.label, ids: mine, total: mine.length }
         })
-      : [{ key: "all", label: "", ids, wide: true, total: ids.length }]
+      : [{ key: "all", label: "", ids, wide: true, total: ids.length, siteOf }]
     // search results flow into one temporary group, in columns like the rest of the canvas
     if (resultIds.length) groups.unshift({ key: "results", label: results!.label ?? queryLabel(results!.q, results!.filter), ids: resultIds })
     return computeLayout(groups, (id) => heightOf(byId.get(id)), sticky.current)
