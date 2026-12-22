@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import path from "path";
 import sharp from "sharp";
 import { Effect, Scope } from "effect";
-import { makeSearchLibrary } from "@app/usecases/search-library.usecase";
+import { makeSearch } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
 import { colorPaletteProducer, designDescriptionProducer } from "@infra/search/producers";
 import { indexCapture, produceFor } from "@infra/search/reprocess";
@@ -92,7 +92,7 @@ const build = async () => {
     blobs,
     failures,
     queue,
-    search: makeSearchLibrary({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
+    search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
     shutdown: async () => {},
   };

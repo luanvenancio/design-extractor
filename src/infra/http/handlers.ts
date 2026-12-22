@@ -1,15 +1,13 @@
-import { query as dbQuery } from "@infra/sqlite/query";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse, type HttpServerRequest } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import { STATUS_FILTERS } from "@core/domain/capture";
 import { normalizeUrl, requestedUrl } from "@core/logic/url";
 import * as brief from "@app/usecases/capture-brief";
-import { MIN_SIMILAR_SCORE } from "@app/usecases/search-library.usecase";
+import type { SearchInput } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
 import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
-import { similarAddresses } from "@infra/search/hybrid-search";
 import { indexCapture } from "@infra/search/reprocess";
 import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
@@ -37,7 +35,6 @@ const body = <S extends Schema.ConstraintDecoder<unknown>>(request: HttpServerRe
     Effect.catch(() => Effect.succeed(null)),
   );
 
-type SearchInput = Parameters<Library["search"]>[0];
 
 /** The search query, or what is wrong with it, field by field. */
 const searchQuery = (query: { q?: string; type?: string; status?: string; limit?: string }): SearchInput | Response400 => {
@@ -113,7 +110,7 @@ const captureHandlers = (library: Library) =>
           const input = searchQuery(query);
           if ("formErrors" in input) return problem("Invalid query", 400, { details: input });
           const started = performance.now();
-          const { hits, interpreted } = yield* library.search(input);
+          const { hits, interpreted } = yield* library.search.search(input);
           return json({ meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1), interpreted }, data: hits });
         }),
         ))
@@ -176,12 +173,11 @@ const captureHandlers = (library: Library) =>
       .handle("similar", ({ params, query }) =>
         orFail500(
           Effect.gen(function* () {
-          const found = yield* dbQuery("captures.exists", () => library.db.query("SELECT 1 FROM captures WHERE id = ?").get(params.id));
-          if (!found) return captureNotFound();
           const asked = Schema.decodeUnknownExit(Limit)(query.limit);
           const limit = Exit.isSuccess(asked) ? asked.value : 24;
           const started = performance.now();
-          const hits = yield* similarAddresses(library.db, params.id, { limit, floor: MIN_SIMILAR_SCORE });
+          const hits = yield* library.search.similar(params.id, limit);
+          if (!hits) return captureNotFound();
           return json({
             meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1) },
             data: hits.map(({ score, ...h }) => ({ ...h, kind: "capture" as const, score: +score.toFixed(4) })),

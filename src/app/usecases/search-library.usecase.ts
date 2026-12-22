@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import type { DatabaseError } from "@core/errors/domain";
 import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
@@ -6,7 +6,7 @@ import { STATUS_FILTERS, type PageType, type StatusFilter } from "@core/domain/c
 import { toFtsQuery } from "@core/logic/search-query";
 import { fontWords } from "@infra/search/index-words";
 import { collapseByAddress } from "@infra/search/collapse-by-address";
-import { facetCandidates, hybridSearch } from "@infra/search/hybrid-search";
+import { facetCandidates, hybridSearch, similarAddresses } from "@infra/search/hybrid-search";
 import { interpretQuery, knownFontWords, type InterpretedQuery } from "@infra/search/interpret-query";
 import { matchPalette } from "@infra/search/palette-match";
 import { captureStatuses, filterCaptureIds } from "@infra/sqlite/library-queries";
@@ -236,3 +236,18 @@ export const makeSearchLibrary = (deps: Deps) => {
       return { ...outcome, hits: collapsed.slice(0, input.limit) };
     });
 };
+
+export type SimilarHit = ReturnType<typeof similarAddresses> extends Effect.Effect<(infer Hit)[], unknown> ? Hit : never;
+
+/** Search as the rest of the program sees it: by words, and "more like this". */
+export const makeSearch = (deps: Deps) => ({
+  search: makeSearchLibrary(deps),
+  /** Addresses whose screenshot looks closest to this capture's; null when there is no such capture. */
+  similar: (id: string, limit: number): Effect.Effect<SimilarHit[] | null, DatabaseError> =>
+    Effect.gen(function* () {
+      const found = yield* query("captures.exists", () => deps.db.query("SELECT 1 FROM captures WHERE id = ?").get(id));
+      return found ? yield* similarAddresses(deps.db, id, { limit, floor: MIN_SIMILAR_SCORE }) : null;
+    }),
+});
+
+export class Search extends Context.Service<Search, ReturnType<typeof makeSearch>>()("design-extractor/Search") {}

@@ -7,9 +7,9 @@ import type { IHarvester, ILogger } from "@core/domain/ports";
 import type { AiError } from "@core/errors/domain";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
-import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-library.usecase";
+import { MIN_VISUAL_SCORE, Search, makeSearch } from "@app/usecases/search-library.usecase";
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
-import { makeModels } from "@infra/external/models";
+import { Models, makeModels } from "@infra/external/models";
 import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
 import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
@@ -30,16 +30,21 @@ import { createFailureRepository } from "@infra/sqlite/failure-repository";
 const DEFAULT_MIN_VECTOR_SCORE = 0.3;
 
 class Harvester extends Context.Service<Harvester, IHarvester>()("design-extractor/Harvester") {}
+/** The library's database, open for as long as anything that uses it. */
+class Database extends Context.Service<Database, ReturnType<typeof openDatabase>>()("design-extractor/Database") {}
 
 export interface Library {
   readonly db: ReturnType<typeof openDatabase>;
   readonly blobs: ReturnType<typeof createFileBlobStore>;
   readonly failures: ReturnType<typeof createFailureRepository>;
   readonly queue: CaptureQueue;
-  readonly search: ReturnType<typeof makeSearchLibrary>;
+  readonly search: ReturnType<typeof makeSearch>;
   readonly derivedDir: string;
   readonly shutdown: () => Promise<void>;
 }
+
+/** A vector for the callers that can do without: null when the model cannot give one. */
+const orNothing = (vector: Effect.Effect<number[], AiError>) => Effect.orElseSucceed(vector, () => null);
 
 /**
  * Everything the server needs, wired once. The library is one folder
@@ -61,48 +66,67 @@ export const createLibrary = (
   const derivedDir = path.join(dataDir, "derived");
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(derivedDir, { recursive: true });
-
-  const db = openDatabase(path.join(dataDir, "library.db"));
   const blobs = createFileBlobStore(path.join(dataDir, "blobs"));
-  const failures = createFailureRepository(db);
-  const captures = createCaptureRepository(db, blobs);
 
-  const models = Effect.runSync(makeModels({ logger }));
-  /** A vector for the callers that can do without: null when the model cannot give one. */
-  const orNothing = (vector: Effect.Effect<number[], AiError>) => Effect.orElseSucceed(vector, () => null);
-  const modelProducers = Effect.map(models.ready, (ready) =>
-    ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : [],
+  const databaseLayer = Layer.effect(
+    Database,
+    Effect.acquireRelease(
+      Effect.sync(() => openDatabase(path.join(dataDir, "library.db"))),
+      (db) => Effect.sync(() => db.close()),
+    ),
   );
-
-  const captureSiteDeps = {
-    db,
-    captures,
-    failures,
-    quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
-    embedVisual: (screenshotPath: string) => orNothing(models.embedImage(screenshotPath)),
-    warmCards: (asset: string) => warmCardPictures(blobs, derivedDir, asset),
-    logger,
-  };
-
+  const modelsLayer = Layer.effect(Models, makeModels({ logger }));
   // the browser runs in a Node child process, started on the first capture
   const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir, logger })).pipe(Layer.provide(BunServices.layer));
 
+  const searchLayer = Layer.effect(
+    Search,
+    Effect.gen(function* () {
+      const db = yield* Database;
+      const models = yield* Models;
+      return makeSearch({
+        db,
+        failures: createFailureRepository(db),
+        minVectorScore: DEFAULT_MIN_VECTOR_SCORE,
+        minVisualScore: MIN_VISUAL_SCORE,
+        embedVisual: (text) => orNothing(models.embedForImages(text)),
+        embed: (text) => orNothing(models.embedText(text)),
+      });
+    }),
+  );
+
   // the queue starts the jobs an earlier run left, and stops with the runtime
-  const runtime = ManagedRuntime.make(
-    Layer.effect(
-      CaptureQueueService,
-      Effect.gen(function* () {
-        const worker = yield* makeModelWorker({ db, producers: modelProducers, logger });
-        const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester, wakeModels: worker.wake });
-        return yield* makeCaptureQueue({
-          db,
-          defaultPages: env.CAPTURE_CONCURRENCY,
-          run: captureSite,
-          onEvent: options.onJobEvent,
-          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-          // a job given up on is reported, not dropped
-          onInterrupted: (job) =>
-            Effect.asVoid(failures.save({
+  const queueLayer = Layer.effect(
+    CaptureQueueService,
+    Effect.gen(function* () {
+      const db = yield* Database;
+      const models = yield* Models;
+      const failures = createFailureRepository(db);
+      const modelProducers = Effect.map(models.ready, (ready) =>
+        ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : [],
+      );
+      const worker = yield* makeModelWorker({ db, producers: modelProducers, logger });
+      const captureSite = makeCaptureSite({
+        db,
+        captures: createCaptureRepository(db, blobs),
+        failures,
+        quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
+        embedVisual: (screenshotPath) => orNothing(models.embedImage(screenshotPath)),
+        warmCards: (asset) => warmCardPictures(blobs, derivedDir, asset),
+        logger,
+        harvester: yield* Harvester,
+        wakeModels: worker.wake,
+      });
+      return yield* makeCaptureQueue({
+        db,
+        defaultPages: env.CAPTURE_CONCURRENCY,
+        run: captureSite,
+        onEvent: options.onJobEvent,
+        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+        // a job given up on is reported, not dropped
+        onInterrupted: (job) =>
+          Effect.asVoid(
+            failures.save({
               url: job.url,
               urlRaw: job.url,
               attemptedAt: job.createdAt,
@@ -110,38 +134,32 @@ export const createLibrary = (
               errorType: "Interrupted",
               cause: "The server stopped before this capture finished",
               attempts: job.attempts,
-            })),
-          logger,
-        });
-      }),
-    ).pipe(Layer.provide(harvesterLayer)),
-  );
-  const queue = runtime.runSync(
-    Effect.gen(function* () {
-      return yield* CaptureQueueService;
+            }),
+          ),
+        logger,
+      });
     }),
   );
 
-  const search = makeSearchLibrary({
-    db,
-    failures,
-    minVectorScore: DEFAULT_MIN_VECTOR_SCORE,
-    minVisualScore: MIN_VISUAL_SCORE,
-    embedVisual: (text) => orNothing(models.embedForImages(text)),
-    embed: (text) => orNothing(models.embedText(text)),
-  });
+  // each layer is built after the ones it is provided with and released before them: queue, runner, database
+  const runtime = ManagedRuntime.make(
+    Layer.mergeAll(queueLayer, searchLayer).pipe(
+      Layer.provide(modelsLayer),
+      Layer.provide(harvesterLayer),
+      Layer.provideMerge(databaseLayer),
+    ),
+  );
+  const services = runtime.runSync(
+    Effect.gen(function* () {
+      return { db: yield* Database, queue: yield* CaptureQueueService, search: yield* Search };
+    }),
+  );
 
   return {
-    db,
+    ...services,
     blobs,
-    failures,
-    queue,
-    search,
+    failures: createFailureRepository(services.db),
     derivedDir,
-    shutdown: async () => {
-      // the queue stops first, then the runner it was using
-      await runtime.dispose();
-      db.close();
-    },
+    shutdown: () => runtime.dispose(),
   };
 };
