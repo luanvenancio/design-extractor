@@ -1,6 +1,6 @@
 # Several pages of a site
 
-Status: draft, one question open (see "Open").
+Status: written, waiting for approval.
 
 ## Why
 
@@ -50,11 +50,13 @@ Decided by the user unless marked "(call)".
 - Ticked pages are ordinary capture jobs: same queue, progress, pause, cancel, failures and retry.
 
 ### Canvas
-- Pages of one site sit side by side, as neighbours.
+- Pages of one site sit side by side, **level**: they start at the same height in adjacent columns. The user accepts the empty space this leaves above the shorter columns.
+- (call) A site with more pages than there are columns continues in further level rows. So does a site in a narrow group (results are exempt).
+- (call) Cards after a site are placed below its pages, not into the space above them.
+- (call) A new page that needs the site to move takes the rest of the site with it, gliding as other cards do.
 - (call) A new page lands after the last card of its site. Captures, running jobs and failures of a site stay together.
 - (call) Pages already saved are grouped too, so some cards move once.
 - (call) Group by page type, when on, wins over keeping a site together.
-- See "Open" for how neighbours share the columns.
 
 ### Badge
 - A card whose site has two or more saved pages shows an icon and "N pages", styled like the "Partial" flag, top right of the picture, on the canvas and in results.
@@ -82,10 +84,3 @@ Decided by the user unless marked "(call)".
 ## Left to the builder
 
 The library used for registrable domains, where links are stored, endpoint names, link-matching patterns, the icon.
-
-## Open
-
-The canvas stacks cards in columns of unequal height. "Side by side" can mean:
-
-- **Level (recommended):** a site's pages start at the same height in adjacent columns. Some empty space appears above the shorter columns.
-- **Packed:** a site's pages follow each other into the shortest columns, as cards do today. No added gaps, but they may end up at different heights or columns apart.
