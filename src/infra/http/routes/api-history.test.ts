@@ -4,7 +4,7 @@ import type { Library } from "@infra/composition-root";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { MAX_VERSIONS } from "@infra/sqlite/library-queries";
-import { createApi } from "./api";
+import { createApiHandler } from "../handlers";
 
 const build = () => {
   const db = openDatabase(":memory:");
@@ -16,7 +16,9 @@ const build = () => {
     failures: createFailureRepository(db),
     queue: { enqueue: (urls: string[]) => Effect.sync(() => urls.map((url) => (queued.push(url), { jobId: `j-${queued.length}`, url }))), status: Effect.succeed({ counts: { queued: 0, running: 0 } }) },
   } as unknown as Library;
-  return { api: createApi(library), db, insert, queued };
+  const { handler } = createApiHandler(library);
+  const api = { request: (path: string, init?: RequestInit) => handler(new Request("http://x/api" + path, init)) };
+  return { api, db, insert, queued };
 };
 
 describe("api: history of an address", () => {

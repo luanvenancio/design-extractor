@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { PageType } from "@core/domain/capture";
+import { STATUS_FILTERS, type PageType, type StatusFilter } from "@core/domain/capture";
 import { toFtsQuery } from "@core/logic/search-query";
 import { fontWords } from "@infra/search/index-words";
 import { collapseByAddress } from "@infra/search/collapse-by-address";
@@ -9,8 +9,7 @@ import { matchPalette } from "@infra/search/palette-match";
 import { captureStatuses, filterCaptureIds } from "@infra/sqlite/library-queries";
 import type { FailureRepository } from "@infra/sqlite/failure-repository";
 
-export const STATUS_FILTERS = ["complete", "partial", "blocked", "failed"] as const;
-export type StatusFilter = (typeof STATUS_FILTERS)[number];
+export { STATUS_FILTERS, type StatusFilter };
 
 export interface SearchHit {
   readonly id: string;

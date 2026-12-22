@@ -1,8 +1,7 @@
-import { Hono } from "hono";
-import { serveStatic } from "hono/bun";
 import { loadEnv } from "@config/env";
 import { createLibrary } from "@infra/composition-root";
-import { createApi } from "@infra/http/routes/api";
+import { createApiHandler } from "@infra/http/handlers";
+import { serveStatic } from "@infra/http/static";
 import type { JobEvent } from "@infra/queue/in-process-queue";
 import type { CaptureProgress } from "@core/domain/progress";
 
@@ -17,22 +16,19 @@ const library = createLibrary(env, {
   onProgress: (jobId, progress) => publishProgress(jobId, progress),
 });
 
-const app = new Hono();
-app.route("/api", createApi(library));
-// the UI is web/, built into public/ (bun run --cwd web build)
-app.get("/assets/*", serveStatic({ root: "./public" }));
-app.get("/", serveStatic({ path: "./public/index.html" }));
+const api = createApiHandler(library);
 
 const server = Bun.serve({
   port: env.PORT,
   // a first search waits for the models to load
   idleTimeout: 120,
   fetch(req, srv) {
-    if (new URL(req.url).pathname === "/ws") {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/ws") {
       if (srv.upgrade(req)) return undefined;
       return new Response("WebSocket upgrade failed", { status: 400 });
     }
-    return app.fetch(req);
+    return pathname.startsWith("/api/") ? api.handler(req) : serveStatic(pathname);
   },
   websocket: {
     // clients only listen: captures are requested with POST /api/captures
@@ -54,6 +50,7 @@ const stop = async () => {
   if (stopping) process.exit(1);
   stopping = true;
   server.stop();
+  await api.dispose();
   await library.shutdown();
   process.exit(0);
 };

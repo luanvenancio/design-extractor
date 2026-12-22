@@ -13,9 +13,15 @@ import { createCaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { makeCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
-import { createApi } from "./api";
+import { createApiHandler } from "../handlers";
 
 const hints = { articles: 0, codeBlocks: 0, priceMatches: 0, cartControls: 0, forms: 0, headings: 3, images: 5, links: 20, words: 400 };
+
+/** Requests against the API, without a server. */
+const client = (library: Library) => {
+  const { handler } = createApiHandler(library);
+  return { request: (path: string, init?: RequestInit) => handler(new Request("http://x/api" + path, init)) };
+};
 
 const build = async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "api-"));
@@ -90,7 +96,7 @@ const build = async () => {
     derivedDir,
     shutdown: async () => {},
   };
-  return { api: createApi(library), library, events, derivedDir };
+  return { api: client(library), library, events, derivedDir };
 };
 
 describe("api", () => {
@@ -199,6 +205,18 @@ describe("api", () => {
 
     const bad = await ctx.api.request("/captures", { method: "POST", body: JSON.stringify({ urls: ["nope"] }) });
     expect(bad.status).toBe(400);
+  });
+
+  it("keeps the error bodies", async () => {
+    const answer = async (path: string, init?: RequestInit) => {
+      const res = await ctx.api.request(path, init);
+      return [res.status, ((await res.json()) as { error: string }).error];
+    };
+    expect(await answer("/captures/cap-1/note", { method: "PUT", body: "{}" })).toEqual([400, "Send { note: string } of at most 2000 characters"]);
+    expect(await answer("/search?q=a&limit=0")).toEqual([400, "Invalid query"]);
+    expect(await answer("/search")).toEqual([400, "Invalid query"]);
+    expect(await answer("/search?q=a&q=b")).toEqual([400, "Invalid query"]);
+    expect(await answer("/captures/nope")).toEqual([404, "Capture not found"]);
   });
 
   it("removes a failure once", async () => {

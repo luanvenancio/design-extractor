@@ -71,6 +71,9 @@ export interface Annotation {
   readonly createdAt: number;
 }
 
+export const STATUS_FILTERS = ["complete", "partial", "blocked", "failed"] as const;
+export type StatusFilter = (typeof STATUS_FILTERS)[number];
+
 export const PAGE_TYPES = ["saas", "brand", "ecommerce", "editorial", "docs", "portfolio", "apps", "other"] as const;
 export type PageType = (typeof PAGE_TYPES)[number];
 
