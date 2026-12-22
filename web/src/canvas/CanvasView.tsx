@@ -499,8 +499,20 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
     setSelected(next)
     requestAnimationFrame(() => engine.current?.reveal(next))
   }
+  /** Selects a capture and flies to its card. */
+  const jumpTo = (id: string) => {
+    window.clearTimeout(revealTimer.current)
+    setSelected(id)
+    requestAnimationFrame(() => {
+      const t = engine.current?.targetOf(id)
+      if (t) engine.current!.flyTo(t)
+    })
+  }
   live.current = { select, step, clearSearch, addLinks, selected, searchActive: !!results || searching }
   const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
+  // the panel reads the site's other pages again when its saved captures or open jobs change
+  const panelSite = panelItem?.kind === "capture" ? panelItem.site : null
+  const siteKey = panelSite == null ? "" : [...items.flatMap((it) => (it.kind === "capture" && it.site === panelSite ? [it.id] : [])), ...jobs.flatMap((j) => (j.site === panelSite && (j.state === "queued" || j.state === "running") ? [j.id] : []))].join(",")
   useEffect(() => engine.current?.select(selected), [selected])
 
   // ---------- keys, paste, drop ----------
@@ -609,14 +621,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
           onSearch={runSearch}
           onClear={clearSearch}
           onCapture={(links) => void addLinks(links)}
-          onJump={(id) => {
-            window.clearTimeout(revealTimer.current)
-            setSelected(id)
-            requestAnimationFrame(() => {
-              const t = engine.current?.targetOf(id)
-              if (t) engine.current!.flyTo(t)
-            })
-          }}
+          onJump={jumpTo}
           onCommand={(key) => {
             const s = engine.current
             if (key === "fit") layoutRef.current && s?.flyTo(layoutRef.current.bounds)
@@ -715,6 +720,9 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
             setSelected(null)
             retryFailure(f.id).then(onChanged, onChanged)
           }}
+          siteKey={siteKey}
+          onOpenPage={jumpTo}
+          onAddPages={(urls) => void addLinks(urls)}
           capturing={[...overs.current.entries()].some(([jid, there]) => there.id === panelItem.id && jobs.some((j) => j.id === jid))}
           onRemoved={(id, next) => {
             if (id !== selected) return onChanged()

@@ -118,6 +118,23 @@ export const recapture = async (id: string) => {
   if (!res.ok) throw new Error(await failText(res))
 }
 
+// ---------- the other pages of a site ----------
+
+/** A site's saved pages (this one left out) and the pages its menu links to that could be captured. `"unread"`: its menu was never read. */
+export type SitePages = { links: "read" | "unread"; saved: { id: string; url: string; title: string }[]; candidates: { url: string; label: string }[] }
+
+export const fetchSitePages = async (id: string): Promise<SitePages> => {
+  const res = await fetch(`/api/captures/${id}/pages`)
+  if (!res.ok) throw new Error(await failText(res))
+  return (await res.json()) as SitePages
+}
+/** Visits the page once to read its menu ("Find pages"); saves no capture. */
+export const findSitePages = async (id: string): Promise<SitePages> => {
+  const res = await fetch(`/api/captures/${id}/pages`, { method: "POST" })
+  if (!res.ok) throw new Error(await failText(res))
+  return (await res.json()) as SitePages
+}
+
 // ---------- history of an address ----------
 
 export type VersionChanges = {
