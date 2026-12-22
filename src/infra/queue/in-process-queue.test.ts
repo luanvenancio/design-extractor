@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Deferred, Effect, Exit, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Scope } from "effect";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeCaptureQueue, type JobEvent, type JobOutcome } from "./in-process-queue";
 
@@ -155,6 +155,41 @@ describe("capture queue", () => {
     await tick();
     await Effect.runPromise(queue.cancel(job!.jobId));
     expect(events.map((e) => e.state)).toEqual(["queued", "running", "done"]);
+  });
+
+  it("an interrupt that comes with another failure still releases the job", async () => {
+    const scope = Scope.makeUnsafe();
+    open.push(scope);
+    const events: JobEvent[] = [];
+    let runs = 0;
+    const queue = await Effect.runPromise(
+      makeCaptureQueue({
+        db: openDatabase(":memory:"),
+        defaultPages: 1,
+        logger: silent,
+        onEvent: (e) => events.push(e),
+        onInterrupted: () => {},
+        run: () =>
+          Effect.suspend(() =>
+            ++runs === 1 ? Effect.failCause(Cause.combine(Cause.interrupt(1), Cause.die(new Error("late")))) : Effect.never,
+          ),
+      }).pipe(Scope.provide(scope)),
+    );
+    await Effect.runPromise(queue.enqueue([A]));
+    await tick();
+    expect(events.map((e) => e.state)).not.toContain("failed");
+    expect(runs).toBe(2);
+  });
+
+  it("keeps scheduling after the database refuses once", async () => {
+    const db = openDatabase(":memory:");
+    db.run("CREATE TRIGGER busy BEFORE UPDATE ON capture_jobs WHEN NEW.state = 'running' BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
+    const t = await setup(1, db);
+    await t.enqueue(A);
+    expect(t.started).toEqual([]);
+    db.run("DROP TRIGGER busy");
+    await t.enqueue(B);
+    expect(t.started).toEqual([A]);
   });
 
   it("a crashed job does not stall the queue", async () => {

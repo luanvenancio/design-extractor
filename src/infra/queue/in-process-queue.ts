@@ -105,7 +105,7 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
               return record(job, outcome);
             }
             if (Exit.isSuccess(exit)) return;
-            if (Cause.hasInterruptsOnly(exit.cause)) return cancelling.delete(job.id) ? cancelled(job) : store.release(job.id);
+            if (Cause.hasInterrupts(exit.cause)) return cancelling.delete(job.id) ? cancelled(job) : store.release(job.id);
             // run() reports its own failures as outcomes; reaching here is a bug worth seeing
             logger.error("Capture job crashed", { url: job.url, cause: Cause.pretty(exit.cause) });
             store.finish(job.id, "failed");
@@ -128,7 +128,13 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
       }
     });
 
-    yield* Effect.forkScoped(Effect.forever(Queue.take(wake).pipe(Effect.andThen(fill))));
+    // a database that refuses once (locked, full disk) must not end the scheduling for good
+    const schedule = fill.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause) ? Effect.failCause(cause) : Effect.sync(() => logger.error("Scheduling captures failed", { cause: Cause.pretty(cause) })),
+      ),
+    );
+    yield* Effect.forkScoped(Effect.forever(Queue.take(wake).pipe(Effect.andThen(schedule))));
     poke();
 
     const status = Effect.sync((): QueueStatus => ({ ...settings(), counts: store.counts() }));

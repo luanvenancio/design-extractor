@@ -33,4 +33,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (url.includes("slow")) return void setTimeout(() => success(id, url), 300);
   success(id, url);
 });
-process.stdin.on("end", () => process.exit(0));
+// leaving takes a moment, as closing a browser does; the marker says it was allowed to
+process.stdin.on("end", () =>
+  setTimeout(() => {
+    writeFileSync(path.join(dir, "left-cleanly"), "");
+    process.exit(0);
+  }, 300),
+);

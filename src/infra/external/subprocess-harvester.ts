@@ -65,7 +65,9 @@ export const makeSubprocessHarvester = (
     const { workDir, logger } = options;
     const deadlineMs = options.deadlineMs ?? DEADLINE_MS;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const home = yield* Effect.scope;
+    // Holds every runner. Forked before the finalizer below is added: finalizers run newest first,
+    // so runners are asked to leave before this scope kills what is left.
+    const home = yield* Scope.fork(yield* Effect.scope);
     const starting = yield* Semaphore.make(1);
     const live = new Set<Runner>();
     let shared: Runner | null = null;
@@ -192,7 +194,6 @@ export const makeSubprocessHarvester = (
         );
       });
 
-    // registered after the scope that holds the runners, so it runs first
     yield* Effect.addFinalizer(() =>
       Effect.suspend(() => {
         closed = true;

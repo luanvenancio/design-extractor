@@ -78,6 +78,7 @@ describe("subprocess harvester", () => {
     const started = performance.now();
     await Effect.runPromise(Scope.close(t.scope, Exit.void));
     expect(performance.now() - started).toBeLessThan(4000);
+    expect(readdirSync(t.workDir)).toContain("left-cleanly");
     expect((await t.failure("https://ok.example"))._tag).toBe("RunnerFailed");
   });
 });
