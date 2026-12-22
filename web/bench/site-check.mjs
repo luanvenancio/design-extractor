@@ -75,9 +75,10 @@ const checkGeometry = async (label) => {
       const adjacent = xs.every((x, i) => i === 0 || Math.abs(x - xs[i - 1] - step) < 1)
       return { y, n: rs.length, adjacent, x0: xs[0], x1: xs[xs.length - 1] }
     })
-    // a row continues the one above it: only the last row may be short
+    // a row continues the one above it: only the last row may be short, and it starts under the first row's first card
     const level = shape.every((r) => r.adjacent) && shape.slice(0, -1).every((r) => r.n === shape[0].n)
-    ok(`${label}: ${s} (${members.length}) level`, level, JSON.stringify(shape.map((r) => `${r.n}@y${r.y}${r.adjacent ? "" : " GAP"}`)))
+    const under = shape.every((r) => Math.abs(r.x0 - shape[0].x0) < 1)
+    ok(`${label}: ${s} (${members.length}) level`, level && under, JSON.stringify(shape.map((r) => `${r.n}@y${r.y}x${Math.round(r.x0)}${r.adjacent ? "" : " GAP"}`)))
   }
 }
 
@@ -113,6 +114,30 @@ const openCard = async (id) => {
   await settle(1200)
 }
 const section = () => page.locator("section", { has: page.locator("h3", { hasText: "More pages of this site" }) })
+/**
+ * While the panel moves to another capture, for `ms`: was the section there in every frame (the same
+ * element), and was what it showed marked busy and inert until the new answer came.
+ */
+const watchSection = (ms) =>
+  page.evaluate((ms) => new Promise((done) => {
+    const find = () => [...document.querySelectorAll("section")].find((el) => el.querySelector("h3")?.textContent === "More pages of this site")
+    const first = find()
+    let gone = 0, swapped = 0, busy = 0, inert = 0
+    const end = performance.now() + ms
+    const tick = () => {
+      const el = find()
+      if (!el) gone++
+      else if (el !== first) swapped++
+      const body = el?.querySelector("[aria-busy]")
+      if (body) {
+        busy++
+        if (body.inert) inert++
+      }
+      if (performance.now() < end) requestAnimationFrame(tick)
+      else done({ gone, swapped, busy, inert })
+    }
+    requestAnimationFrame(tick)
+  }), ms)
 const toSection = async () => {
   await section().waitFor({ timeout: 8000 }).catch(() => {})
   // its heading at the top of the panel
@@ -188,13 +213,29 @@ if (withCandidates) {
   await section().getByRole("checkbox").nth(1).check()
   ok("two ticked", (await buttons.textContent()) === "Capture 2 pages" && !(await buttons.isDisabled()))
   await panelShot("s6-panel-ticked")
-  // a saved page opens that card
+  // a saved page opens that card, from the keyboard: the section stays, and focus goes to the title
   const first = withCandidates.p.saved[0]
-  await section().getByRole("button", { name: new RegExp(first.title ? first.title.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "/") }).first().click()
-  await settle(1800)
+  await section().getByRole("button", { name: new RegExp(first.title ? first.title.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") : "/") }).first().focus()
+  const watching = watchSection(1500)
+  await page.keyboard.press("Enter")
+  await settle(30)
+  await panelShot("s7-opening")
+  const seen = await watching
+  ok("opening a saved page keeps the section in place, busy and inert until its pages come", seen.gone === 0 && seen.swapped === 0 && seen.busy === seen.inert, JSON.stringify(seen))
+  await settle(800)
   const sel = await page.evaluate(() => document.querySelector("aside h2")?.textContent)
   ok("a saved page opens its card in the panel", sel === (first.title || sel), JSON.stringify(sel))
+  const focused = await page.evaluate(() => ({ title: !!document.activeElement?.hasAttribute("data-panel-title"), visible: !!document.activeElement?.matches(":focus-visible") }))
+  ok("focus is on the panel's title", focused.title, JSON.stringify(focused))
+  await panelShot("s7-opened-saved-focus")
   await shot("s7-opened-saved")
+  // stepping to the next capture: the section stays while its pages are read
+  const stepping = watchSection(1500)
+  await page.keyboard.press("ArrowRight")
+  const stepped = await stepping
+  ok("stepping keeps the section in place, busy and inert until its pages come", stepped.gone === 0 && stepped.swapped === 0 && stepped.busy === stepped.inert, JSON.stringify(stepped))
+  await settle(800)
+  await panelShot("s7-stepped")
 }
 for (const [i, s] of unread.entries()) {
   await openCard(s.c.id)

@@ -228,7 +228,10 @@ function Essentials({ item, detail, hot, onHot, onRecapture, onSimilar, capturin
   return (
     // one column, one grid: every label starts on the same edge and every value on the next
     <div className="p-4 pb-20">
-      <h2 className="text-base leading-snug font-semibold tracking-tight text-balance [overflow-wrap:anywhere]">{titleOf(item)}</h2>
+      {/* focus comes here when another page of the site is opened from this panel */}
+      <h2 data-panel-title tabIndex={-1} className={`-mx-1 rounded-sm px-1 text-base leading-snug font-semibold tracking-tight text-balance [overflow-wrap:anywhere] ${focusRing}`}>
+        {titleOf(item)}
+      </h2>
       <a href={item.url} target="_blank" rel="noreferrer" className={`mt-1 block rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-4 [overflow-wrap:anywhere] hover:text-foreground ${focusRing}`}>
         {item.url}
       </a>
@@ -477,8 +480,8 @@ export type PanelProps = {
   siteKey?: string
   /** Open another page of the site: select its card and fly to it. */
   onOpenPage?: (id: string) => void
-  /** Capture these pages of the site. */
-  onAddPages?: (urls: string[]) => void
+  /** Capture these pages of the site. True when the links were taken (not while another paste is being sent). */
+  onAddPages?: (urls: string[]) => Promise<boolean>
 }
 
 export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRetry, onRemove, onRemoved, capturing = false, siteKey = "", onOpenPage, onAddPages }: PanelProps) {

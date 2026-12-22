@@ -70,7 +70,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   // written straight to the DOM: as React state it re-rendered every card on every zoom frame
   const zoomLabel = useRef<HTMLButtonElement>(null)
   const layoutRef = useRef<Layout | null>(null)
-  const live = useRef({ select: (_id: string | null) => {}, step: (_dir: 1 | -1) => {}, clearSearch: () => {}, addLinks: (_links: string[], _at?: { x: number; y: number }) => {}, selected: null as string | null, searchActive: false })
+  const live = useRef({ select: (_id: string | null) => {}, step: (_dir: 1 | -1) => {}, clearSearch: () => {}, addLinks: async (_links: string[], _at?: { x: number; y: number }) => false, selected: null as string | null, searchActive: false })
   const revealTimer = useRef(0)
   // a capture of an address that is already on the canvas plays on top of its card: job id -> that card
   const overs = useRef(new Map<string, Capture>())
@@ -441,9 +441,10 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
   // ---------- adding ----------
 
   // Several links at once land side by side around the spot, each taking the place of the card nearest to it.
-  const addLinks = async (links: string[], at?: { x: number; y: number }) => {
+  /** True when the server took at least one of the links. */
+  const addLinks = async (links: string[], at?: { x: number; y: number }): Promise<boolean> => {
     const s = engine.current
-    if (!s || !links.length || adding.current) return
+    if (!s || !links.length || adding.current) return false
     const p = at ?? s.centerWorld()
     const perRow = Math.min(links.length, 6)
     const ungrouped = order.current.filter((id) => !inResults.has(id))
@@ -463,8 +464,10 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       if (rejected.length) toast(rejected.length > 3 ? `${rejected.length} of those are not web links` : `Not a web link: ${rejected.join(", ")}`)
       if (capped.length) toast(`${capped.length > 3 ? `${capped.length} addresses` : capped.map(hostOf).join(", ")} already has the most versions the library keeps. Delete some from its history first.`)
       if (made.length > 1) toast(`Capturing ${made.length} links`)
+      return made.length > 0
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not start the capture. Is the server running?")
+      return false
     } finally {
       adding.current = false
       bump()
@@ -722,7 +725,7 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
           }}
           siteKey={siteKey}
           onOpenPage={jumpTo}
-          onAddPages={(urls) => void addLinks(urls)}
+          onAddPages={(urls) => addLinks(urls)}
           capturing={[...overs.current.entries()].some(([jid, there]) => there.id === panelItem.id && jobs.some((j) => j.id === jid))}
           onRemoved={(id, next) => {
             if (id !== selected) return onChanged()
