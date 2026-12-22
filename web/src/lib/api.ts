@@ -238,6 +238,7 @@ const remember = (msg: ProgressMsg) => {
 export function useLibrary() {
   const [state, setState] = useState<{ items: Item[]; pending: number; loaded: boolean; error: string | null }>({ items: [], pending: 0, loaded: false, error: null })
   const [jobs, setJobs] = useState<Job[]>([])
+  const [connected, setConnected] = useState(true)
   const timer = useRef(0)
   const refreshRef = useRef<() => void>(() => {})
 
@@ -293,8 +294,12 @@ export function useLibrary() {
         upsert({ id: msg.jobId, url: msg.url, state: msg.state, ...(msg.captureId ? { captureId: msg.captureId } : {}), ...(msg.failureId ? { failureId: msg.failureId } : {}), ...(msg.capturedAt ? { capturedAt: msg.capturedAt } : {}) })
         if (msg.state === "done" || msg.state === "failed") soon()
       }
-      socket.onopen = () => void syncJobs()
+      socket.onopen = () => {
+        setConnected(true)
+        void syncJobs()
+      }
       socket.onclose = () => {
+        if (alive) setConnected(false)
         if (alive) retry = window.setTimeout(connect, 2000)
       }
     }
@@ -316,5 +321,5 @@ export function useLibrary() {
     setJobs((all) => all.filter((j) => j.id !== jobId))
   }, [])
 
-  return { ...state, jobs, finishJob, refresh: () => refreshRef.current() }
+  return { ...state, jobs, connected, finishJob, refresh: () => refreshRef.current() }
 }

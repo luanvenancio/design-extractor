@@ -111,6 +111,9 @@ export const createJobStore = (db: Database) => {
         return counts;
       }),
 
+    /** When the current import was asked for: the oldest row kept, or null with none. */
+    since: () => query("jobs.since", () => (db.query(`SELECT MIN(created_at) AS at FROM capture_jobs`).get() as { at: number | null }).at),
+
     settings: (defaults: Settings) =>
       query("jobs.settings", (): Settings => {
         const rows = db.query(`SELECT key, value FROM queue_settings`).all() as { key: string; value: string }[];
