@@ -5,7 +5,7 @@ import path from "path";
 import { Effect } from "effect";
 import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
-import type { PageHints, SignalProfile } from "@core/domain/types";
+import type { PageHints, PageLink, SignalProfile } from "@core/domain/types";
 import { BrowserCrashed, BrowserInitFailed, detailOf, type HarvestError } from "@core/errors/harvest";
 import { BLOCK_PAGE_PATTERN, MAX_SCREENSHOT_HEIGHT } from "@core/logic/assess";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
@@ -21,6 +21,8 @@ const NETWORK_IDLE_WAIT_MS = 8_000;
 /** The whole attempt (load, scroll, extract, screenshot). Pages that finish are far below it. */
 export const ATTEMPT_TIMEOUT_MS = 60_000;
 const SCREENSHOT_QUALITY = 92;
+const MENU_LINKS = 'header a[href], nav a[href], footer a[href], [role="navigation"] a[href]';
+const MAX_MENU_LINKS = 300;
 
 type PageSession = { readonly context: BrowserContext; readonly page: Page };
 
@@ -151,6 +153,8 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
     .getAttribute("content", { timeout: 1_500 })
     .catch(() => null);
 
+  const links = await readPageLinks(page);
+
   const clipHeight = Math.max(1080, Math.min(docHeight, MAX_SCREENSHOT_HEIGHT));
   await stopFrames();
   at.step = "screenshot";
@@ -176,6 +180,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       signals,
       designDescription: "",
       screenshotPath,
+      links,
     },
     paths: { screenshotRelative: screenshotPath, screenshotAbsolute: screenshotPath },
     diagnostics: {
@@ -192,6 +197,27 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       attempts: 1,
     },
   };
+}
+
+/** The links of the page's menus, in document order. A page that cannot be read has none. */
+export async function readPageLinks(page: Page): Promise<PageLink[]> {
+  try {
+    return await page.evaluate(
+      ({ selector, max }) =>
+        Array.from(document.querySelectorAll(selector))
+          // an <a> inside an <svg> has no address string
+          .filter((a): a is HTMLAnchorElement => a instanceof HTMLAnchorElement)
+          .slice(0, max)
+          .map((a) => ({
+            href: a.href,
+            // textContent, not innerText: the items of a closed menu count too
+            text: (a.textContent ?? "").replace(/\s+/g, " ").trim() || (a.getAttribute("aria-label") ?? "").trim(),
+          })),
+      { selector: MENU_LINKS, max: MAX_MENU_LINKS },
+    );
+  } catch {
+    return [];
+  }
 }
 
 async function scrollPage(page: Page, report: ProgressSink): Promise<void> {

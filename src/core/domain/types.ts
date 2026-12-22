@@ -39,6 +39,13 @@ export type SignalProfile = {
   };
 };
 
+/** A link found in a page's header, navigation or footer: a candidate for another page of the site. */
+export type PageLink = {
+  /** Absolute address. */
+  readonly href: string;
+  readonly text: string;
+};
+
 export type SiteSnapshot = {
   readonly id: string;
   readonly url: string;
@@ -51,6 +58,8 @@ export type SiteSnapshot = {
   readonly designDescription: string;
   readonly screenshotPath?: string;
   readonly videoPath?: string;
+  /** Left out of the content hash: a menu that changes does not make a new version. */
+  readonly links?: readonly PageLink[];
 };
 
 export type ProcessingStage =

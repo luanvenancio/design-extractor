@@ -83,6 +83,13 @@ CREATE TABLE IF NOT EXISTS annotations (
   PRIMARY KEY (capture_id, key)
 );
 
+-- The menu links read on the last visit to a capture's page. No row: never read.
+CREATE TABLE IF NOT EXISTS site_links (
+  capture_id TEXT PRIMARY KEY,
+  links_json TEXT NOT NULL,
+  found_at   INTEGER NOT NULL
+);
+
 -- Everything below this line is a disposable index. Dropping and
 -- rebuilding these four objects from "enrichments" must always be safe.
 

@@ -295,7 +295,7 @@ export const deleteCapture = (db: Database, id: string): boolean =>
          AND EXISTS (SELECT 1 FROM captures WHERE url = (SELECT url FROM captures WHERE id = ?1) AND id <> ?1)`,
       [id],
     );
-    for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets"]) {
+    for (const table of ["enrichments", "annotations", "search_fts", "search_vectors", "search_facets", "site_links"]) {
       db.run(`DELETE FROM ${table} WHERE capture_id = ?`, [id]);
     }
     return db.run(`DELETE FROM captures WHERE id = ?`, [id]).changes > 0;

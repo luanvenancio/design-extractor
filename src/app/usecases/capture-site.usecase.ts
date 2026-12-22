@@ -10,6 +10,7 @@ import { judge, type VersionFacts } from "@core/logic/considerable-change";
 import { deriveSignals } from "@core/logic/signals";
 import { derivePalette, topColorShare } from "@infra/image/screenshot";
 import { contentHashOf } from "@infra/sqlite/capture-repository";
+import { saveLinks } from "@infra/sqlite/site-links";
 import { newestVersion } from "@infra/sqlite/version-facts";
 import type { CaptureRepository } from "@infra/sqlite/capture-repository";
 import type { FailureRepository } from "@infra/sqlite/failure-repository";
@@ -87,6 +88,7 @@ export const makeCaptureSite =
               status,
               degradedReasons: reasons,
             });
+            saveLinks(db, saved.id, snapshot.links ?? []);
             const row = { id: saved.id, url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
 
             yield* Effect.promise(async () => {
@@ -155,6 +157,8 @@ export const makeCaptureSite =
             };
             const verdict = judge(prior.facts, next);
             if (!verdict.considerable) {
+              // the page was visited all the same: its menu is the newest one known
+              saveLinks(db, prior.id, snapshot.links ?? []);
               logger.info("Capture not kept: not different enough from the newest version", { url: address, newest: prior.id });
               return done({ kind: "unchanged", id: prior.id, capturedAt: prior.capturedAt });
             }

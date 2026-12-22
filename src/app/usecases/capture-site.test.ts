@@ -8,9 +8,11 @@ import type { Captured, IHarvester } from "@core/domain/ports";
 import { NavigationFailed, RunnerFailed, type HarvestError } from "@core/errors/harvest";
 import { makeCaptureQueue, type JobOutcome } from "@infra/queue/in-process-queue";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
-import { createCaptureRepository, type CaptureRepository } from "@infra/sqlite/capture-repository";
+import { contentHashOf, createCaptureRepository, type CaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
+import { deleteCapture } from "@infra/sqlite/library-queries";
+import { readLinks } from "@infra/sqlite/site-links";
 import { makeCaptureSite } from "./capture-site.usecase";
 
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
@@ -144,5 +146,47 @@ describe("capture use case", () => {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     expect(t.db.query("SELECT state, attempts FROM capture_jobs").all()).toEqual([{ state: "queued", attempts: 0 }]);
     expect(t.count("capture_failures")).toBe(0);
+  });
+
+  const LINKS = [{ href: "https://a.example/pricing", text: "Pricing" }];
+  const visiting = (t: Awaited<ReturnType<typeof build>>, id: string, links: NonNullable<Captured["snapshot"]["links"]>): IHarvester => ({
+    capture: () =>
+      Effect.promise(async () => {
+        const captured = await t.visit(id);
+        return { ...captured, snapshot: { ...captured.snapshot, links } };
+      }),
+  });
+
+  it("keeps the menu links of a new capture", async () => {
+    const t = await build();
+    await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) })(URL_A));
+    expect(readLinks(t.db, "cap-1")).toEqual(LINKS);
+  });
+
+  it("keeps the links of an unchanged recapture on the prior capture", async () => {
+    const t = await build();
+    await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", []) })(URL_A));
+    const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-2", LINKS) })(URL_A));
+    expect(outcome.kind).toBe("unchanged");
+    expect([readLinks(t.db, "cap-1"), readLinks(t.db, "cap-2")]).toEqual([LINKS, null]);
+  });
+
+  it("stores an empty list for a page without links", async () => {
+    const t = await build();
+    await Effect.runPromise(makeCaptureSite(t.deps)(URL_A));
+    expect(readLinks(t.db, "cap-1")).toEqual([]);
+  });
+
+  it("forgets the links of a deleted capture", async () => {
+    const t = await build();
+    await Effect.runPromise(makeCaptureSite({ ...t.deps, harvester: visiting(t, "cap-1", LINKS) })(URL_A));
+    deleteCapture(t.db, "cap-1");
+    expect([readLinks(t.db, "cap-1"), t.count("site_links")]).toEqual([null, 0]);
+  });
+
+  it("leaves the links out of the content hash", async () => {
+    const t = await build();
+    const { snapshot } = await t.visit("cap-1");
+    expect(contentHashOf({ ...snapshot, links: LINKS })).toBe(contentHashOf(snapshot));
   });
 });

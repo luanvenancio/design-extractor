@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import type { HarvestDiagnostics, SignalProfile } from "@core/domain/types";
+import type { HarvestDiagnostics, PageLink, SignalProfile } from "@core/domain/types";
 import { HarvestError } from "@core/errors/harvest";
 
 /**
@@ -24,6 +24,7 @@ export interface WireCaptureSuccess {
     readonly signals: SignalProfile;
     readonly designDescription: string;
     readonly screenshotPath?: string;
+    readonly links?: readonly PageLink[];
   };
   readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string };
   readonly diagnostics: HarvestDiagnostics;
