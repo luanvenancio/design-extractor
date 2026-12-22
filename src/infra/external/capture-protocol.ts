@@ -1,5 +1,5 @@
 import type { HarvestDiagnostics, SignalProfile } from "@core/domain/types";
-import type { HarvestError } from "@core/errors/domain";
+import type { HarvestError } from "@core/errors/harvest";
 import type { CaptureProgress } from "@core/domain/progress";
 
 /**
@@ -12,8 +12,8 @@ export interface RunnerRequest {
   readonly url: string;
 }
 
-/** A harvest error as it crosses the process boundary: the cause is text, not an Error. */
-export type WireHarvestError = Omit<HarvestError, "cause"> & { readonly cause?: string };
+/** A harvest error as it crosses the process boundary, encoded with the HarvestError schema. */
+export type WireHarvestError = (typeof HarvestError)["Encoded"];
 
 export interface WireCaptureSuccess {
   readonly snapshot: {

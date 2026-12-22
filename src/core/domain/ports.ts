@@ -1,7 +1,8 @@
 import type { Result } from "@shared/result";
 import type { ProgressSink } from "./progress";
 import type { HarvestDiagnostics, SearchResultItem, SiteSnapshot } from "./types";
-import type { HarvestError, AiError, AppError } from "../errors/domain";
+import type { AiError, AppError } from "../errors/domain";
+import type { HarvestError } from "../errors/harvest";
 
 export interface ILogger {
   info(message: string, context?: object): void;

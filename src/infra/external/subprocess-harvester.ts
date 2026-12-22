@@ -3,7 +3,8 @@ import { mkdirSync } from "fs";
 import path from "path";
 import { err, ok, type Result } from "@shared/result";
 import type { IHarvester, ILogger } from "@core/domain/ports";
-import type { HarvestError } from "@core/errors/domain";
+import { BrowserInitFailed, HarvestError, RunnerFailed, detailOf } from "@core/errors/harvest";
+import { Schema } from "effect";
 import type { ProgressSink } from "@core/domain/progress";
 import type { RunnerMessage, RunnerRequest, WireCaptureSuccess } from "./capture-protocol";
 
@@ -33,13 +34,14 @@ export const createSubprocessHarvester = (options: { readonly workDir: string; r
   const { workDir, logger } = options;
   const pending = new Map<string, (result: Captured) => void>();
   const sinks = new Map<string, ProgressSink>();
+  const urls = new Map<string, string>();
   let child: ReturnType<typeof Bun.spawn> | null = null;
   let starting: Promise<ReturnType<typeof Bun.spawn> | HarvestError> | null = null;
 
-  const initFailed = (cause: unknown): HarvestError => ({ type: "BrowserInitFailed", cause });
+  const initFailed = (cause: unknown, url = ""): HarvestError => new BrowserInitFailed({ url, detail: detailOf(cause) });
 
-  const failAll = (cause: unknown) => {
-    for (const [id, resolve] of pending) resolve(err(initFailed(cause)));
+  const failAll = (detail: string) => {
+    for (const [id, resolve] of pending) resolve(err(new RunnerFailed({ url: urls.get(id) ?? "", detail })));
     pending.clear();
   };
 
@@ -94,7 +96,7 @@ export const createSubprocessHarvester = (options: { readonly workDir: string; r
           resolve(
             response.result._tag === "Ok"
               ? fromWire(response.result.value)
-              : err(response.result.error as HarvestError),
+              : err(Schema.decodeUnknownSync(HarvestError)(response.result.error)),
           );
         } catch {
           logger.warn("Unreadable line from the capture runner", { line: line.slice(0, 200) });
@@ -119,7 +121,7 @@ export const createSubprocessHarvester = (options: { readonly workDir: string; r
     if (child) return child;
     starting ??= start();
     const started = await starting;
-    if ("type" in started) {
+    if ("_tag" in started) {
       starting = null;
       return started;
     }
@@ -129,13 +131,15 @@ export const createSubprocessHarvester = (options: { readonly workDir: string; r
   return {
     capture: async (url, onProgress) => {
       const proc = await ensure();
-      if ("type" in proc) return err(proc);
+      if ("_tag" in proc) return err(proc);
 
       const request: RunnerRequest = { id: randomUUID(), url };
+      urls.set(request.id, url);
       return new Promise<Captured>((resolve) => {
         if (onProgress) sinks.set(request.id, onProgress);
         pending.set(request.id, (result) => {
           sinks.delete(request.id);
+          urls.delete(request.id);
           resolve(result);
         });
         try {
@@ -143,7 +147,7 @@ export const createSubprocessHarvester = (options: { readonly workDir: string; r
           (proc.stdin as { flush?: () => unknown }).flush?.();
         } catch (cause) {
           pending.delete(request.id);
-          resolve(err(initFailed(cause)));
+          resolve(err(initFailed(cause, url)));
         }
       });
     },

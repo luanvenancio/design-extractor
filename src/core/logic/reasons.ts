@@ -17,6 +17,10 @@ export const reasonText = (code: string): string => {
 /** Plain words for why an attempt produced no capture. The raw cause stays available next to it. */
 export const failureText = (errorType: string, cause: string): string => {
   if (errorType === "Interrupted") return "The server stopped before this capture finished.";
+  if (errorType === "BrowserCrashed") return "The browser stopped while capturing this page.";
+  if (errorType === "RunnerFailed") return "The capture process stopped while capturing this page.";
+  if (errorType === "DomExtractionFailed") return "The page loaded but could not be read.";
+  if (errorType === "MediaCaptureFailed") return "The page loaded but no screenshot could be taken.";
   if (/NAME_NOT_RESOLVED/.test(cause)) return "The address could not be found.";
   if (/CERT|SSL/.test(cause)) return "The site's security certificate is not valid.";
   if (/CONNECTION_REFUSED|CONNECTION_RESET|ADDRESS_UNREACHABLE/.test(cause)) return "The site refused the connection.";

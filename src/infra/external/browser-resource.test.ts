@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { Effect, Result } from "effect";
-import type { HarvestError } from "@core/errors/domain";
+import { DomExtractionFailed } from "@core/errors/harvest";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
 
 type FakeHandle = { readonly id: string };
@@ -43,11 +43,7 @@ describe("acquireScoped", () => {
 
   it("still releases the resource when the effect using it fails", async () => {
     const { resource, calls } = fakeResource();
-    const boom: HarvestError = {
-      type: "DomExtractionFailed",
-      url: "https://example.com",
-      snapshotId: "s1",
-    };
+    const boom = new DomExtractionFailed({ url: "https://example.com", detail: "boom" });
 
     const outcome = await Effect.runPromise(
       Effect.scoped(
@@ -74,7 +70,7 @@ describe("acquireScoped", () => {
 
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
-      expect(outcome.failure.type).toBe("BrowserInitFailed");
+      expect(outcome.failure._tag).toBe("BrowserInitFailed");
     }
     expect(calls.released).toBe(0);
   });

@@ -1,31 +1,20 @@
 import { Duration, Effect, Schedule } from "effect";
-import type { HarvestError } from "@core/errors/domain";
+import { NavigationTimeout, isRetryableHarvestError, type HarvestError } from "@core/errors/harvest";
 
 export const CAPTURE_TIMEOUT_MS = 20_000;
 export const MAX_CAPTURE_ATTEMPTS = 3;
-
-/**
- * Only navigation timeouts are worth retrying — they're the one HarvestError
- * variant caused by transient conditions (slow network, momentary server
- * hiccup). BrowserInitFailed/DomExtractionFailed/MediaCaptureFailed indicate
- * a systemic or logic problem that retrying won't fix.
- */
-export const isRetryableHarvestError = (error: HarvestError): boolean =>
-  error.type === "NavigationTimeout";
 
 export const captureRetrySchedule = Schedule.exponential(Duration.millis(250), 2).pipe(Schedule.jittered);
 
 export interface CaptureResilienceOptions {
   readonly url: string;
-  readonly snapshotId: string;
   readonly timeoutMs?: number;
 }
 
 /**
  * Applies the capture timeout + retry policy to a single capture attempt.
- * A timeout is reported as the same "NavigationTimeout" shape the rest of
- * the domain already treats as retryable (see src/worker.ts), so this
- * function's own retry loop picks it up without a second error taxonomy.
+ * A timeout is reported as a "NavigationTimeout", which the retry loop
+ * already treats as retryable.
  */
 export const withCaptureResilience = <A, R>(
   attempt: Effect.Effect<A, HarvestError, R>,
@@ -35,11 +24,9 @@ export const withCaptureResilience = <A, R>(
     Effect.timeoutOrElse({
       duration: Duration.millis(options.timeoutMs ?? CAPTURE_TIMEOUT_MS),
       orElse: () =>
-        Effect.fail<HarvestError>({
-          type: "NavigationTimeout",
-          url: options.url,
-          snapshotId: options.snapshotId,
-        }),
+        Effect.fail<HarvestError>(
+          new NavigationTimeout({ url: options.url, detail: `Timeout: the attempt exceeded ${options.timeoutMs ?? CAPTURE_TIMEOUT_MS} ms` }),
+        ),
     }),
     Effect.retry({
       schedule: captureRetrySchedule,

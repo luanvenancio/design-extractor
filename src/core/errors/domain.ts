@@ -1,37 +1,4 @@
-export type HarvestError =
-  | {
-      readonly type: "NavigationTimeout";
-      readonly url: string;
-      readonly snapshotId: string;
-      readonly cause?: unknown;
-    }
-  | {
-      // the address itself cannot be loaded (unknown host, bad certificate, refused): retrying will not help
-      readonly type: "NavigationFailed";
-      readonly url: string;
-      readonly snapshotId: string;
-      readonly cause?: unknown;
-    }
-  | {
-      // the address itself cannot be loaded (unknown host, bad certificate, refused): retrying will not help
-      readonly type: "NavigationFailed";
-      readonly url: string;
-      readonly snapshotId: string;
-      readonly cause?: unknown;
-    }
-  | { readonly type: "BrowserInitFailed"; readonly cause: unknown }
-  | {
-      readonly type: "DomExtractionFailed";
-      readonly url: string;
-      readonly snapshotId: string;
-      readonly cause?: unknown;
-    }
-  | {
-      readonly type: "MediaCaptureFailed";
-      readonly stage: "screenshot" | "video";
-      readonly snapshotId: string;
-      readonly cause?: unknown;
-    };
+import type { HarvestError } from "./harvest";
 
 export type AiError =
   | {

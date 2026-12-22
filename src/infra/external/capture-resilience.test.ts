@@ -1,19 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { Effect, Fiber, Ref, Result } from "effect";
 import { TestClock } from "effect/testing";
-import type { HarvestError } from "@core/errors/domain";
+import { BrowserInitFailed, NavigationTimeout, type HarvestError } from "@core/errors/harvest";
 import { MAX_CAPTURE_ATTEMPTS, withCaptureResilience } from "./capture-resilience";
 
-const navigationTimeout = (snapshotId: string): HarvestError => ({
-  type: "NavigationTimeout",
-  url: "https://example.com",
-  snapshotId,
-});
+const navigationTimeout = (detail: string): HarvestError => new NavigationTimeout({ url: "https://example.com", detail });
 
-const browserInitFailed: HarvestError = {
-  type: "BrowserInitFailed",
-  cause: new Error("no chromium binary"),
-};
+const browserInitFailed: HarvestError = new BrowserInitFailed({ url: "https://example.com", detail: "no chromium binary" });
 
 describe("withCaptureResilience", () => {
   it("succeeds without retrying when the attempt succeeds on the first try", async () => {
@@ -22,7 +15,6 @@ describe("withCaptureResilience", () => {
     const result = await Effect.runPromise(
       withCaptureResilience(Ref.updateAndGet(counter, (n) => n + 1).pipe(Effect.as("ok" as const)), {
         url: "https://example.com",
-        snapshotId: "s1",
       }),
     );
 
@@ -38,7 +30,7 @@ describe("withCaptureResilience", () => {
       );
 
       const fiber = yield* Effect.forkChild(
-        withCaptureResilience(attempt, { url: "https://example.com", snapshotId: "s0" }).pipe(Effect.result),
+        withCaptureResilience(attempt, { url: "https://example.com" }).pipe(Effect.result),
       );
 
       // The backoff schedule tops out at a couple of seconds even with
@@ -56,7 +48,7 @@ describe("withCaptureResilience", () => {
     expect(attempts).toBe(MAX_CAPTURE_ATTEMPTS);
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
-      expect(outcome.failure.type).toBe("NavigationTimeout");
+      expect(outcome.failure._tag).toBe("NavigationTimeout");
     }
   });
 
@@ -69,7 +61,6 @@ describe("withCaptureResilience", () => {
 
       const outcome = yield* withCaptureResilience(attempt, {
         url: "https://example.com",
-        snapshotId: "s0",
       }).pipe(Effect.result);
       const attempts = yield* Ref.get(counter);
       return { outcome, attempts };
@@ -80,7 +71,7 @@ describe("withCaptureResilience", () => {
     expect(attempts).toBe(1);
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
-      expect(outcome.failure.type).toBe("BrowserInitFailed");
+      expect(outcome.failure._tag).toBe("BrowserInitFailed");
     }
   });
 
@@ -95,7 +86,6 @@ describe("withCaptureResilience", () => {
       const fiber = yield* Effect.forkChild(
         withCaptureResilience(neverSettles, {
           url: "https://example.com",
-          snapshotId: "s0",
           timeoutMs: 50,
         }).pipe(Effect.result),
       );
@@ -112,7 +102,7 @@ describe("withCaptureResilience", () => {
     expect(attempts).toBe(MAX_CAPTURE_ATTEMPTS);
     expect(Result.isFailure(outcome)).toBe(true);
     if (Result.isFailure(outcome)) {
-      expect(outcome.failure.type).toBe("NavigationTimeout");
+      expect(outcome.failure._tag).toBe("NavigationTimeout");
     }
   });
 });

@@ -7,10 +7,12 @@ import { Result, ok, err } from "@shared/result";
 import type { IHarvester, ILogger } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
 import type { HarvestDiagnostics, PageHints, SiteSnapshot, SignalProfile } from "@core/domain/types";
-import type { HarvestError } from "@core/errors/domain";
+import { BrowserCrashed, BrowserInitFailed, detailOf, type HarvestError } from "@core/errors/harvest";
 import { BLOCK_PAGE_PATTERN, MAX_SCREENSHOT_HEIGHT } from "@core/logic/assess";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
 import { withCaptureResilience } from "./capture-resilience";
+import { makeBrowserHolder, type BrowserHolder } from "./browser-holder";
+import { classifyStepError, type CaptureStep } from "./classify";
 
 export const PAGE_WIDTH = 1280;
 /** Screenshots are taken at this device scale: a 1280 px page is stored 2560 px wide. */
@@ -31,10 +33,6 @@ type CaptureSuccess = {
 };
 
 type PageSession = { readonly context: BrowserContext; readonly page: Page };
-
-/** Causes where the address itself is the problem, so another attempt cannot help. */
-const PERMANENT_NAVIGATION_FAILURE =
-  /ERR_NAME_NOT_RESOLVED|ERR_CERT_|ERR_SSL_|ERR_CONNECTION_REFUSED|ERR_ADDRESS_UNREACHABLE|ERR_INVALID_URL|ERR_UNSAFE_PORT/;
 
 /**
  * Playwright's own Chromium when it is installed, otherwise the Edge or Chrome
@@ -57,21 +55,18 @@ const launchBrowser = async (logger: ILogger): Promise<Browser> => {
 
 export class PlaywrightHarvesterAdapter implements IHarvester {
   constructor(
-    private readonly browser: Browser,
+    private readonly browser: BrowserHolder,
     private readonly logger: ILogger,
     private readonly workDir: string,
   ) {}
 
-  static async init(logger: ILogger, workDir: string): Promise<Result<PlaywrightHarvesterAdapter, HarvestError>> {
-    try {
-      return ok(new PlaywrightHarvesterAdapter(await launchBrowser(logger), logger, workDir));
-    } catch (e) {
-      return err({ type: "BrowserInitFailed", cause: e });
-    }
+  /** The browser is launched by the first capture that needs it. */
+  static init(logger: ILogger, workDir: string): PlaywrightHarvesterAdapter {
+    return new PlaywrightHarvesterAdapter(makeBrowserHolder(() => launchBrowser(logger)), logger, workDir);
   }
 
   async close(): Promise<void> {
-    await this.browser.close();
+    await Effect.runPromise(this.browser.close);
   }
 
   /**
@@ -83,12 +78,12 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
    * screenshot), so a hang in any step cannot block the job indefinitely.
    */
   async capture(url: string, onProgress?: ProgressSink): Promise<Result<CaptureSuccess, HarvestError>> {
-    const browser = this.browser;
+    const holder = this.browser;
     const workDir = this.workDir;
     const startedAt = Date.now();
     let attempts = 0;
 
-    const sessionResource: ManagedResource<PageSession> = {
+    const sessionResource = (browser: Browser): ManagedResource<PageSession> => ({
       acquire: async () => {
         await fs.mkdir(workDir, { recursive: true });
         const context = await browser.newContext({
@@ -101,7 +96,7 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
       release: async ({ context }) => {
         await context.close();
       },
-    };
+    });
 
     // Effect.suspend re-evaluates this closure on every retry, so a fresh
     // snapshotId (and therefore a fresh file name) is minted per attempt.
@@ -110,13 +105,14 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
       attempts += 1;
       return Effect.scoped(
         Effect.gen(function* () {
-          const session = yield* acquireScoped(sessionResource);
+          const browser = yield* holder.get.pipe(Effect.mapError((e) => new BrowserInitFailed({ url, detail: e.detail })));
+          const session = yield* acquireScoped(sessionResource(browser), (cause): HarvestError =>
+            browser.isConnected() ? new BrowserInitFailed({ url, detail: detailOf(cause) }) : new BrowserCrashed({ url, detail: detailOf(cause) }),
+          );
+          const at: { step: CaptureStep } = { step: "navigate" };
           return yield* Effect.tryPromise({
-            try: () => runCaptureSteps(session.page, url, snapshotId, workDir, onProgress),
-            catch: (cause): HarvestError =>
-              PERMANENT_NAVIGATION_FAILURE.test(String(cause))
-                ? { type: "NavigationFailed", url, snapshotId, cause }
-                : { type: "NavigationTimeout", url, snapshotId, cause },
+            try: () => runCaptureSteps(session.page, url, snapshotId, workDir, at, onProgress),
+            catch: (cause) => classifyStepError(cause, at.step, browser.isConnected(), url),
           });
         }),
       );
@@ -124,7 +120,6 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
 
     const resilient = withCaptureResilience(attempt, {
       url,
-      snapshotId: randomUUID(),
       timeoutMs: ATTEMPT_TIMEOUT_MS,
     });
     const outcome = await Effect.runPromise(Effect.result(resilient));
@@ -138,7 +133,7 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
   }
 }
 
-async function runCaptureSteps(page: Page, url: string, snapshotId: string, workDir: string, onProgress?: ProgressSink): Promise<CaptureSuccess> {
+async function runCaptureSteps(page: Page, url: string, snapshotId: string, workDir: string, at: { step: CaptureStep }, onProgress?: ProgressSink): Promise<CaptureSuccess> {
   const report: ProgressSink = onProgress ?? (() => {});
   report({ stage: "loading" });
   const stopFrames = await startFrames(page, report);
@@ -159,6 +154,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
     networkWentIdle = false;
   }
 
+  at.step = "extract";
   await scrollPage(page, report);
 
   report({ stage: "extracting" });
@@ -173,6 +169,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
 
   const clipHeight = Math.max(1080, Math.min(docHeight, MAX_SCREENSHOT_HEIGHT));
   await stopFrames();
+  at.step = "screenshot";
   report({ stage: "screenshot" });
   const screenshotPath = path.join(workDir, `${snapshotId}.jpg`);
   await page.screenshot({

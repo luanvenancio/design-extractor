@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 import { promises as fs } from "fs";
 import type { IHarvester, ILogger } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
-import type { HarvestError } from "@core/errors/domain";
 import { assessCapture } from "@core/logic/assess";
 import { normalizeUrl } from "@core/logic/url";
 import { judge, type VersionFacts } from "@core/logic/considerable-change";
@@ -32,12 +31,6 @@ type Deps = {
   readonly logger: ILogger;
 };
 
-const causeText = (error: HarvestError): string => {
-  const cause = "cause" in error ? error.cause : undefined;
-  if (cause instanceof Error) return cause.message;
-  return cause === undefined ? error.type : String(cause);
-};
-
 /**
  * One capture, start to finish. Returns what it produced and never throws:
  * a site that cannot be captured becomes a stored failure, not a crash.
@@ -62,7 +55,7 @@ export const makeCaptureSite =
     };
 
     const harvested = await harvester.capture(url, onProgress);
-    if (harvested._tag === "Err") return failed(harvested.error.type, causeText(harvested.error));
+    if (harvested._tag === "Err") return failed(harvested.error._tag, harvested.error.detail);
 
     const { snapshot, paths, diagnostics } = harvested.value;
     try {

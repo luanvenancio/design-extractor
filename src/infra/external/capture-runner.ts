@@ -5,9 +5,11 @@
  * one JSON object per line on stdin and stdout.
  */
 import { createInterface } from "node:readline";
+import { Schema } from "effect";
 import type { ILogger } from "@core/domain/ports";
+import { DomExtractionFailed, HarvestError, detailOf } from "@core/errors/harvest";
 import { PlaywrightHarvesterAdapter } from "./playwright-harvester.adapter";
-import type { RunnerRequest, RunnerResponse, WireHarvestError } from "./capture-protocol";
+import type { RunnerRequest, RunnerResponse } from "./capture-protocol";
 
 const workDir = process.env.CAPTURE_WORK_DIR;
 if (!workDir) {
@@ -20,25 +22,13 @@ const write = (level: string) => (message: string, context?: object) =>
   console.error(JSON.stringify({ level, message, ...context }));
 const logger: ILogger = { info: write("info"), warn: write("warn"), error: write("error"), debug: write("debug") };
 
-const asText = (cause: unknown): string | undefined =>
-  cause === undefined ? undefined : cause instanceof Error ? cause.message : String(cause);
+const toWire = Schema.encodeSync(HarvestError);
 
-const toWire = (error: Record<string, unknown>): WireHarvestError => {
-  const { cause, ...rest } = error;
-  const text = asText(cause);
-  return { ...rest, ...(text === undefined ? {} : { cause: text }) } as WireHarvestError;
-};
-
-let adapter: ReturnType<typeof PlaywrightHarvesterAdapter.init> | null = null;
+let adapter: PlaywrightHarvesterAdapter | null = null;
 
 const handle = async (request: RunnerRequest): Promise<RunnerResponse> => {
   adapter ??= PlaywrightHarvesterAdapter.init(logger, workDir);
-  const started = await adapter;
-  if (started._tag === "Err") {
-    adapter = null; // try to start the browser again on the next request
-    return { id: request.id, result: { _tag: "Err", error: toWire(started.error) } };
-  }
-  const captured = await started.value.capture(request.url, (progress) => {
+  const captured = await adapter.capture(request.url, (progress) => {
     process.stdout.write(JSON.stringify({ id: request.id, progress }) + "\n");
   });
   if (captured._tag === "Err") return { id: request.id, result: { _tag: "Err", error: toWire(captured.error) } };
@@ -69,7 +59,7 @@ lines.on("line", (line) => {
     try {
       process.stdout.write(JSON.stringify(await handle(request)) + "\n");
     } catch (cause) {
-      const error = { type: "DomExtractionFailed", url: request.url, snapshotId: "", cause } as Record<string, unknown>;
+      const error = new DomExtractionFailed({ url: request.url, detail: detailOf(cause) });
       process.stdout.write(JSON.stringify({ id: request.id, result: { _tag: "Err", error: toWire(error) } }) + "\n");
     }
   })().finally(() => void inflight.delete(job));
@@ -79,9 +69,6 @@ lines.on("line", (line) => {
 // the server closed our stdin: finish what is running, close the browser, leave
 lines.on("close", async () => {
   await Promise.allSettled([...inflight]);
-  if (adapter) {
-    const started = await adapter;
-    if (started._tag === "Ok") await started.value.close();
-  }
+  await adapter?.close();
   process.exit(0);
 });

@@ -1,5 +1,5 @@
 import { Effect, Scope } from "effect";
-import type { HarvestError } from "@core/errors/domain";
+import { BrowserInitFailed, detailOf, type HarvestError } from "@core/errors/harvest";
 
 /**
  * Playwright-agnostic acquire/release pair. Kept generic (no Playwright
@@ -20,11 +20,12 @@ export interface ManagedResource<T> {
  */
 export const acquireScoped = <T>(
   resource: ManagedResource<T>,
+  onFailure: (cause: unknown) => HarvestError = (cause) => new BrowserInitFailed({ url: "", detail: detailOf(cause) }),
 ): Effect.Effect<T, HarvestError, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.tryPromise({
       try: resource.acquire,
-      catch: (cause): HarvestError => ({ type: "BrowserInitFailed", cause }),
+      catch: onFailure,
     }),
     (value) => Effect.promise(() => resource.release(value)).pipe(Effect.catchCause(() => Effect.void)),
   );
