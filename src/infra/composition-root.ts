@@ -1,15 +1,15 @@
 import { mkdirSync } from "fs";
 import path from "path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Context, Effect, Layer, ManagedRuntime, Semaphore } from "effect";
+import { Cause, Context, Effect, Layer, ManagedRuntime, Semaphore } from "effect";
 import type { Env } from "@config/env";
-import type { IAIService, IHarvester, ILogger } from "@core/domain/ports";
+import type { IAIService, IHarvester } from "@core/domain/ports";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-library.usecase";
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
 import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
-import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
+import { observability as defaultObservability } from "@infra/observability/observability";
 import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import {
@@ -37,6 +37,8 @@ export interface Library {
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearchLibrary>;
   readonly derivedDir: string;
+  /** Where logs, spans and metrics go; provide it to whatever runs outside the queue's runtime. */
+  readonly observability: Layer.Layer<never>;
   readonly shutdown: () => Promise<void>;
 }
 
@@ -51,10 +53,17 @@ export const createLibrary = (
   options: {
     readonly onJobEvent: (event: JobEvent) => void;
     readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
-    readonly logger?: ILogger;
+    readonly observability?: Layer.Layer<never>;
   },
 ): Library => {
-  const logger = options.logger ?? new PinoLoggerAdapter();
+  const observability = options.observability ?? defaultObservability({ level: env.LOG_LEVEL });
+  const report = (effect: Effect.Effect<void>) => void Effect.runFork(Effect.provide(effect, observability));
+  /** The value, or null with the reason logged: search and capture go on without a model. */
+  const orNull = <A>(what: string, result: { _tag: "Ok"; value: A } | { _tag: "Err"; error: unknown }): A | null => {
+    if (result._tag === "Ok") return result.value;
+    report(Effect.logWarning(what, Cause.die(result.error)));
+    return null;
+  };
   const dataDir = path.resolve(env.DATA_DIR);
   const workDir = path.join(dataDir, "tmp");
   const derivedDir = path.join(dataDir, "derived");
@@ -70,7 +79,7 @@ export const createLibrary = (
   const getModels = (): Promise<IAIService | null> => {
     models ??= TransformersAIAdapter.init().then((result) => {
       if (result._tag === "Ok") return result.value;
-      logger.warn("Language models could not be loaded; search uses words only", { error: result.error });
+      report(Effect.logWarning("Language models could not be loaded; search uses words only", Cause.die(result.error)));
       models = null; // try again on the next use
       return null;
     });
@@ -92,21 +101,20 @@ export const createLibrary = (
       const ai = await getModels();
       if (!ai) return null;
       const result = await Effect.runPromise(modelPermit.withPermits(1)(Effect.promise(() => ai.embedImage(screenshotPath))));
-      return result._tag === "Ok" ? result.value : null;
+      return orNull("A screenshot could not be embedded", result);
     },
     warmCards: (asset: string) => warmCardPictures(blobs, derivedDir, asset),
-    logger,
   };
 
   // the browser runs in a Node child process, started on the first capture
-  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir, logger })).pipe(Layer.provide(BunServices.layer));
+  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir })).pipe(Layer.provide(BunServices.layer));
 
   // the queue starts the jobs an earlier run left, and stops with the runtime
   const runtime = ManagedRuntime.make(
     Layer.effect(
       CaptureQueueService,
       Effect.gen(function* () {
-        const models = yield* makeModelWorker({ db, producers: modelProducers, permit: modelPermit, logger });
+        const models = yield* makeModelWorker({ db, producers: modelProducers, permit: modelPermit });
         const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester, wakeModels: models.wake });
         return yield* makeCaptureQueue({
           db,
@@ -115,8 +123,9 @@ export const createLibrary = (
           onEvent: options.onJobEvent,
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
           // a job given up on is reported, not dropped
-          onInterrupted: (job) =>
-            void failures.save({
+          onInterrupted: (job) => {
+            report(Effect.logWarning("Giving up on a capture the server stopped twice").pipe(Effect.annotateLogs({ jobId: job.id, url: job.url })));
+            failures.save({
               url: job.url,
               urlRaw: job.url,
               attemptedAt: job.createdAt,
@@ -124,11 +133,11 @@ export const createLibrary = (
               errorType: "Interrupted",
               cause: "The server stopped before this capture finished",
               attempts: job.attempts,
-            }),
-          logger,
+            });
+          },
         });
       }),
-    ).pipe(Layer.provide(harvesterLayer)),
+    ).pipe(Layer.provide(harvesterLayer), Layer.provide(observability)),
   );
   const queue = runtime.runSync(
     Effect.gen(function* () {
@@ -144,14 +153,12 @@ export const createLibrary = (
     embedVisual: async (text) => {
       const ai = await getModels();
       if (!ai) return null;
-      const result = await ai.embedTextForImages(text);
-      return result._tag === "Ok" ? result.value : null;
+      return orNull("A search could not be compared with pictures", await ai.embedTextForImages(text));
     },
     embed: async (text) => {
       const ai = await getModels();
       if (!ai) return null;
-      const result = await ai.generateEmbedding(text);
-      return result._tag === "Ok" ? result.value : null;
+      return orNull("A search text could not be embedded", await ai.generateEmbedding(text));
     },
   });
 
@@ -162,6 +169,7 @@ export const createLibrary = (
     queue,
     search,
     derivedDir,
+    observability,
     shutdown: async () => {
       // the queue stops first, then the runner it was using
       await runtime.dispose();

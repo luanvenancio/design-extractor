@@ -9,11 +9,11 @@ import { NavigationFailed, RunnerFailed, type HarvestError } from "@core/errors/
 import { makeCaptureQueue, type JobOutcome } from "@infra/queue/in-process-queue";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository, type CaptureRepository } from "@infra/sqlite/capture-repository";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { makeCaptureSite } from "./capture-site.usecase";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 const URL_A = "https://a.example/";
 
 const build = async () => {
@@ -63,7 +63,7 @@ const build = async () => {
     };
   };
   const harvester: IHarvester = { capture: () => Effect.promise(() => visit("cap-1")) };
-  const deps = { db, harvester, captures, failures, quickProducers: [], wakeModels: Effect.void, logger: silent };
+  const deps = { db, harvester, captures, failures, quickProducers: [], wakeModels: Effect.void };
   const count = (table: string) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
   return { db, deps, captures, failures, shot, visit, count };
 };
@@ -137,7 +137,7 @@ describe("capture use case", () => {
       harvester: { capture: () => Effect.sync(() => (asked = true)).pipe(Effect.andThen(Deferred.await(answer))) },
     });
     const queue = await Effect.runPromise(
-      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => {}, logger: silent }).pipe(Scope.provide(scope)),
+      makeCaptureQueue({ db: t.db, defaultPages: 1, run: site, onEvent: () => {}, onInterrupted: () => {} }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     await Effect.runPromise(queue.enqueue([URL_A]));
     await until(() => asked);

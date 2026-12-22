@@ -30,6 +30,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (url.includes("crash")) return void setTimeout(() => process.exit(1), 50);
   if (url.includes("hang")) return;
   if (url.includes("wait")) return send({ id, progress: { stage: "loading" } });
+  if (url.includes("noisy")) process.stderr.write(JSON.stringify({ level: "INFO", message: "noise" }) + "\n");
   if (url.includes("slow")) return void setTimeout(() => success(id, url), 300);
   success(id, url);
 });

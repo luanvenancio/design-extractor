@@ -3,7 +3,7 @@ import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
 import { Effect } from "effect";
-import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
+import type { Captured, IHarvester } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
 import type { PageHints, SignalProfile } from "@core/domain/types";
 import { BrowserCrashed, BrowserInitFailed, detailOf, type HarvestError } from "@core/errors/harvest";
@@ -28,13 +28,16 @@ type PageSession = { readonly context: BrowserContext; readonly page: Page };
  * Playwright's own Chromium when it is installed, otherwise the Edge or Chrome
  * already on the machine, so a first capture needs no separate download.
  */
-const launchBrowser = async (logger: ILogger): Promise<Browser> => {
+/** Runs a log effect from the callbacks that live outside Effect. */
+type Report = (effect: Effect.Effect<void>) => void;
+
+const launchBrowser = async (report: Report): Promise<Browser> => {
   const attempts: { channel?: string }[] = [{}, { channel: "msedge" }, { channel: "chrome" }];
   let lastError: unknown;
   for (const options of attempts) {
     try {
       const browser = await chromium.launch({ headless: true, handleSIGINT: false, ...options });
-      logger.info("Browser started", { browser: options.channel ?? "playwright-chromium", version: browser.version() });
+      report(Effect.logInfo("Browser started").pipe(Effect.annotateLogs({ browser: options.channel ?? "playwright-chromium", version: browser.version() })));
       return browser;
     } catch (cause) {
       lastError = cause;
@@ -46,13 +49,12 @@ const launchBrowser = async (logger: ILogger): Promise<Browser> => {
 export class PlaywrightHarvesterAdapter implements IHarvester {
   constructor(
     private readonly browser: BrowserHolder,
-    private readonly logger: ILogger,
     private readonly workDir: string,
   ) {}
 
   /** The browser is launched by the first capture that needs it. */
-  static init(logger: ILogger, workDir: string): PlaywrightHarvesterAdapter {
-    return new PlaywrightHarvesterAdapter(makeBrowserHolder(() => launchBrowser(logger)), logger, workDir);
+  static init(report: Report, workDir: string): PlaywrightHarvesterAdapter {
+    return new PlaywrightHarvesterAdapter(makeBrowserHolder(() => launchBrowser(report)), workDir);
   }
 
   async close(): Promise<void> {
@@ -68,7 +70,6 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
   capture(url: string, onProgress?: ProgressSink): Effect.Effect<Captured, HarvestError> {
     const holder = this.browser;
     const workDir = this.workDir;
-    const logger = this.logger;
 
     const sessionResource = (browser: Browser): ManagedResource<PageSession> => ({
       acquire: async () => {
@@ -106,11 +107,15 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
               catch: (cause) => classifyStepError(cause, at.step, browser.isConnected(), url),
             });
           }),
+        ).pipe(
+          Effect.tapError((error) => Effect.logWarning("Capture attempt failed").pipe(Effect.annotateLogs({ error: error._tag, detail: error.detail }))),
+          Effect.withSpan("capture.attempt", { attributes: { url, attempt: attempts } }),
+          Effect.annotateLogs({ attempt: attempts }),
         );
       });
 
       return withCaptureResilience(attempt, { url, timeoutMs: ATTEMPT_TIMEOUT_MS }).pipe(
-        Effect.tapError((error) => Effect.sync(() => logger.error("Capture failed after retries", { url, error }))),
+        Effect.tapError((error) => Effect.logError("Capture failed after retries").pipe(Effect.annotateLogs({ error: error._tag, detail: error.detail }))),
         Effect.map((success) => ({ ...success, diagnostics: { ...success.diagnostics, durationMs: Date.now() - startedAt, attempts } })),
       );
     });

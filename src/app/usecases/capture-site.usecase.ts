@@ -1,9 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { promises as fs } from "fs";
-import { Cause, Effect } from "effect";
-import type { Captured, IHarvester, ILogger } from "@core/domain/ports";
+import { Cause, Effect, Metric } from "effect";
+import type { Captured, IHarvester } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
 import type { CaptureStatus } from "@core/domain/capture";
+import { captureFailures } from "@core/observability/metrics";
 import { assessCapture } from "@core/logic/assess";
 import { normalizeUrl } from "@core/logic/url";
 import { judge, type VersionFacts } from "@core/logic/considerable-change";
@@ -30,7 +31,6 @@ type Deps = {
   readonly embedVisual?: (screenshotPath: string) => Promise<number[] | null>;
   /** Makes the small card pictures ahead of the first request. A failure here never fails the capture. */
   readonly warmCards?: (screenshotAsset: string) => Promise<void>;
-  readonly logger: ILogger;
 };
 
 /**
@@ -43,7 +43,7 @@ export const makeCaptureSite =
   (deps: Deps) =>
   (url: string, onProgress?: ProgressSink, settled?: (outcome: JobOutcome) => void): Effect.Effect<JobOutcome> =>
     Effect.suspend(() => {
-      const { db, harvester, captures, failures, logger } = deps;
+      const { db, harvester, captures, failures } = deps;
       const startedAt = Date.now();
 
       const done = (outcome: JobOutcome): JobOutcome => {
@@ -64,11 +64,14 @@ export const makeCaptureSite =
         return done({ kind: "failure", id: failure.id });
       };
 
+      /** A failure is stored and counted; the job's outcome points at it. */
+      const failWith = (errorType: string, cause: string) =>
+        Metric.update(Metric.withAttributes(captureFailures, { error: errorType }), 1).pipe(
+          Effect.andThen(Effect.sync(() => failed(errorType, cause))),
+        );
+
       const saveFailed = (cause: unknown) =>
-        Effect.sync(() => {
-          logger.error("Saving a capture failed", { url, cause: String(cause) });
-          return failed("SaveFailed", String(cause));
-        });
+        Effect.logError("Saving a capture failed", Cause.die(cause)).pipe(Effect.andThen(failWith("SaveFailed", String(cause))));
 
       /** The new capture, from the database row to the search index. Never half done. */
       const keep = ({ snapshot, paths, diagnostics }: Captured, status: CaptureStatus, reasons: readonly string[], embedding: number[] | null) =>
@@ -89,32 +92,28 @@ export const makeCaptureSite =
             });
             const row = { id: saved.id, url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
 
-            yield* Effect.promise(async () => {
-              try {
-                await deps.warmCards?.(row.screenshot_asset);
-              } catch (cause) {
-                logger.warn("Card pictures could not be made ahead", { id: row.id, cause: String(cause) });
-              }
-              // the vector made for the comparison is the capture's own; the model producer finds it and does not run again
-              if (embedding) {
-                db.run(
-                  `INSERT OR IGNORE INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json) VALUES (?, 'visual_embedding', ?, ?, ?, ?)`,
-                  [row.id, VISUAL_EMBEDDING_PRODUCER.producer, VISUAL_EMBEDDING_PRODUCER.version, Date.now(), JSON.stringify({ dimensions: embedding.length, vector: embedding })],
-                );
-              }
-              onProgress?.({ stage: "reading" });
-              for (const producer of deps.quickProducers) {
-                try {
-                  await produceFor(db, row, producer);
-                } catch (cause) {
-                  logger.warn("Enrichment failed", { kind: producer.kind, id: row.id, cause: String(cause) });
-                }
-              }
-              indexCapture(db, row.id);
-            });
+            /** A step the capture is worth keeping without: a failure is only logged. */
+            const optional = (message: string, step: () => Promise<unknown> | undefined) =>
+              Effect.tryPromise(async () => await step()).pipe(
+                Effect.catch((error) => Effect.logWarning(message, Cause.die(error.cause)).pipe(Effect.annotateLogs({ captureId: row.id }))),
+              );
+
+            yield* optional("Card pictures could not be made ahead", () => deps.warmCards?.(row.screenshot_asset));
+            // the vector made for the comparison is the capture's own; the model producer finds it and does not run again
+            if (embedding) {
+              db.run(
+                `INSERT OR IGNORE INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json) VALUES (?, 'visual_embedding', ?, ?, ?, ?)`,
+                [row.id, VISUAL_EMBEDDING_PRODUCER.producer, VISUAL_EMBEDDING_PRODUCER.version, Date.now(), JSON.stringify({ dimensions: embedding.length, vector: embedding })],
+              );
+            }
+            onProgress?.({ stage: "reading" });
+            for (const producer of deps.quickProducers) {
+              yield* optional("Enrichment failed", () => produceFor(db, row, producer)).pipe(Effect.annotateLogs({ kind: producer.kind }));
+            }
+            indexCapture(db, row.id);
             done({ kind: "capture", id: row.id });
             return row;
-          }),
+          }).pipe(Effect.withSpan("capture.save")),
         );
 
       const store = (captured: Captured) =>
@@ -140,7 +139,10 @@ export const makeCaptureSite =
           if (prior) {
             const embed = deps.embedVisual;
             if (prior.facts.embedding && embed)
-              embedding = yield* Effect.promise(() => embed(paths.screenshotAbsolute).catch(() => null));
+              embedding = yield* Effect.tryPromise(() => embed(paths.screenshotAbsolute)).pipe(
+                Effect.catch((error) => Effect.logWarning("Comparing without the picture: embedding failed", Cause.die(error.cause)).pipe(Effect.as(null))),
+                Effect.withSpan("capture.embed"),
+              );
             const signals = deriveSignals(snapshot, status);
             const next: VersionFacts = {
               contentHash: contentHashOf(snapshot),
@@ -155,10 +157,10 @@ export const makeCaptureSite =
             };
             const verdict = judge(prior.facts, next);
             if (!verdict.considerable) {
-              logger.info("Capture not kept: not different enough from the newest version", { url: address, newest: prior.id });
+              yield* Effect.logInfo("Capture not kept: not different enough from the newest version").pipe(Effect.annotateLogs({ address, newest: prior.id }));
               return done({ kind: "unchanged", id: prior.id, capturedAt: prior.capturedAt });
             }
-            logger.info("Capture kept as a new version", { url: address, because: verdict.reasons });
+            yield* Effect.logInfo("Capture kept as a new version").pipe(Effect.annotateLogs({ address, because: verdict.reasons }));
           }
 
           const row = yield* keep(captured, status, reasons, embedding);
@@ -177,7 +179,7 @@ export const makeCaptureSite =
           onFailure: (cause) => {
             // a runner that goes down while the job is being stopped is not the page's fault
             const error = Cause.hasInterrupts(cause) ? undefined : cause.reasons.find(Cause.isFailReason)?.error;
-            return error ? Effect.sync(() => failed(error._tag, error.detail)) : (Effect.failCause(cause) as Effect.Effect<never>);
+            return error ? failWith(error._tag, error.detail) : (Effect.failCause(cause) as Effect.Effect<never>);
           },
         }),
       );

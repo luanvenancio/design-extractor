@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import type { EnrichmentProducer } from "@infra/search/reprocess";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeModelWorker } from "./model-worker";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 const tick = () => Bun.sleep(20);
 const open: Scope.Closeable[] = [];
 afterEach(async () => {
@@ -44,8 +44,7 @@ const setup = async (options: { ids?: string[]; fail?: string; none?: boolean; p
       db,
       producers: async () => (options.none ? [] : [producer("visual_tags"), producer("text_embedding")]),
       permit: options.permit ?? Semaphore.makeUnsafe(1),
-      logger: silent,
-    }).pipe(Scope.provide(scope)),
+    }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
   );
   const rows = () => (db.query("SELECT COUNT(*) AS n FROM enrichments").get() as { n: number }).n;
   const wake = async () => {

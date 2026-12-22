@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { Cause, Deferred, Effect, Exit, Scope } from "effect";
+import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeCaptureQueue, type JobEvent, type JobOutcome } from "./in-process-queue";
 
-const silent = { info() {}, warn() {}, error() {}, debug() {} };
 const tick = () => Bun.sleep(5);
 const open: Scope.Closeable[] = [];
 afterEach(async () => {
@@ -22,7 +22,6 @@ const setup = async (pages = 3, db = openDatabase(":memory:")) => {
     makeCaptureQueue({
       db,
       defaultPages: pages,
-      logger: silent,
       onEvent: (e) => events.push(e),
       onInterrupted: () => {},
       run: (url) =>
@@ -32,7 +31,7 @@ const setup = async (pages = 3, db = openDatabase(":memory:")) => {
           started.push(url);
           return yield* Deferred.await(gate).pipe(Effect.onInterrupt(() => Effect.sync(() => void interrupted.push(url))));
         }),
-    }).pipe(Scope.provide(scope)),
+    }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
   );
   const run = <A>(effect: Effect.Effect<A>) => Effect.runPromise(effect);
   const enqueue = async (...urls: string[]) => {
@@ -139,7 +138,6 @@ describe("capture queue", () => {
       makeCaptureQueue({
         db: openDatabase(":memory:"),
         defaultPages: 1,
-        logger: silent,
         onEvent: (e) => events.push(e),
         onInterrupted: () => {},
         run: (_url, _progress, settled) =>
@@ -149,7 +147,7 @@ describe("capture queue", () => {
               Effect.tap((outcome) => Effect.sync(() => settled(outcome))),
             ),
           ),
-      }).pipe(Scope.provide(scope)),
+      }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     const [job] = await Effect.runPromise(queue.enqueue([A]));
     await tick();
@@ -166,14 +164,13 @@ describe("capture queue", () => {
       makeCaptureQueue({
         db: openDatabase(":memory:"),
         defaultPages: 1,
-        logger: silent,
         onEvent: (e) => events.push(e),
         onInterrupted: () => {},
         run: () =>
           Effect.suspend(() =>
             ++runs === 1 ? Effect.failCause(Cause.combine(Cause.interrupt(1), Cause.die(new Error("late")))) : Effect.never,
           ),
-      }).pipe(Scope.provide(scope)),
+      }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     await Effect.runPromise(queue.enqueue([A]));
     await tick();
@@ -201,11 +198,10 @@ describe("capture queue", () => {
       makeCaptureQueue({
         db,
         defaultPages: 1,
-        logger: silent,
         onEvent: (e) => events.push(e),
         onInterrupted: () => {},
         run: (url) => (url === A ? Effect.die(new Error("bug")) : Effect.succeed({ kind: "capture" as const, id: "c" })),
-      }).pipe(Scope.provide(scope)),
+      }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
     );
     await Effect.runPromise(queue.enqueue([A, B]));
     await tick();
