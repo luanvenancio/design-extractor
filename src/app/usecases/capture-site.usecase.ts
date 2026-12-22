@@ -13,7 +13,7 @@ import { contentHashOf } from "@infra/sqlite/capture-repository";
 import { newestVersion } from "@infra/sqlite/version-facts";
 import type { CaptureRepository } from "@infra/sqlite/capture-repository";
 import type { FailureRepository } from "@infra/sqlite/failure-repository";
-import { indexCapture, produceFor, type CaptureRow, type EnrichmentProducer } from "@infra/search/reprocess";
+import { indexCapture, produceFor, type EnrichmentProducer } from "@infra/search/reprocess";
 import { VISUAL_EMBEDDING_PRODUCER } from "@infra/search/producers";
 import type { JobOutcome } from "@infra/queue/in-process-queue";
 
@@ -24,8 +24,8 @@ type Deps = {
   readonly failures: FailureRepository;
   /** Producers that need no model: always run, in order. */
   readonly quickProducers: readonly EnrichmentProducer<unknown>[];
-  /** Producers that need a model: tried, and a failure here never fails the capture. */
-  readonly modelProducers: () => Promise<readonly EnrichmentProducer<unknown>[]>;
+  /** Tells the model worker there is a new capture; model results are not part of the job. */
+  readonly wakeModels: Effect.Effect<void>;
   /** The image model's vector for a screenshot file; null when the model is not available. Used to tell whether a page looks different. */
   readonly embedVisual?: (screenshotPath: string) => Promise<number[] | null>;
   /** Makes the small card pictures ahead of the first request. A failure here never fails the capture. */
@@ -117,23 +117,6 @@ export const makeCaptureSite =
           }),
         );
 
-      // models can be slow or missing; the capture is already usable without them
-      const enrichWithModels = (row: CaptureRow) =>
-        Effect.promise(async () => {
-          try {
-            for (const producer of await deps.modelProducers()) {
-              try {
-                await produceFor(db, row, producer);
-              } catch (cause) {
-                logger.warn("Model enrichment failed", { kind: producer.kind, id: row.id, cause: String(cause) });
-              }
-            }
-            indexCapture(db, row.id);
-          } catch (cause) {
-            logger.warn("Models unavailable; capture kept without them", { id: row.id, cause: String(cause) });
-          }
-        });
-
       const store = (captured: Captured) =>
         Effect.gen(function* () {
           const { snapshot, paths, diagnostics } = captured;
@@ -179,7 +162,7 @@ export const makeCaptureSite =
           }
 
           const row = yield* keep(captured, status, reasons, embedding);
-          yield* enrichWithModels(row);
+          yield* deps.wakeModels;
           return { kind: "capture", id: row.id } as const;
         }).pipe(
           Effect.catch((error) => saveFailed(error.cause)),

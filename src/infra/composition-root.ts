@@ -1,7 +1,7 @@
 import { mkdirSync } from "fs";
 import path from "path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Context, Effect, Layer, ManagedRuntime } from "effect";
+import { Context, Effect, Layer, ManagedRuntime, Semaphore } from "effect";
 import type { Env } from "@config/env";
 import type { IAIService, IHarvester, ILogger } from "@core/domain/ports";
 import type { CaptureProgress } from "@core/domain/progress";
@@ -10,6 +10,7 @@ import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-librar
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
 import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
 import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
+import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import {
   colorPaletteProducer,
@@ -76,19 +77,22 @@ export const createLibrary = (
     return models;
   };
 
+  const modelPermit = Semaphore.makeUnsafe(1);
+  const modelProducers = async () => {
+    const ai = await getModels();
+    return ai ? [textEmbeddingProducer(blobs, ai), visualTagsProducer(blobs, ai), visualEmbeddingProducer(blobs, ai)] : [];
+  };
+
   const captureSiteDeps = {
     db,
     captures,
     failures,
     quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
-    modelProducers: async () => {
-      const ai = await getModels();
-      return ai ? [textEmbeddingProducer(blobs, ai), visualTagsProducer(blobs, ai), visualEmbeddingProducer(blobs, ai)] : [];
-    },
     embedVisual: async (screenshotPath: string) => {
       const ai = await getModels();
-      const result = ai ? await ai.embedImage(screenshotPath) : null;
-      return result?._tag === "Ok" ? result.value : null;
+      if (!ai) return null;
+      const result = await Effect.runPromise(modelPermit.withPermits(1)(Effect.promise(() => ai.embedImage(screenshotPath))));
+      return result._tag === "Ok" ? result.value : null;
     },
     warmCards: (asset: string) => warmCardPictures(blobs, derivedDir, asset),
     logger,
@@ -102,7 +106,8 @@ export const createLibrary = (
     Layer.effect(
       CaptureQueueService,
       Effect.gen(function* () {
-        const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester });
+        const models = yield* makeModelWorker({ db, producers: modelProducers, permit: modelPermit, logger });
+        const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester, wakeModels: models.wake });
         return yield* makeCaptureQueue({
           db,
           defaultPages: env.CAPTURE_CONCURRENCY,

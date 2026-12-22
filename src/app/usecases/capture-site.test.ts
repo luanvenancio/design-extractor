@@ -63,7 +63,7 @@ const build = async () => {
     };
   };
   const harvester: IHarvester = { capture: () => Effect.promise(() => visit("cap-1")) };
-  const deps = { db, harvester, captures, failures, quickProducers: [], modelProducers: async () => [], logger: silent };
+  const deps = { db, harvester, captures, failures, quickProducers: [], wakeModels: Effect.void, logger: silent };
   const count = (table: string) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
   return { db, deps, captures, failures, shot, visit, count };
 };
@@ -76,8 +76,9 @@ const until = async (what: () => boolean) => {
 describe("capture use case", () => {
   it("saves a capture", async () => {
     const t = await build();
-    const outcome = await Effect.runPromise(makeCaptureSite(t.deps)(URL_A));
-    expect(outcome).toEqual({ kind: "capture", id: "cap-1" });
+    let woken = 0;
+    const outcome = await Effect.runPromise(makeCaptureSite({ ...t.deps, wakeModels: Effect.sync(() => void (woken += 1)) })(URL_A));
+    expect([outcome, woken]).toEqual([{ kind: "capture", id: "cap-1" }, 1]);
     expect([t.count("captures"), existsSync(t.shot)]).toEqual([1, false]);
   });
 
