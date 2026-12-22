@@ -100,7 +100,7 @@ describe("capture use case", () => {
     const site = makeCaptureSite({
       ...t.deps,
       harvester: { capture: () => Effect.promise(() => t.visit("cap-2")) },
-      embedVisual: () => new Promise<number[] | null>(() => void (comparing = true)),
+      embedVisual: () => Effect.sync(() => void (comparing = true)).pipe(Effect.andThen(Effect.never)),
     });
     const fiber = Effect.runFork(site(URL_A));
     await until(() => comparing);

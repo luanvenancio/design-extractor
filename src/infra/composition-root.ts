@@ -1,14 +1,15 @@
 import { mkdirSync } from "fs";
 import path from "path";
 import * as BunServices from "@effect/platform-bun/BunServices";
-import { Context, Effect, Layer, ManagedRuntime, Semaphore } from "effect";
+import { Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { Env } from "@config/env";
-import type { IAIService, IHarvester, ILogger } from "@core/domain/ports";
+import type { IHarvester, ILogger } from "@core/domain/ports";
+import type { AiError } from "@core/errors/domain";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, makeSearchLibrary } from "@app/usecases/search-library.usecase";
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
-import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
+import { makeModels } from "@infra/external/models";
 import { PinoLoggerAdapter } from "@infra/logging/pino-logger.adapter";
 import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
@@ -66,34 +67,19 @@ export const createLibrary = (
   const failures = createFailureRepository(db);
   const captures = createCaptureRepository(db, blobs);
 
-  let models: Promise<IAIService | null> | null = null;
-  const getModels = (): Promise<IAIService | null> => {
-    models ??= TransformersAIAdapter.init().then((result) => {
-      if (result._tag === "Ok") return result.value;
-      logger.warn("Language models could not be loaded; search uses words only", { error: result.error });
-      models = null; // try again on the next use
-      return null;
-    });
-    return models;
-  };
-
-  const modelPermit = Semaphore.makeUnsafe(1);
-  const modelProducers = async () => {
-    const ai = await getModels();
-    return ai ? [textEmbeddingProducer(blobs, ai), visualTagsProducer(blobs, ai), visualEmbeddingProducer(blobs, ai)] : [];
-  };
+  const models = Effect.runSync(makeModels({ logger }));
+  /** A vector for the callers that can do without: null when the model cannot give one. */
+  const orNothing = (vector: Effect.Effect<number[], AiError>) => Effect.orElseSucceed(vector, () => null);
+  const modelProducers = Effect.map(models.ready, (ready) =>
+    ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : [],
+  );
 
   const captureSiteDeps = {
     db,
     captures,
     failures,
     quickProducers: [designDescriptionProducer(blobs), colorPaletteProducer(blobs)],
-    embedVisual: async (screenshotPath: string) => {
-      const ai = await getModels();
-      if (!ai) return null;
-      const result = await Effect.runPromise(modelPermit.withPermits(1)(Effect.promise(() => ai.embedImage(screenshotPath))));
-      return result._tag === "Ok" ? result.value : null;
-    },
+    embedVisual: (screenshotPath: string) => orNothing(models.embedImage(screenshotPath)),
     warmCards: (asset: string) => warmCardPictures(blobs, derivedDir, asset),
     logger,
   };
@@ -106,8 +92,8 @@ export const createLibrary = (
     Layer.effect(
       CaptureQueueService,
       Effect.gen(function* () {
-        const models = yield* makeModelWorker({ db, producers: modelProducers, permit: modelPermit, logger });
-        const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester, wakeModels: models.wake });
+        const worker = yield* makeModelWorker({ db, producers: modelProducers, logger });
+        const captureSite = makeCaptureSite({ ...captureSiteDeps, harvester: yield* Harvester, wakeModels: worker.wake });
         return yield* makeCaptureQueue({
           db,
           defaultPages: env.CAPTURE_CONCURRENCY,
@@ -141,18 +127,8 @@ export const createLibrary = (
     failures,
     minVectorScore: DEFAULT_MIN_VECTOR_SCORE,
     minVisualScore: MIN_VISUAL_SCORE,
-    embedVisual: async (text) => {
-      const ai = await getModels();
-      if (!ai) return null;
-      const result = await ai.embedTextForImages(text);
-      return result._tag === "Ok" ? result.value : null;
-    },
-    embed: async (text) => {
-      const ai = await getModels();
-      if (!ai) return null;
-      const result = await ai.generateEmbedding(text);
-      return result._tag === "Ok" ? result.value : null;
-    },
+    embedVisual: (text) => Effect.runPromise(orNothing(models.embedForImages(text))),
+    embed: (text) => Effect.runPromise(orNothing(models.embedText(text))),
   });
 
   return {

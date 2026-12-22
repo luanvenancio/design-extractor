@@ -23,10 +23,11 @@ describe("reprocessEnrichments", () => {
       kind: "design_description" as const,
       producer: "rule-based",
       producerVersion: "v1",
-      compute: async (capture: CaptureRow) => {
-        callCount += 1;
-        return { text: `description for ${capture.url}` };
-      },
+      compute: (capture: CaptureRow) =>
+        Effect.sync(() => {
+          callCount += 1;
+          return { text: `description for ${capture.url}` };
+        }),
     };
 
     const first = await Effect.runPromise(reprocessEnrichments(db, producer));
@@ -49,9 +50,9 @@ describe("reprocessEnrichments", () => {
       kind: "design_description" as const,
       producer: "rule-based",
       producerVersion: "v1",
-      compute: async () => ({ text: "old description" }),
+      compute: () => Effect.succeed({ text: "old description" }),
     };
-    const v2 = { ...v1, producerVersion: "v2", compute: async () => ({ text: "new description" }) };
+    const v2 = { ...v1, producerVersion: "v2", compute: () => Effect.succeed({ text: "new description" }) };
 
     await Effect.runPromise(reprocessEnrichments(db, v1));
     await Effect.runPromise(reprocessEnrichments(db, v2));
@@ -74,7 +75,7 @@ describe("reprocessEnrichments", () => {
         kind: "design_description",
         producer: "rule-based",
         producerVersion: "v1",
-        compute: async (c) => ({ text: `dark minimalist page for ${c.id}` }),
+        compute: (c) => Effect.succeed({ text: `dark minimalist page for ${c.id}` }),
       }),
     );
     await Effect.runPromise(
@@ -82,7 +83,7 @@ describe("reprocessEnrichments", () => {
         kind: "text_embedding",
         producer: "fake-embedder",
         producerVersion: "v1",
-        compute: async () => ({ vector: [1, 0, 0] }),
+        compute: () => Effect.succeed({ vector: [1, 0, 0] }),
       }),
     );
 

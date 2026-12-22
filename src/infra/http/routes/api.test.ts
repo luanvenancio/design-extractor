@@ -70,8 +70,8 @@ const build = async () => {
     degradedReasons: ["no_h1"],
   }));
   const row = { id: "cap-1", url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
-  await produceFor(db, row, designDescriptionProducer(blobs));
-  await produceFor(db, row, colorPaletteProducer(blobs));
+  await Effect.runPromise(produceFor(db, row, designDescriptionProducer(blobs)));
+  await Effect.runPromise(produceFor(db, row, colorPaletteProducer(blobs)));
   indexCapture(db, "cap-1");
 
   failures.save({ id: "fail-1", url: "https://nope.example", urlRaw: "https://nope.example", attemptedAt: 1_800_000_000_000, durationMs: 400, errorType: "NavigationFailed", cause: "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/", attempts: 1 });

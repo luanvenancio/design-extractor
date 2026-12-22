@@ -13,15 +13,14 @@ const fake = (broken: string[], seen: unknown[] = []) =>
 describe("model loading", () => {
   it("a broken classifier leaves text embeddings working", async () => {
     const loaded = await TransformersAIAdapter.init(fake(["zero-shot-image-classification"]));
-    if (loaded._tag === "Err") throw new Error("nothing loaded");
-    expect(await loaded.value.generateEmbedding("a page")).toEqual({ _tag: "Ok", value: [0.6, 0.8] });
-    const tags = await loaded.value.classifyImage("x.jpg");
-    expect(tags._tag === "Err" && tags.error.type).toBe("ServiceDegraded");
+    expect(await loaded.generateEmbedding("a page")).toEqual([0.6, 0.8]);
+    await expect(loaded.classifyImage("x.jpg")).rejects.toMatchObject({ _tag: "ModelUnavailable" });
   });
 
   it("fails when nothing loads", async () => {
-    const loaded = await TransformersAIAdapter.init(fake(["feature-extraction", "zero-shot-image-classification"]));
-    expect(loaded._tag === "Err" && loaded.error.type).toBe("ModelLoadFailed");
+    await expect(TransformersAIAdapter.init(fake(["feature-extraction", "zero-shot-image-classification"]))).rejects.toMatchObject({
+      _tag: "ModelLoadFailed",
+    });
   });
 
   it("loads with dtype fp32", async () => {

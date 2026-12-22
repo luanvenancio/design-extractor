@@ -27,7 +27,7 @@ type Deps = {
   /** Tells the model worker there is a new capture; model results are not part of the job. */
   readonly wakeModels: Effect.Effect<void>;
   /** The image model's vector for a screenshot file; null when the model is not available. Used to tell whether a page looks different. */
-  readonly embedVisual?: (screenshotPath: string) => Promise<number[] | null>;
+  readonly embedVisual?: (screenshotPath: string) => Effect.Effect<number[] | null>;
   /** Makes the small card pictures ahead of the first request. A failure here never fails the capture. */
   readonly warmCards?: (screenshotAsset: string) => Promise<void>;
   readonly logger: ILogger;
@@ -103,15 +103,15 @@ export const makeCaptureSite =
                 );
               }
               onProgress?.({ stage: "reading" });
-              for (const producer of deps.quickProducers) {
-                try {
-                  await produceFor(db, row, producer);
-                } catch (cause) {
-                  logger.warn("Enrichment failed", { kind: producer.kind, id: row.id, cause: String(cause) });
-                }
-              }
-              indexCapture(db, row.id);
             });
+            for (const producer of deps.quickProducers) {
+              yield* produceFor(db, row, producer).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.sync(() => logger.warn("Enrichment failed", { kind: producer.kind, id: row.id, cause: Cause.pretty(cause) })),
+                ),
+              );
+            }
+            indexCapture(db, row.id);
             done({ kind: "capture", id: row.id });
             // inside the uninterruptible part: a job cancelled now was still saved and needs its model results
             yield* deps.wakeModels;
@@ -142,7 +142,7 @@ export const makeCaptureSite =
           if (prior) {
             const embed = deps.embedVisual;
             if (prior.facts.embedding && embed)
-              embedding = yield* Effect.promise(() => embed(paths.screenshotAbsolute).catch(() => null));
+              embedding = yield* embed(paths.screenshotAbsolute);
             const signals = deriveSignals(snapshot, status);
             const next: VersionFacts = {
               contentHash: contentHashOf(snapshot),

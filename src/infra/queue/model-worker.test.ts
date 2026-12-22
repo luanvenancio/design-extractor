@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Effect, Exit, Scope, Semaphore } from "effect";
+import { Effect, Exit, Scope } from "effect";
+import { EnrichmentFailed } from "@core/errors/domain";
 import type { EnrichmentProducer } from "@infra/search/reprocess";
 import { openDatabase } from "@infra/sqlite/db";
 import { makeModelWorker } from "./model-worker";
@@ -20,7 +21,7 @@ const insert = (db: ReturnType<typeof openDatabase>, id: string, capturedAt: num
 
 type Db = ReturnType<typeof openDatabase>;
 const setup = async (
-  options: { ids?: string[]; fail?: string; none?: boolean; permit?: Semaphore.Semaphore; during?: (call: string, db: Db, wake: () => void) => void } = {},
+  options: { ids?: string[]; fail?: string; none?: boolean; during?: (call: string, db: Db, wake: () => void) => void } = {},
 ) => {
   const db = openDatabase(":memory:");
   (options.ids ?? []).forEach((id, i) => insert(db, id, i + 1));
@@ -29,29 +30,25 @@ const setup = async (
   const prepare = db.query.bind(db);
   db.query = ((sql: string) => (statements.push(sql), prepare(sql))) as typeof db.query;
   const calls: string[] = [];
-  let active = 0;
-  let peak = 0;
   const producer = (kind: "visual_tags" | "text_embedding"): EnrichmentProducer<unknown> => ({
     kind,
     producer: "fake",
     producerVersion: "v1",
-    compute: async (capture) => {
-      calls.push(`${capture.id}:${kind}`);
-      peak = Math.max(peak, ++active);
-      options.during?.(`${capture.id}:${kind}`, db, () => poke());
-      await Bun.sleep(2);
-      active -= 1;
-      if (options.fail === `${capture.id}:${kind}`) throw new Error("broken");
-      return kind === "visual_tags" ? { tags: ["x"] } : { dimensions: 1, vector: [1] };
-    },
+    compute: (capture) =>
+      Effect.gen(function* () {
+        calls.push(`${capture.id}:${kind}`);
+        options.during?.(`${capture.id}:${kind}`, db, () => poke());
+        yield* Effect.sleep("2 millis");
+        if (options.fail === `${capture.id}:${kind}`) return yield* new EnrichmentFailed({ kind, cause: "broken" });
+        return kind === "visual_tags" ? { tags: ["x"] } : { dimensions: 1, vector: [1] };
+      }),
   });
   const scope = Scope.makeUnsafe();
   open.push(scope);
   const worker = await Effect.runPromise(
     makeModelWorker({
       db,
-      producers: async () => (options.none ? [] : [producer("visual_tags"), producer("text_embedding")]),
-      permit: options.permit ?? Semaphore.makeUnsafe(1),
+      producers: Effect.sync(() => (options.none ? [] : [producer("visual_tags"), producer("text_embedding")])),
       logger: silent,
     }).pipe(Scope.provide(scope)),
   );
@@ -62,7 +59,7 @@ const setup = async (
     await tick();
   };
   const listings = () => statements.filter((s) => s.includes("dom_asset") && s.includes("ORDER BY")).length;
-  return { db, calls, rows, wake, listings, peak: () => peak };
+  return { db, calls, rows, wake, listings };
 };
 
 describe("model worker", () => {
@@ -119,18 +116,6 @@ describe("model worker", () => {
     await t.wake();
     expect(t.calls.filter((c) => c === "b:visual_tags")).toHaveLength(1);
     expect(t.rows()).toBe(3);
-  });
-
-  it("runs one computation at a time, sharing the permit with other model users", async () => {
-    const permit = Semaphore.makeUnsafe(1);
-    let release = () => {};
-    void Effect.runPromise(permit.withPermits(1)(Effect.promise(() => new Promise<void>((resolve) => (release = resolve)))));
-    const t = await setup({ ids: ["a", "b"], permit });
-    await tick();
-    expect(t.calls).toEqual([]);
-    release();
-    await Bun.sleep(60);
-    expect([t.calls.length, t.peak()]).toEqual([4, 1]);
   });
 
   it("does nothing when no models load", async () => {

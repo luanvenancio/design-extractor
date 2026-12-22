@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { Effect, Queue, Scope, Semaphore } from "effect";
+import { Cause, Effect, Queue, Scope } from "effect";
 import type { ILogger } from "@core/domain/ports";
 import { indexCapture, produceFor, type CaptureRow, type EnrichmentProducer } from "@infra/search/reprocess";
 
@@ -11,9 +11,7 @@ export interface ModelWorker {
 export interface ModelWorkerOptions {
   readonly db: Database;
   /** The producers that need a model; empty while the models cannot be loaded. */
-  readonly producers: () => Promise<readonly EnrichmentProducer<unknown>[]>;
-  /** One permit: model inference runs one at a time, whoever asks. */
-  readonly permit: Semaphore.Semaphore;
+  readonly producers: Effect.Effect<readonly EnrichmentProducer<unknown>[]>;
   readonly logger: ILogger;
 }
 
@@ -25,7 +23,7 @@ const keyOf = (id: string, p: EnrichmentProducer<unknown>) => `${id} ${p.kind} $
  */
 export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<ModelWorker, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { db, producers, permit, logger } = options;
+    const { db, producers, logger } = options;
     const wake = yield* Queue.sliding<void>(1);
     /** What failed; not tried again until the server restarts. */
     const failed = new Set<string>();
@@ -50,12 +48,15 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
     const fill = (row: CaptureRow, missing: readonly EnrichmentProducer<unknown>[]) =>
       Effect.gen(function* () {
         for (const producer of missing) {
-          yield* permit.withPermits(1)(Effect.tryPromise(() => produceFor(db, row, producer))).pipe(
-            Effect.catch((error) =>
-              Effect.sync(() => {
-                failed.add(keyOf(row.id, producer));
-                logger.warn("Model enrichment failed", { kind: producer.kind, id: row.id, cause: String(error.cause) });
-              }),
+          yield* produceFor(db, row, producer).pipe(
+            Effect.catchCause((cause) =>
+              // the server stopping is not the capture's failure
+              Cause.hasInterrupts(cause)
+                ? Effect.failCause(cause)
+                : Effect.sync(() => {
+                    failed.add(keyOf(row.id, producer));
+                    logger.warn("Model enrichment failed", { kind: producer.kind, id: row.id, cause: Cause.pretty(cause) });
+                  }),
             ),
           );
         }
@@ -66,7 +67,7 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
     const pass = Effect.gen(function* () {
       // nothing saved, nothing to load the models for
       if (!db.query("SELECT 1 FROM captures LIMIT 1").get()) return;
-      const all = yield* Effect.tryPromise(producers);
+      const all = yield* producers;
       if (!all.length) return;
       let rows = lacking(all);
       for (let i = 0; i < rows.length; i++) {

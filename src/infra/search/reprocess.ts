@@ -5,6 +5,8 @@ import { DISPOSABLE_INDEX_TABLES, wipeDisposableIndexes } from "@infra/sqlite/sc
 import { addressWords, facetText, fontStyle, fontText } from "./index-words";
 import { hexToHsl } from "./palette-match";
 import { noteFor } from "@infra/sqlite/library-queries";
+import { query } from "@infra/sqlite/query";
+import type { AiError, DatabaseError, EnrichmentFailed, StorageError } from "@core/errors/domain";
 
 export interface CaptureRow {
   readonly id: string;
@@ -18,32 +20,39 @@ export interface EnrichmentProducer<TPayload> {
   readonly kind: EnrichmentKind;
   readonly producer: string;
   readonly producerVersion: string;
-  readonly compute: (capture: CaptureRow) => Promise<TPayload>;
+  readonly compute: (capture: CaptureRow) => Effect.Effect<TPayload, ProducerError>;
 }
+
+export type ProducerError = AiError | StorageError | EnrichmentFailed;
 
 /**
  * Runs one producer on one capture and stores the result, unless a row for
  * this exact (capture, kind, producer, producerVersion) already exists.
  * Returns whether it wrote. Shared by the batch reprocess and the capture path.
  */
-export const produceFor = async <TPayload>(
+export const produceFor = <TPayload>(
   db: Database,
   capture: CaptureRow,
   producer: EnrichmentProducer<TPayload>,
-): Promise<boolean> => {
-  const existing = db
-    .query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`)
-    .get(capture.id, producer.kind, producer.producer, producer.producerVersion);
-  if (existing) return false;
+): Effect.Effect<boolean, ProducerError | DatabaseError> =>
+  Effect.gen(function* () {
+    const existing = yield* query("enrichments.find", () =>
+      db
+        .query(`SELECT 1 FROM enrichments WHERE capture_id = ? AND kind = ? AND producer = ? AND producer_version = ?`)
+        .get(capture.id, producer.kind, producer.producer, producer.producerVersion),
+    );
+    if (existing) return false;
 
-  const payload = await producer.compute(capture);
-  db.run(
-    `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-    [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
-  );
-  return true;
-};
+    const payload = yield* producer.compute(capture);
+    yield* query("enrichments.insert", () =>
+      db.run(
+        `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [capture.id, producer.kind, producer.producer, producer.producerVersion, Date.now(), JSON.stringify(payload)],
+      ),
+    );
+    return true;
+  });
 
 /**
  * Re-derives one enrichment kind for every capture, without ever reading
@@ -62,9 +71,12 @@ export const reprocessEnrichments = <TPayload>(
   db: Database,
   producer: EnrichmentProducer<TPayload>,
   options?: { readonly concurrency?: number },
-): Effect.Effect<{ readonly processed: number; readonly skipped: number }, never> =>
+): Effect.Effect<{ readonly processed: number; readonly skipped: number }, ProducerError | DatabaseError> =>
   Effect.gen(function* () {
-    const captures = db.query("SELECT id, url, dom_asset, screenshot_asset, status FROM captures").all() as CaptureRow[];
+    const captures = yield* query(
+      "captures.all",
+      () => db.query("SELECT id, url, dom_asset, screenshot_asset, status FROM captures").all() as CaptureRow[],
+    );
 
     let processed = 0;
     let skipped = 0;
@@ -73,7 +85,7 @@ export const reprocessEnrichments = <TPayload>(
       Stream.mapEffect(
         (capture) =>
           Effect.gen(function* () {
-            const wrote = yield* Effect.promise(() => produceFor(db, capture, producer));
+            const wrote = yield* produceFor(db, capture, producer);
             if (!wrote) {
               skipped += 1;
               return;
