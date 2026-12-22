@@ -1,6 +1,6 @@
 # Several pages of a site
 
-Status: written, waiting for approval.
+Status: approved.
 
 ## Why
 
