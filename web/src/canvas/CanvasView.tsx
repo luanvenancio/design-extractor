@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
+import { gatherSites } from "./sites"
 import { CaptureCard, FailedCard, GeneratingCard, captureRatio } from "@/components/cards"
 import { CapturePanel } from "@/components/CapturePanel"
 import { versionDate } from "@/components/VersionHistory"
@@ -210,6 +211,21 @@ export function CanvasView({ items, jobs, loaded, error, onJobDone, onChanged, q
       }
       next = [...front, ...next]
     }
+    // a capture that plays over a card stands in for it, so it keeps that card's site and rank
+    const cardOf = (id: string) => {
+      const n = byId.get(id)!
+      return n.kind === "job" ? (overs.current.get(n.job.id) ?? n) : n
+    }
+    const siteOf = (id: string) => {
+      const c = cardOf(id)
+      return c.kind === "job" ? c.job.site : c.site
+    }
+    const rankOf = (id: string) => {
+      const c = cardOf(id)
+      return c.kind === "job" ? Infinity : c.kind === "failure" ? c.attemptedAt : c.firstCapturedAt
+    }
+    // on the first fill every card is new, and the order it came in says where each site is
+    next = gatherSites(next, siteOf, rankOf, new Set(have.size ? added.map((n) => n.id) : []))
     order.current = next
   }
 
