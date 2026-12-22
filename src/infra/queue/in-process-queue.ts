@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { Cause, Context, Effect, Exit, FiberMap, Queue, Scope } from "effect";
 import type { ILogger } from "@core/domain/ports";
 import type { CaptureProgress, ProgressSink } from "@core/domain/progress";
+import { siteKey } from "@core/logic/site";
 import { createJobStore, type Job, type JobState, type Settings } from "./job-store";
 
 export type { Job, JobState, Settings } from "./job-store";
@@ -10,6 +11,7 @@ export type { Job, JobState, Settings } from "./job-store";
 export interface JobEvent {
   readonly jobId: string;
   readonly url: string;
+  readonly site: string;
   readonly state: JobState;
   /** Set when the job finished: the capture or failure it produced. */
   readonly captureId?: string;
@@ -37,7 +39,7 @@ export interface CaptureQueue {
   readonly status: Effect.Effect<QueueStatus>;
   readonly configure: (patch: Partial<Settings>) => Effect.Effect<QueueStatus>;
   /** Jobs not finished yet, so a page opened mid-capture can show them. */
-  readonly jobs: Effect.Effect<{ jobId: string; url: string; state: "queued" | "running" }[]>;
+  readonly jobs: Effect.Effect<{ jobId: string; url: string; site: string; state: "queued" | "running" }[]>;
 }
 
 export class CaptureQueueService extends Context.Service<CaptureQueueService, CaptureQueue>()("design-extractor/CaptureQueue") {}
@@ -65,7 +67,8 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     const { db, run, onEvent, onProgress, logger } = options;
     const store = createJobStore(db);
     const settings = () => store.settings({ paused: false, pages: options.defaultPages, perSite: 1 });
-    const emit = (job: Job, event: Omit<JobEvent, "jobId" | "url">) => onEvent({ jobId: job.id, url: job.url, ...event });
+    const emit = (job: Job, event: Omit<JobEvent, "jobId" | "url" | "site">) =>
+      onEvent({ jobId: job.id, url: job.url, site: siteKey(job.url), ...event });
 
     for (const job of store.recover()) options.onInterrupted(job);
 
@@ -176,6 +179,6 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
           poke();
           return status;
         }),
-      jobs: Effect.sync(() => store.open().map((j) => ({ jobId: j.id, url: j.url, state: j.state as "queued" | "running" }))),
+      jobs: Effect.sync(() => store.open().map((j) => ({ jobId: j.id, url: j.url, site: siteKey(j.url), state: j.state as "queued" | "running" }))),
     };
   });

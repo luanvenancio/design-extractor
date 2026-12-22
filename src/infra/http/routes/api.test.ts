@@ -96,7 +96,28 @@ const build = async () => {
     derivedDir,
     shutdown: async () => {},
   };
-  return { api: client(library), library, events, derivedDir };
+  /** Another capture, of any address at any time. */
+  const capture = (id: string, url: string, at: number) =>
+    Effect.runPromise(createCaptureRepository(db, blobs).save({
+      snapshot: {
+        id,
+        url,
+        timestamp: new Date(at),
+        meta: { title: id, seoDescription: "" },
+        designDescription: "",
+        signals: { domDepth: 1, nodeCount: 1, pageHeight: 2400, mainContentWidth: 640, typographyRatio: 1, interactiveElements: 0, dominantColors: [], headingFont: { family: null, weight: null }, bodyFont: { family: null, weight: null }, hints },
+      },
+      urlRaw: url,
+      screenshotPath: shot,
+      screenshotExtension: "jpg",
+      screenshotSize: { width: 640, height: 2400 },
+      captureScale: 2,
+      durationMs: 1,
+      httpStatus: 200,
+      status: "complete",
+      degradedReasons: [],
+    }));
+  return { api: client(library), library, events, derivedDir, capture };
 };
 
 describe("api", () => {
@@ -264,6 +285,37 @@ describe("api: controlling captures", () => {
     const { api } = await paused();
     expect(await (await send(api, "DELETE", "/jobs")).json()).toEqual({ cancelled: 2 });
     expect(await (await send(api, "GET", "/jobs")).json()).toEqual({ data: [] });
+  });
+});
+
+describe("api: the pages of a site", () => {
+  it("says which site each card is on, how many pages it has and when the address was first captured", async () => {
+    const { api, library, capture } = await build();
+    await capture("cap-2", "https://acme.example/pricing", 1_750_000_000_000);
+    await capture("cap-3", "https://blog.acme.example/", 1_600_000_000_000);
+    library.failures.save({ id: "fail-2", url: "https://shop.acme.example/", urlRaw: "https://shop.acme.example", attemptedAt: 1, durationMs: 1, errorType: "NavigationFailed", cause: "x", attempts: 1 });
+    const byId = async (query: string) => {
+      const { data } = (await (await api.request(`/captures${query}`)).json()) as { data: { id: string }[] };
+      return Object.fromEntries(data.map((d) => [d.id, d]));
+    };
+
+    const all = await byId("?all=1");
+    const pricing = { site: "acme.example", pages: 2, firstCapturedAt: 1_700_000_000_000 };
+    expect(all["cap-1"]).toMatchObject(pricing);
+    expect(all["cap-2"]).toMatchObject(pricing);
+    expect(all["cap-3"]).toMatchObject({ site: "acme.example", pages: 2, firstCapturedAt: 1_600_000_000_000 });
+    expect(all["fail-2"]).toMatchObject({ site: "acme.example" });
+    expect(all["fail-1"]).toMatchObject({ site: "nope.example" });
+    expect((await byId("?ids=cap-1"))["cap-1"]).toMatchObject(pricing);
+  });
+
+  it("says the site of a job, in its events and in the open jobs", async () => {
+    const { api, events } = await build();
+    const headers = { "content-type": "application/json" };
+    await api.request("/queue", { method: "PATCH", headers, body: JSON.stringify({ paused: true }) });
+    await api.request("/captures", { method: "POST", headers, body: JSON.stringify({ urls: ["https://docs.a.example/start"] }) });
+    expect(events).toMatchObject([{ state: "queued", site: "a.example" }]);
+    expect(await (await api.request("/jobs")).json()).toMatchObject({ data: [{ state: "queued", site: "a.example" }] });
   });
 });
 

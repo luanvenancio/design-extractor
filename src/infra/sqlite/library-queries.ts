@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { CaptureFailure, CaptureStatus, ColorPalettePayload, PageType, SignalsPayload } from "@core/domain/capture";
 import { failureText, reasonText } from "@core/logic/reasons";
+import { siteKey } from "@core/logic/site";
 
 /** One capture as the canvas needs it: enough to place and label a card, no pixels. */
 export interface CanvasCapture {
@@ -17,6 +18,12 @@ export interface CanvasCapture {
   readonly scale: number;
   /** How many captures this address has, this one included. */
   readonly versions: number;
+  /** What the pages of one site are grouped by. */
+  readonly site: string;
+  /** How many addresses of the site are stored, this one included. */
+  readonly pages: number;
+  /** When this address was captured for the first time. */
+  readonly firstCapturedAt: number;
   /** Set on a capture that is not the newest of its address: only the search brings these to the canvas. */
   readonly older?: true;
 }
@@ -25,6 +32,7 @@ export interface CanvasFailure {
   readonly kind: "failure";
   readonly id: string;
   readonly url: string;
+  readonly site: string;
   readonly attemptedAt: number;
   readonly errorType: string;
   readonly reason: string;
@@ -67,6 +75,7 @@ type CaptureRow = {
   signals_json: string | null;
   versions?: number;
   latest_id?: string;
+  first_captured_at?: number;
   content_hash?: string;
 };
 
@@ -74,7 +83,8 @@ const LATEST_SIGNALS = `(SELECT payload_json FROM enrichments e WHERE e.capture_
 
 const parse = <T>(json: string | null): T | null => (json ? (JSON.parse(json) as T) : null);
 
-const toCanvasCapture = (row: CaptureRow): CanvasCapture => {
+const toCanvasCapture = (row: CaptureRow, pages: ReadonlyMap<string, number>): CanvasCapture => {
+  const site = siteKey(row.url);
   const signals = parse<SignalsPayload>(row.signals_json);
   return {
     kind: "capture",
@@ -88,6 +98,9 @@ const toCanvasCapture = (row: CaptureRow): CanvasCapture => {
     height: row.screenshot_height,
     scale: row.capture_scale,
     versions: row.versions ?? 1,
+    site,
+    pages: pages.get(site) ?? 1,
+    firstCapturedAt: row.first_captured_at ?? row.captured_at,
     ...(row.latest_id && row.latest_id !== row.id ? { older: true as const } : {}),
   };
 };
@@ -96,6 +109,7 @@ const toCanvasFailure = (f: CaptureFailure): CanvasFailure => ({
   kind: "failure",
   id: f.id,
   url: f.urlRaw,
+  site: siteKey(f.url),
   attemptedAt: f.attemptedAt,
   errorType: f.errorType,
   reason: failureText(f.errorType, f.cause),
@@ -104,6 +118,18 @@ const toCanvasFailure = (f: CaptureFailure): CanvasFailure => ({
 /** Versions of one address, and the newest of them: the canvas shows one card per address. */
 const VERSIONS = `(SELECT COUNT(*) FROM captures x WHERE x.url = c.url)`;
 const NEWEST = `(SELECT x.id FROM captures x WHERE x.url = c.url ORDER BY x.captured_at DESC, x.rowid DESC LIMIT 1)`;
+
+const FIRST_CAPTURED = `(SELECT MIN(x.captured_at) FROM captures x WHERE x.url = c.url)`;
+
+/** How many addresses each site has stored. */
+const pagesBySite = (db: Database): ReadonlyMap<string, number> => {
+  const pages = new Map<string, number>();
+  for (const { url } of db.query(`SELECT DISTINCT url FROM captures`).all() as { url: string }[]) {
+    const site = siteKey(url);
+    pages.set(site, (pages.get(site) ?? 0) + 1);
+  }
+  return pages;
+};
 
 /** A very high safety cap, for absurd cases only (a loop re-adding one address). Normal use never meets it. */
 export const MAX_VERSIONS = 200;
@@ -121,16 +147,17 @@ export interface ListOptions {
 /** One card per address (the newest capture), newest first. Reads the database only; no blob is opened. */
 export const listCaptures = (db: Database, { all, ids }: ListOptions = {}): CanvasCapture[] => {
   const where = ids ? `WHERE c.id IN (${ids.map(() => "?").join(",") || "NULL"})` : all ? "" : `WHERE c.id = ${NEWEST}`;
+  const pages = pagesBySite(db);
   return (
     db
       .query(
         `SELECT c.id, c.url, c.url_raw, c.captured_at, c.status, c.degraded_reasons, c.screenshot_asset,
                 c.screenshot_width, c.screenshot_height, c.capture_scale, c.duration_ms, c.http_status,
-                ${LATEST_SIGNALS} AS signals_json, ${VERSIONS} AS versions, ${NEWEST} AS latest_id
+                ${LATEST_SIGNALS} AS signals_json, ${VERSIONS} AS versions, ${NEWEST} AS latest_id, ${FIRST_CAPTURED} AS first_captured_at
          FROM captures c ${where} ORDER BY c.captured_at DESC`,
       )
       .all(...(ids ?? [])) as CaptureRow[]
-  ).map(toCanvasCapture);
+  ).map((row) => toCanvasCapture(row, pages));
 };
 
 // ---------- history of one address ----------
