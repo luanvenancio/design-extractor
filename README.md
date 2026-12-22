@@ -6,6 +6,10 @@ Design Extractor is a self-hosted backend that captures websites, extracts quant
 
 This project is also a deep dive into building a resilient, fault-tolerant system using modern TypeScript tooling.
 
+## Importing bookmarks
+
+With the server running (`bun src/server.ts`): `bun run import <bookmarks.html> --folder "Name"`, then follow and control it with `bun run jobs [status|pause|resume|cancel [id]|limit <pages>|site-limit <n>]`.
+
 ## The Core Problem
 
 Saving a URL is easy. Remembering _why_ you saved it is hard. This project aims to automate the "remembering" part by analyzing the structural and aesthetic properties of a site at the time of capture. The entire architecture is built to support this goal reliably.

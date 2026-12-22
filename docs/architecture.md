@@ -5,12 +5,13 @@ flowchart TB
   subgraph Clients
     UI["Web app (web/)<br/>TypeScript + React 19, CSS (Tailwind 4), PixiJS canvas"]
     MCP["MCP server (mcp/)<br/>JavaScript"]
-    CLI["Command line (src/cli/)<br/>TypeScript: import bookmarks, reprocess"]
+    CLI["Command line (src/cli/)<br/>TypeScript: import bookmarks, control jobs, reprocess"]
   end
 
   subgraph Server["Server (src/), TypeScript on Bun"]
-    API["HTTP API (Hono) + WebSocket"]
-    QUEUE["Capture queue (in process)"]
+    API["HTTP API (Effect HttpApi) + WebSocket"]
+    QUEUE["Capture queue (Effect, jobs kept in SQLite)"]
+    WORKER["Model worker<br/>fills in tags and vectors"]
     SEARCH["Search: words + meaning + looks"]
     AI["Models on this machine (Transformers.js)<br/>MiniLM, CLIP, SigLIP"]
   end
@@ -30,7 +31,9 @@ flowchart TB
   API --> QUEUE --> PW
   PW --> FILES
   QUEUE --> DB
-  QUEUE --> AI
+  QUEUE -->|wakes| WORKER
+  WORKER --> AI
+  WORKER --> DB
   API --> SEARCH --> DB
   SEARCH --> AI
 ```
@@ -44,6 +47,14 @@ flowchart TB
 | `src/infra` | Database, files, browser, models, queue, HTTP routes |
 | `web/src` | Canvas, details panel, search bar. Builds into `public/` |
 | `mcp` | Lets an AI agent read the library |
+
+## How an import runs
+
+- Every link is a row in `capture_jobs`. A restart or Ctrl+C puts unfinished jobs back in the queue; a job that was running at two unclean stops becomes a failure.
+- 3 pages at once (`CAPTURE_CONCURRENCY`) and 1 per site. Both can be changed while it runs, and are saved.
+- `bun run jobs [status|pause|resume|cancel [id]|limit <pages>|site-limit <n>]`, or `GET`/`PATCH /api/queue` and `DELETE /api/jobs[/:id]`.
+- A capture runner that crashes or goes silent is replaced and the capture tried again, 3 times in all.
+- A job is done once the capture is saved. Model results follow, one at a time.
 
 ## Languages
 

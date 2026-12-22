@@ -18,6 +18,12 @@ describe("harvest errors", () => {
     expect(tag("Target closed", "extract", false)).toBe("BrowserCrashed");
   });
 
+  it("does not call an error answer or a redirect loop a timeout", () => {
+    expect(tag("page.goto: net::ERR_HTTP_RESPONSE_CODE_FAILURE at https://a.example/404", "navigate")).toBe("NavigationFailed");
+    expect(tag("page.goto: net::ERR_TOO_MANY_REDIRECTS at https://a.example/", "navigate")).toBe("NavigationFailed");
+    expect(failureText("NavigationFailed", "net::ERR_HTTP_RESPONSE_CODE_FAILURE")).toBe("The server answered with an error and no page.");
+  });
+
   it("retries only transient failures", () => {
     const retried = [NavigationTimeout, BrowserCrashed, RunnerFailed];
     const final = [NavigationFailed, BrowserInitFailed, DomExtractionFailed, MediaCaptureFailed];

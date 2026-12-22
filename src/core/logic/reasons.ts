@@ -21,6 +21,8 @@ export const failureText = (errorType: string, cause: string): string => {
   if (errorType === "RunnerFailed") return "The capture process stopped while capturing this page.";
   if (errorType === "DomExtractionFailed") return "The page loaded but could not be read.";
   if (errorType === "MediaCaptureFailed") return "The page loaded but no screenshot could be taken.";
+  if (/HTTP_RESPONSE_CODE_FAILURE/.test(cause)) return "The server answered with an error and no page.";
+  if (/TOO_MANY_REDIRECTS/.test(cause)) return "The address redirects in a loop.";
   if (/NAME_NOT_RESOLVED/.test(cause)) return "The address could not be found.";
   if (/CERT|SSL/.test(cause)) return "The site's security certificate is not valid.";
   if (/CONNECTION_REFUSED|CONNECTION_RESET|ADDRESS_UNREACHABLE/.test(cause)) return "The site refused the connection.";
