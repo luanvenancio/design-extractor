@@ -1,6 +1,6 @@
 // The import, as part of the search bar's panel and in its voice: a heading like "Recent",
 // the page in hand under it, and the lists when opened.
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { ArrowUpRight, Check, ChevronUp, CircleAlert, RotateCw, Upload, WifiOff, X } from "lucide-react"
 import { toast } from "sonner"
 
@@ -19,6 +19,9 @@ type Props = {
   onJump: (id: string) => void
   onChanged: () => void
 }
+
+/** How long a clean finish stays before it clears itself. One with failures waits for the person. */
+const FINISHED_STAYS_MS = 8000
 
 const count = (n: number, one: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : one + "s"}`
 const address = (url: string) => url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")
@@ -289,6 +292,20 @@ export function ImportStatus({ imp, expanded, barOpen, onExpand, onJump, onChang
     if (barOpen) (document.activeElement as HTMLElement | null)?.blur()
     onExpand(!open)
   }
+  // nothing to show means no arrow and nothing to press
+  const more = imp.failures.length + imp.running.length + imp.waiting.length + imp.saved.length > 0
+
+  // the clock waits while the pointer or the keyboard is on it, or it is open
+  const [held, setHeld] = useState(false)
+  const leaving = imp.state === "finished" && !open && !held
+  const dismiss = useRef(imp.dismiss)
+  useEffect(() => void (dismiss.current = imp.dismiss))
+  useEffect(() => {
+    if (!leaving) return
+    const t = window.setTimeout(() => dismiss.current(), FINISHED_STAYS_MS)
+    return () => clearTimeout(t)
+  }, [leaving])
+
   const failedTo = () => void toast("That did not work. Is the server running?")
   const retry = (f: Failure) => void retryFailure(f.id).then(onChanged, failedTo)
   const remove = (f: Failure) => {
@@ -306,6 +323,10 @@ export function ImportStatus({ imp, expanded, barOpen, onExpand, onJump, onChang
       className="import mb-1 border-b border-white/8 px-1 pb-1"
       data-instant={byKey || barOpen}
       data-open={open}
+      onPointerEnter={() => setHeld(true)}
+      onPointerLeave={() => setHeld(false)}
+      onFocus={() => setHeld(true)}
+      onBlur={() => setHeld(false)}
       // keys pressed here are not for the search list, and Escape only closes this
       onKeyDown={(e) => {
         e.stopPropagation()
@@ -313,7 +334,7 @@ export function ImportStatus({ imp, expanded, barOpen, onExpand, onJump, onChang
       }}
     >
       <div role="status" className="flex h-8 items-center gap-2 pr-1">
-        <button type="button" aria-expanded={open} onClick={(e) => toggle(e.detail === 0)} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+        <button type="button" disabled={!more} aria-expanded={open} onClick={(e) => toggle(e.detail === 0)} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 text-left text-xs text-muted-foreground enabled:hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
           {sign && (
             <span key={"sign-" + imp.state} className="import-badge flex shrink-0 [&>svg]:size-3.5">
               {sign}
@@ -323,7 +344,7 @@ export function ImportStatus({ imp, expanded, barOpen, onExpand, onJump, onChang
             {title}
           </span>
           {hint && <span className="truncate tabular-nums opacity-70">{hint}</span>}
-          <ChevronUp className="import-turn size-3.5 shrink-0" />
+          {more && <ChevronUp className="import-turn size-3.5 shrink-0" />}
         </button>
         {!barOpen && <Control imp={imp} />}
       </div>

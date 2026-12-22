@@ -80,7 +80,9 @@ export function useImport(items: Item[], jobs: Job[], connected: boolean, sendin
   const [seen, setSeen] = useState(() => new Set<string>())
   const failures = items.filter((it): it is Failure => it.kind === "failure" && (seen.has(it.id) || (since !== null && it.attemptedAt >= since)))
 
-  const active = total > CARDS_UP_TO && (open.length > 0 || since !== dismissed)
+  // which import a dismissal was for; a server that does not say when it began is told apart by its size
+  const key = since ?? -finished
+  const active = total > CARDS_UP_TO && (open.length > 0 || key !== dismissed)
   if (active && failures.some((f) => !seen.has(f.id))) setSeen(new Set([...seen, ...failures.map((f) => f.id)]))
 
   const paused = !!status?.paused
@@ -91,9 +93,9 @@ export function useImport(items: Item[], jobs: Job[], connected: boolean, sendin
   }
   const dismiss = () => {
     setSeen(new Set())
-    setDismissed(since ?? 0)
+    setDismissed(key)
     try {
-      localStorage.setItem(DISMISSED, String(since ?? 0))
+      localStorage.setItem(DISMISSED, String(key))
     } catch {
       // private window: the summary comes back on reload
     }
