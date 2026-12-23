@@ -96,6 +96,13 @@ export const searchLibrary = async (q: string, filter: { type?: string | undefin
   return ((await res.json()) as { data: Hit[] }).data
 }
 
+export type Facets = { fonts: { name: string; count: number }[]; colors: string[] }
+export const fetchFacets = async (): Promise<Facets> => {
+  const res = await fetch("/api/facets")
+  if (!res.ok) throw new Error(await failText(res))
+  return (await res.json()) as Facets
+}
+
 /** The sites whose screenshot looks closest to this capture's, best first. */
 export const fetchSimilar = async (id: string): Promise<Hit[]> => {
   const res = await fetch(`/api/captures/${id}/similar`)
@@ -103,10 +110,10 @@ export const fetchSimilar = async (id: string): Promise<Hit[]> => {
   return ((await res.json()) as { data: Hit[] }).data
 }
 
-/** Links to capture: one job each, however many there are. The server says which links it would not take. */
-export const startCaptures = (urls: string[]) =>
+/** Links to capture: one job each, however many there are. The server says which links it would not take. With `set`, each saved page joins it. */
+export const startCaptures = (urls: string[], set?: string) =>
   inBatches(urls, async (batch) => {
-    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ urls: batch }) })
+    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ urls: batch, ...(set ? { set } : {}) }) })
     const body = (await res.json().catch(() => ({}))) as Partial<CaptureAnswer>
     return { ok: res.ok, jobs: body.jobs ?? [], rejected: body.rejected ?? [], capped: body.capped ?? [], error: body.error ?? `The library answered ${res.status}` }
   })

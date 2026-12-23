@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { Effect } from "effect";
 import { openDatabase } from "@infra/sqlite/db";
+import { createSet, deleteSet, listSets, updateSet } from "@infra/sqlite/sets-repository";
 import { createJobStore } from "./job-store";
 
 const run = Effect.runSync;
@@ -114,5 +115,84 @@ describe("capture job store", () => {
       expect(run(createJobStore(second).settings(defaults))).toEqual({ paused: true, pages: 5, perSite: 1 });
       second.close();
     });
+  });
+});
+
+describe("capturing into a set", () => {
+  const saved = (db: Database, id: string, url: string) =>
+    db.run(
+      `INSERT INTO captures (id, url, url_raw, content_hash, captured_at, status, screenshot_asset, dom_asset) VALUES (?, ?, ?, ?, 1, 'complete', 's', 'd')`,
+      [id, url, url, id],
+    );
+  const setup = (location = ":memory:") => {
+    const db = openDatabase(location);
+    return { db, jobs: createJobStore(db), urls: (id: string) => run(listSets(db)).find((s) => s.id === id)?.urls };
+  };
+  /** The job asked for a.example and the page saved was b.example: what a redirect does. */
+  const finishWith = (state: "done" | "unchanged" | "failed" | "cancelled", prepare: (db: Database) => void = () => {}) => {
+    const t = setup();
+    run(createSet(t.db, { id: "s", name: "S" }));
+    run(t.jobs.add("https://a.example", "s"));
+    const job = run(t.jobs.claim(1))!;
+    saved(t.db, "c", "https://b.example");
+    prepare(t.db);
+    run(t.jobs.finish(job.id, state, "c"));
+    return t;
+  };
+
+  it("a finished job puts the saved address in its set", () => {
+    expect(finishWith("done").urls("s")).toEqual(["https://b.example"]);
+  });
+
+  it("unchanged does too", () => {
+    expect(finishWith("unchanged").urls("s")).toEqual(["https://b.example"]);
+  });
+
+  it("a failed or cancelled job adds nothing", () => {
+    expect([finishWith("failed").urls("s"), finishWith("cancelled").urls("s")]).toEqual([[], []]);
+  });
+
+  it("a deleted set is skipped", () => {
+    const t = finishWith("done", (db) => run(deleteSet(db, "s")));
+    expect(t.db.query("SELECT COUNT(*) AS n FROM set_pages").get()).toEqual({ n: 0 });
+    expect(run(listSets(t.db))).toEqual([]);
+  });
+
+  it("an archived set is skipped", () => {
+    expect(finishWith("done", (db) => run(updateSet(db, "s", { archived: true }))).urls("s")).toEqual([]);
+  });
+
+  it("the binding survives reopening the database", () => {
+    onDisk((file) => {
+      const first = setup(file);
+      run(createSet(first.db, { id: "s", name: "S" }));
+      run(first.jobs.add("https://a.example", "s"));
+      run(first.jobs.claim(1));
+      first.db.close();
+      const t = setup(file);
+      run(t.jobs.recover());
+      const job = run(t.jobs.claim(1))!;
+      saved(t.db, "c", "https://a.example");
+      run(t.jobs.finish(job.id, "done", "c"));
+      expect(t.urls("s")).toEqual(["https://a.example"]);
+      t.db.close();
+    });
+  });
+
+  it("two sets asking for one queued address both get it", () => {
+    const t = setup();
+    for (const id of ["s", "t"]) run(createSet(t.db, { id, name: id }));
+    run(t.jobs.add("https://a.example", "s"));
+    run(t.jobs.add("https://www.a.example/", "t"));
+    const job = run(t.jobs.claim(1))!;
+    saved(t.db, "c", "https://a.example");
+    run(t.jobs.finish(job.id, "done", "c"));
+    expect([t.urls("s"), t.urls("t")]).toEqual([["https://a.example"], ["https://a.example"]]);
+  });
+
+  it("bindings are cleared with the finished jobs", () => {
+    const t = finishWith("done");
+    run(t.jobs.add("https://z.example"));
+    expect(t.db.query("SELECT COUNT(*) AS n FROM job_sets").get()).toEqual({ n: 0 });
   });
 });
