@@ -1,11 +1,12 @@
-// THROWAWAY: the current "capture in progress" card beside two other takes on it, fed the same visit.
+// THROWAWAY: one sweep reveals the capture; three takes on how colours and words arrive after it.
 import { fetchDetail, imageBase, type CaptureDetail } from "@/lib/api"
-import { mountGenerating } from "@/lib/generating"
 
 const W = 240
 const VIEW = W * (1080 / 1280)
-const EASE = "cubic-bezier(0.23, 1, 0.32, 1)"
+const OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
+const IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)"
 const calm = matchMedia("(prefers-reduced-motion: reduce)")
+const host = "example.com"
 
 const load = (src: string) =>
   new Promise<HTMLImageElement>((ok, no) => {
@@ -15,7 +16,7 @@ const load = (src: string) =>
     i.src = src
   })
 
-const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = "") => {
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") => {
   const e = document.createElement(tag)
   e.className = cls
   e.textContent = text
@@ -23,126 +24,171 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = "
 }
 
 type Visit = { frames: string[]; picture: string; detail: CaptureDetail; pace: number }
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const host = "example.com"
+type Card = { shot: HTMLElement; meta: HTMLElement; title: HTMLElement; cap: HTMLElement; height: number }
+type Ending = (c: Card, v: Visit) => Promise<void>
 
-// the two alternatives share the card and the visit; only the ending differs
-function card(root: HTMLElement) {
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** Runs an animation and holds its end. Under reduced motion only the opacity is kept. */
+function move(e: Element, frames: Keyframe[], options: KeyframeAnimationOptions) {
+  const kept = calm.matches ? frames.map((f) => ({ opacity: f.opacity ?? 1 })) : frames
+  return e.animate(kept, { easing: OUT, fill: "both", ...options })
+}
+
+/** The visit, then one sweep that turns the dim page being read into the finished picture. */
+async function sweep(root: HTMLElement, v: Visit): Promise<Card> {
   const shot = el("div", "alt-shot")
   const bar = el("div", "alt-bar")
+  const title = el("div", "g-title", host)
   const cap = el("div", "g-cap", `Loading ${host}`)
   const meta = el("div", "g-meta")
-  meta.append(el("div", "g-title", host), cap)
+  meta.append(title, cap)
   shot.style.height = VIEW + "px"
   shot.append(bar)
   root.append(shot, meta)
-  return { shot, bar, cap }
-}
+  const p = v.pace
 
-async function visit(c: ReturnType<typeof card>, v: Visit) {
-  c.bar.animate([{ scale: "0 1" }, { scale: "1 1" }], { duration: (v.frames.length + 1) * 450 * v.pace, fill: "forwards" })
-  await wait(450 * v.pace)
-  for (const [i, frame] of v.frames.entries()) {
+  bar.animate([{ scale: "0 1" }, { scale: "1 1" }], { duration: (v.frames.length + 1) * 420 * p, fill: "forwards" })
+  await wait(420 * p)
+  const seen: HTMLImageElement[] = []
+  for (const frame of v.frames) {
     const img = await load("data:image/jpeg;base64," + frame)
     img.className = "alt-frame"
-    c.shot.insertBefore(img, c.bar)
-    // each frame fades over the last, so the scroll reads as one movement
-    img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220 * v.pace, easing: "ease" })
-    c.cap.textContent = `Visiting, ${i + 1} of ${v.frames.length}`
-    await wait(450 * v.pace)
+    shot.insertBefore(img, bar)
+    img.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220 * p })
+    seen.push(img)
+    cap.textContent = "Visiting"
+    await wait(420 * p)
   }
-  c.bar.remove()
-}
+  bar.remove()
 
-/** The picture unrolls once; its colours fly into a strip on it; the font is named. Nothing is added below the card. */
-async function collect(root: HTMLElement, v: Visit) {
-  const c = card(root)
-  await visit(c, v)
+  // what is about to be revealed has to look different from what is on screen: the visit dims first
   const d = v.detail
-  const H = W * Math.min(d.screenshot.height / d.screenshot.width, 1.7)
-  const full = el("div", "alt-full")
-  full.style.backgroundImage = `url("${v.picture}")`
-  c.shot.append(full)
-  c.cap.textContent = "Reading colours"
-  full.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200 * v.pace, fill: "both" })
-  c.shot.animate([{ height: VIEW + "px" }, { height: H + "px" }], { duration: 320 * v.pace, easing: EASE, fill: "forwards" })
-  await wait(350 * v.pace)
+  const height = W * Math.min(d.screenshot.height / d.screenshot.width, 1.7)
+  const ghost = el("div", "alt-full alt-ghost")
+  ghost.style.backgroundImage = `url("${v.picture}")`
+  shot.append(ghost)
+  move(ghost, [{ opacity: 0 }, { opacity: 1 }], { duration: 300 * p })
+  shot.animate([{ height: VIEW + "px" }, { height: height + "px" }], { duration: 300 * p, easing: OUT, fill: "forwards" })
+  cap.textContent = "Reading the page"
+  await wait(420 * p)
+  seen.forEach((i) => i.remove())
 
-  const strip = el("div", "alt-strip")
-  c.shot.append(strip)
-  strip.animate([{ opacity: 0, translate: "0 8px" }, { opacity: 1, translate: "0 0" }], { duration: 200 * v.pace, easing: EASE })
-  const colors = d.palette?.colors ?? []
-  const size = 22
-  const gap = 6
-  const left = (W - colors.length * (size + gap) + gap) / 2
-  const dots = colors.map((col, i) => {
-    const dot = el("i", "alt-dot")
-    dot.style.background = col.hex
-    const x = left + i * (size + gap)
-    const y = H - size - 16
-    dot.style.left = x + "px"
-    dot.style.top = y + "px"
-    c.shot.append(dot)
-    // from where the colour was found to its place in the strip
-    const from = `${col.x * W - x - size / 2}px ${col.y * H - y - size / 2}px`
-    dot.animate(calm.matches ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, translate: from, scale: "1.5" }, { opacity: 1, translate: from, scale: "1.5", offset: 0.25 }, { opacity: 1, translate: "0 0", scale: "1" }], { duration: 650 * v.pace, delay: (200 + i * 110) * v.pace, easing: "cubic-bezier(0.77, 0, 0.175, 1)", fill: "both" })
-    return dot
-  })
-  await wait((200 + colors.length * 110 + 700) * v.pace)
-
-  const family = d.signals?.headingFont?.family
-  const chip = el("div", "alt-font")
-  if (family) {
-    chip.append(el("b", "", "Aa"), el("span", "", family))
-    c.shot.append(chip)
-    chip.animate([{ opacity: 0, translate: "0 8px" }, { opacity: 1, translate: "0 0" }], { duration: 220 * v.pace, easing: EASE })
-    c.cap.textContent = "Naming the fonts"
-    await wait(900 * v.pace)
-  }
-  for (const e of [strip, chip, ...dots]) e.animate([{ opacity: 0 }], { duration: 250 * v.pace, fill: "forwards" })
-  c.cap.textContent = host
-}
-
-/** A single sweep turns the visit into the saved picture; what was read is left under the title. */
-async function sweep(root: HTMLElement, v: Visit) {
-  const c = card(root)
-  await visit(c, v)
-  const d = v.detail
-  const H = W * Math.min(d.screenshot.height / d.screenshot.width, 1.7)
   const full = el("div", "alt-full")
   full.style.backgroundImage = `url("${v.picture}")`
   const edge = el("div", "alt-edge")
-  c.shot.append(full, edge)
-  c.cap.textContent = "Reading the page"
-  const timing = { duration: 1100 * v.pace, easing: "cubic-bezier(0.77, 0, 0.175, 1)", fill: "both" as const }
-  c.shot.animate([{ height: VIEW + "px" }, { height: H + "px" }], { ...timing, duration: 500 * v.pace })
+  shot.append(full)
+  const timing = { duration: 1500 * p, easing: IN_OUT, fill: "both" as const }
   if (calm.matches) full.animate([{ opacity: 0 }, { opacity: 1 }], timing)
   else {
+    shot.append(edge)
     full.animate([{ clipPath: "inset(0 0 100% 0)" }, { clipPath: "inset(0 0 0% 0)" }], timing)
-    edge.animate([{ translate: "0 0", opacity: 1 }, { translate: `0 ${H}px`, opacity: 1 }], timing)
+    edge.animate([{ translate: `0 ${-edge.offsetHeight}px` }, { translate: `0 ${height - edge.offsetHeight}px` }], timing)
   }
-  await wait(1150 * v.pace)
-  edge.remove()
-  const row = el("div", "alt-read")
-  for (const col of d.palette?.colors ?? []) {
-    const dot = el("i", "")
-    dot.style.background = col.hex
-    row.append(dot)
-  }
-  const family = d.signals?.headingFont?.family
-  if (family) row.append(el("span", "", family))
-  c.cap.replaceChildren(row)
-  // one after another, short enough to read as a single gesture
-  Array.from(row.children).forEach((e, i) => e.animate([{ opacity: 0, translate: "0 4px" }, { opacity: 1, translate: "0 0" }], { duration: 200 * v.pace, delay: i * 45 * v.pace, easing: EASE, fill: "both" }))
-  await wait(1800 * v.pace)
-  c.cap.textContent = host
+  await wait(1500 * p)
+  move(edge, [{ opacity: 1 }, { opacity: 0 }], { duration: 200 * p })
+  return { shot, meta, title, cap, height }
 }
 
-let running = false
+const colorsOf = (v: Visit) => v.detail.palette?.colors ?? []
+const fontOf = (v: Visit) => v.detail.signals?.headingFont?.family ?? "Font not detected"
+const swatch = (hex: string, cls: string) => {
+  const s = el("i", cls)
+  s.style.background = hex
+  return s
+}
+const settle = async (c: Card, v: Visit, line: HTMLElement) => {
+  await wait(2200 * v.pace)
+  await move(line, [{ opacity: 1 }, { opacity: 0 }], { duration: 160 * v.pace }).finished
+  c.cap.textContent = host
+  move(c.cap, [{ opacity: 0 }, { opacity: 1 }], { duration: 200 * v.pace })
+}
+
+/** 1. Each colour leaves the spot it was found on and lands under the title; the font sharpens in beside them. */
+const fly: Ending = async (c, v) => {
+  const line = el("div", "alt-read")
+  c.cap.replaceChildren(line)
+  // the colours start up on the picture: the caption must not clip them on the way down
+  c.cap.style.overflow = "visible"
+  const landed = colorsOf(v).map((col) => {
+    const s = swatch(col.hex, "")
+    line.append(s)
+    return [col, s] as const
+  })
+  const name = el("span", "", fontOf(v))
+  line.append(name)
+  name.style.opacity = "0"
+  const from = c.shot.getBoundingClientRect()
+  landed.forEach(([col, s], i) => {
+    const to = s.getBoundingClientRect()
+    const dx = from.left + col.x * from.width - (to.left + to.width / 2)
+    const dy = from.top + col.y * from.height - (to.top + to.height / 2)
+    const start = `${dx}px ${dy}px`
+    s.style.position = "relative"
+    s.style.zIndex = "2"
+    move(s, [{ opacity: 0, translate: start, scale: "0.8" }, { opacity: 1, translate: start, scale: "2.2", offset: 0.3 }, { opacity: 1, translate: "0 0", scale: "1" }], { duration: 750 * v.pace, delay: i * 80 * v.pace, easing: IN_OUT })
+  })
+  await wait((750 + landed.length * 80) * v.pace)
+  move(name, [{ opacity: 0, filter: "blur(4px)", translate: "-4px 0" }, { opacity: 1, filter: "blur(0px)", translate: "0 0" }], { duration: 280 * v.pace })
+  await settle(c, v, line)
+}
+
+/** 2. One palette bar, each colour as wide as its share, draws from the left; the words rise out of a mask. */
+const band: Ending = async (c, v) => {
+  const bar = el("div", "alt-band")
+  for (const col of colorsOf(v)) {
+    const s = swatch(col.hex, "")
+    s.style.flexGrow = String(Math.max(col.share ?? 1, 0.04))
+    bar.append(s)
+  }
+  c.shot.append(bar)
+  move(bar, [{ opacity: 1, clipPath: "inset(-12px 100% -20px -12px)" }, { opacity: 1, clipPath: "inset(-12px -12px -20px -12px)" }], { duration: 600 * v.pace, easing: IN_OUT })
+  await wait(350 * v.pace)
+  const line = el("div", "alt-mask")
+  const words = el("span", "", `${fontOf(v)} \u00b7 ${colorsOf(v).length} colours`)
+  line.append(words)
+  c.cap.replaceChildren(line)
+  move(words, [{ opacity: 0, translate: "0 100%" }, { opacity: 1, translate: "0 0" }], { duration: 350 * v.pace })
+  await wait(1800 * v.pace)
+  move(bar, [{ opacity: 1 }, { opacity: 0 }], { duration: 200 * v.pace })
+  await settle(c, v, line)
+}
+
+/** 3. The colours open out from one stack, and the font is shown by writing the site\'s title in it. */
+const fan: Ending = async (c, v) => {
+  const line = el("div", "alt-read")
+  c.cap.replaceChildren(line)
+  const dots = colorsOf(v).map((col) => swatch(col.hex, "alt-big"))
+  line.append(...dots)
+  dots.forEach((s, i) => move(s, [{ opacity: 0, translate: `${-i * 9}px 0`, scale: "0.6" }, { opacity: 1, translate: "0 0", scale: "1" }], { duration: 420 * v.pace, delay: i * 45 * v.pace }))
+  await wait(450 * v.pace)
+  const family = fontOf(v)
+  const sample = el("div", "alt-sample")
+  const big = el("b", "", "Aa")
+  const name = el("span", "", family)
+  big.style.fontFamily = `"${family}", "Geist Variable", sans-serif`
+  sample.append(big, name)
+  c.shot.append(sample)
+  move(sample, [{ opacity: 0, translate: "0 10px", scale: "0.96" }, { opacity: 1, translate: "0 0", scale: "1" }], { duration: 260 * v.pace })
+  Array.from(name.textContent!).forEach((letter, i) => {
+    if (!i) name.textContent = ""
+    const s = el("em", "", letter)
+    name.append(s)
+    move(s, [{ opacity: 0, filter: "blur(3px)" }, { opacity: 1, filter: "blur(0px)" }], { duration: 220 * v.pace, delay: (120 + i * 35) * v.pace })
+  })
+  await wait(1800 * v.pace)
+  move(sample, [{ opacity: 1 }, { opacity: 0 }], { duration: 200 * v.pace })
+  await settle(c, v, line)
+}
+
+const ENDINGS: [string, Ending][] = [
+  ["1. Colours fly down", fly],
+  ["2. Palette bar", band],
+  ["3. Fan and sample", fan],
+]
+
+let stage: HTMLElement | undefined
 
 export async function replayCapture(captureId: string, pace: number) {
-  if (running) return
-  running = true
   const picture = `${imageBase(captureId)}?w=480`
   const [detail, image] = await Promise.all([fetchDetail(captureId), load(picture)])
   // what the server would stream while it scrolls: five screens of the page
@@ -156,33 +202,18 @@ export async function replayCapture(captureId: string, pace: number) {
   })
   const v: Visit = { frames, picture, detail, pace }
 
-  const stage = el("div", "lab-stage")
+  stage?.remove()
+  stage = el("div", "lab-stage")
   stage.setAttribute("data-ui", "")
   const close = el("button", "lab-close", "Close")
-  close.onclick = () => {
-    stage.remove()
-    running = false
-  }
+  close.onclick = () => stage?.remove()
   document.body.append(stage)
-  const column = (name: string) => {
-    const col = el("div", "")
-    const root = el("div", "")
-    col.append(el("p", "", name), root)
-    stage.append(col)
-    return root
+  for (const [name, ending] of ENDINGS) {
+    const column = el("div")
+    const root = el("div")
+    column.append(el("p", "", name), root)
+    stage.append(column)
+    void sweep(root, v).then((c) => ending(c, v))
   }
-
-  const now = mountGenerating(column("Now"), `https://${host}`, {})
-  void (async () => {
-    await wait(450 * pace)
-    for (const [i, data] of frames.entries()) {
-      now.progress({ type: "frame", data } as never)
-      now.progress({ type: "progress", stage: "scrolling", y: i * 1080, pageHeight: 5400 } as never)
-      await wait(450 * pace)
-    }
-    now.finish(detail, picture, () => {})
-  })()
-  void collect(column("A: colours collect"), v)
-  void sweep(column("B: one sweep"), v)
   stage.append(close)
 }

@@ -9,6 +9,9 @@
 // renderer was compared against this one and dropped: it topped out well under the refresh
 // rate of a fast display at a few hundred cards.)
 //
+// When the view rearranges (a search, grouping), cards do not travel: they would cross each
+// other. They fade out, and the new layout is dealt in column by column (see rearrange).
+//
 // With "reduce motion" set, everything goes straight to where it is headed.
 //
 // The "native" feel lives here:
@@ -55,13 +58,27 @@ const TEXT_HEADROOM = 1.1
 
 const CULL_PER_FRAME = 6
 /** How fast a camera flight closes on its target, per second. */
-const FLY_RATE = 6.5
+const FLY_RATE = 10
+/** A rearrangement: how long the old layout takes to leave, each card to arrive, and the most
+ * that separates the first column from the last. */
+const DEAL_OUT_MS = 90
+const DEAL_IN_MS = 200
+const DEAL_STEP_MS = 40
+const DEAL_SPREAD_MS = 240
 /** Stepping with the arrow keys is repeated, so its pan gets there much sooner. */
 export const STEP_RATE = 18
 const INERTIA_DECAY = 4.4
 const STIFFNESS = 210
 const DAMPING = 27 // just under critical: settles fast with a hint of life
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+function ring(kind: "selected" | "hover") {
+  const el = document.createElement("div")
+  el.className = "cv-ring"
+  el.dataset.kind = kind
+  el.setAttribute("aria-hidden", "true")
+  return el
+}
 
 export class Surface {
   cam = { x: 0, y: 0, z: 1 }
@@ -76,6 +93,20 @@ export class Surface {
   /** Things a person does when they do not know how it works: scrolling to zoom, dragging a card. */
   onSignal: ((name: "plain-wheel" | "card-drag") => void) | null = null
   private hovered: string | null = null
+  private pressed: string | null = null
+  /** cards or the camera are travelling on their own: what passes under the pointer is not "hovered" */
+  private moving = false
+  /** the next setTargets is a rearrangement */
+  private armed = false
+  /** the layout waiting for the old one to fade out */
+  private next: Map<string, Rect> | null = null
+  /** where the camera goes while nothing is on screen */
+  private held: { cx: number; cy: number; lz: number } | null = null
+  private dealTimer = 0
+  private leaving: Animation[] = []
+  private selected: string | null = null
+  private readonly selectedRing = ring("selected")
+  private readonly hoverRing = ring("hover")
   private wheelGestures: number[] = []
   private lastWheel = 0
   /** counts the frames this surface worked in; the benchmarks use it to tell them from idle ones */
@@ -119,6 +150,9 @@ export class Surface {
     this.gpu = new GpuPictures(viewport, () => this.wake())
     this.gpu.onSettled = (id) => this.pictureSettled(id)
     viewport.classList.add("gpu")
+    // under the elements and the controls, over the pictures
+    viewport.insertBefore(this.selectedRing, world)
+    viewport.insertBefore(this.hoverRing, world)
     const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => {
       viewport.addEventListener(type, fn as EventListener, opts)
       this.cleanup.push(() => viewport.removeEventListener(type, fn as EventListener, opts))
@@ -163,6 +197,8 @@ export class Surface {
       this.inertia = null
       this.drag = { sx, sy, cx: this.cam.x, cy: this.cam.y, moved: false, id: e.pointerId, lx: sx, ly: sy, lt: performance.now(), vx: 0, vy: 0 }
       if (e.button === 1) e.preventDefault()
+      this.pressed = e.button === 0 ? this.hit(sx, sy) : null
+      if (this.pressed) this.gpu.press(this.pressed, true)
     })
     on("pointermove", (e) => {
       const [sx, sy] = local(e)
@@ -174,6 +210,8 @@ export class Surface {
       if (!d.moved && Math.hypot(dx, dy) < 4) return
       if (!d.moved) {
         d.moved = true
+        this.release() // a press that becomes a pan lets go of the card
+        this.checkHover()
         if (this.hit(d.sx, d.sy)) this.onSignal?.("card-drag")
         // capturing also swallows the click, so a pan never selects the card under it
         viewport.setPointerCapture(d.id)
@@ -191,6 +229,9 @@ export class Surface {
       this.applyCam()
     })
     const end = (e: PointerEvent) => {
+      this.release()
+      // after the drag is over, whatever rests under the pointer is hovered again
+      queueMicrotask(() => this.checkHover())
       const d = this.drag
       this.drag = null
       viewport.classList.remove("panning")
@@ -238,8 +279,11 @@ export class Surface {
     clearTimeout(this.lodTimer)
     clearTimeout(this.detailTimer)
     clearTimeout(this.shrinkTimer)
+    clearTimeout(this.dealTimer)
     this.cleanup.forEach((fn) => fn())
     this.gpu.destroy()
+    this.selectedRing.remove()
+    this.hoverRing.remove()
     this.viewport.classList.remove("gpu")
   }
 
@@ -271,7 +315,11 @@ export class Surface {
 
   /** Make the surface's nodes match this set of elements (called after every React commit). */
   sync(els: Map<string, HTMLElement>) {
-    for (const [id, n] of this.nodes) if (els.get(id) !== n.el) this.forget(id)
+    for (const [id, n] of this.nodes) {
+      if (els.get(id) === n.el) continue
+      if (!els.has(id)) this.gpu.leave(id)
+      this.forget(id)
+    }
     for (const [id, el] of els) this.attach(id, el)
     for (const [id, n] of this.nodes) this.refresh(id, n)
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
@@ -323,18 +371,49 @@ export class Surface {
     n.el.style.transform = `translate(${n.x}px, ${n.y}px)`
   }
 
-  /** The card that is selected, so the GPU can ring it when its element is too small to exist. */
+  /** The card that is selected. */
   select(id: string | null) {
-    this.gpu.select(id)
+    this.selected = id
     this.wake()
   }
 
+  // The outlines of the selected card and the one under the pointer. They are elements because
+  // the canvas is not anti-aliased: the browser draws their corners smooth at any zoom.
+  private outline(el: HTMLElement, id: string | null) {
+    const n = id ? this.nodes.get(id) : undefined
+    const t = id ? this.targets.get(id) : undefined
+    const on = !!n?.pic && !!t && n.placed && !this.next && this.gpu.has(id!)
+    el.toggleAttribute("data-on", on)
+    if (!on) return
+    const k = this.gpu.scaleOf(id!)
+    const w = t!.w * this.cam.z
+    const h = w * n!.pic!.ratio
+    const x = n!.x * this.cam.z + this.cam.x + (w * (1 - k)) / 2
+    const y = n!.y * this.cam.z + this.cam.y + (h * (1 - k)) / 2
+    el.style.transform = `translate(${x}px, ${y}px)`
+    el.style.width = `${w * k}px`
+    el.style.height = `${h * k}px`
+    el.style.borderRadius = `${(w * k * 8) / t!.w}px`
+  }
+
+  private outlines() {
+    this.outline(this.selectedRing, this.selected)
+    // a selected card has its ring already
+    this.outline(this.hoverRing, this.hovered === this.selected ? null : this.hovered)
+  }
+
+  private release() {
+    if (this.pressed) this.gpu.press(this.pressed, false)
+    this.pressed = null
+  }
+
   private checkHover() {
-    if (!this.onHover) return
-    const id = this.pointer && !this.drag?.moved ? this.hit(this.pointer[0], this.pointer[1]) : null
+    const id = this.pointer && !this.drag?.moved && !this.moving ? this.hit(this.pointer[0], this.pointer[1]) : null
     if (id === this.hovered) return
     this.hovered = id
-    this.onHover(id)
+    this.viewport.toggleAttribute("data-over", !!id)
+    this.outlines()
+    this.onHover?.(id)
   }
 
   /** The card under a point of the viewport, from where the cards are right now. */
@@ -348,7 +427,81 @@ export class Surface {
     return null
   }
 
+  /** Call before a change that moves much of the view at once: the next layout is dealt in. */
+  rearrange() {
+    this.armed = !this.reduced.matches
+  }
+
   setTargets(targets: Map<string, Rect>) {
+    // still fading out: the newest layout is the one that will arrive
+    if (this.next) return void (this.next = targets)
+    if (this.armed) {
+      this.armed = false
+      const moves = [...this.nodes].some(([id, n]) => {
+        const t = targets.get(id)
+        return !t ? false : !n.placed || Math.abs(t.x - n.x) > 2 || Math.abs(t.y - n.y) > 2
+      })
+      if (moves) return this.dealOut(targets)
+      this.fly = this.held ?? this.fly
+      this.held = null
+    }
+    this.apply(targets)
+  }
+
+  private dealOut(targets: Map<string, Rect>) {
+    this.next = targets
+    this.fly = this.zoom = this.inertia = null
+    clearTimeout(this.dealTimer)
+    this.leaving.forEach((a) => a.cancel())
+    this.leaving = []
+    for (const [id, n] of this.nodes) {
+      // an element not placed yet would show in the corner of the world
+      if (!n.placed) n.el.style.visibility = "hidden"
+      else if (this.gpu.has(id)) this.gpu.fade(id, DEAL_OUT_MS)
+      else this.leaving.push(n.el.animate([{ opacity: 0 }], { duration: DEAL_OUT_MS, fill: "forwards" }))
+    }
+    this.dealTimer = window.setTimeout(() => this.dealIn(), DEAL_OUT_MS + 10)
+    this.wake()
+  }
+
+  private dealIn() {
+    const targets = this.next!
+    this.next = null
+    for (const [id, n] of this.nodes) {
+      const t = targets.get(id)
+      n.el.style.visibility = ""
+      if (!t || !n.placed) continue
+      Object.assign(n, { x: t.x, y: t.y, vx: 0, vy: 0, asleep: true })
+      this.move(n)
+      this.gpu.place(id, t.x, t.y, t.w)
+    }
+    this.apply(targets)
+    const f = this.held
+    this.held = null
+    if (f) {
+      this.cam.z = Math.exp(f.lz)
+      this.cam.x = this.vw / 2 - f.cx * this.cam.z
+      this.cam.y = this.vh / 2 - f.cy * this.cam.z
+      this.applyCam()
+    }
+    this.leaving.forEach((a) => a.cancel())
+    this.leaving = []
+    // columns are counted among what is on screen, so no time is spent on cards out of view
+    const seen = [...targets.values()].filter((t) => (t.x + t.w) * this.cam.z + this.cam.x > 0 && t.x * this.cam.z + this.cam.x < this.vw)
+    const columns = [...new Set(seen.map((t) => Math.round(t.x)))].sort((a, b) => a - b)
+    const step = Math.min(DEAL_STEP_MS, DEAL_SPREAD_MS / Math.max(1, columns.length - 1))
+    for (const [id, n] of this.nodes) {
+      const t = targets.get(id)
+      if (!t) continue
+      // headings lead; each column follows the one before it
+      const delay = id.startsWith("label:") ? 0 : Math.max(0, columns.indexOf(Math.round(t.x))) * step
+      if (this.gpu.has(id)) this.gpu.enter(id, DEAL_IN_MS, delay)
+      else n.el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: DEAL_IN_MS, delay, easing: "ease-out", fill: "backwards" })
+    }
+    this.wake()
+  }
+
+  private apply(targets: Map<string, Rect>) {
     this.targets = targets
     for (const [id, n] of this.nodes) {
       const t = targets.get(id)
@@ -381,8 +534,27 @@ export class Surface {
   flyTo(rect: Rect, maxZ = 1) {
     this.inertia = null
     this.zoom = null
-    this.fly = this.frameFor(rect, maxZ)
+    const to = this.frameFor(rect, maxZ)
+    if (this.armed || this.next) return void (this.held = to)
+    this.fly = to
+    this.showArriving()
     this.wake()
+  }
+
+  // Elements are not shown or hidden while the camera flies (see cull), so what will be in view
+  // where it lands is shown before it leaves: a heading must not turn up after its cards.
+  private showArriving() {
+    const f = this.fly
+    if (!f) return
+    const z = Math.exp(f.lz)
+    for (const [id, n] of this.nodes) {
+      const t = this.targets.get(id)
+      if (!n.hidden || !t || !n.placed || (n.pic && !n.keep)) continue
+      if (Math.abs(t.x + t.w / 2 - f.cx) * z > this.vw / 2 + t.w * z || Math.abs(t.y + t.h / 2 - f.cy) * z > this.vh / 2 + t.h * z) continue
+      n.hidden = false
+      n.el.style.display = ""
+      this.move(n)
+    }
   }
 
   jumpTo(rect: Rect, maxZ = 1) {
@@ -402,7 +574,9 @@ export class Surface {
   restore(s: { cx: number; cy: number; lz: number }) {
     this.inertia = null
     this.zoom = null
+    if (this.armed || this.next) return void (this.held = s)
     this.fly = s
+    this.showArriving()
     this.wake()
   }
 
@@ -442,6 +616,8 @@ export class Surface {
     this.cull()
     this.wake()
     this.checkHover()
+    // in the same frame as the pictures, or the outline trails them
+    this.outlines()
     this.onCamera?.()
     // While the camera moves the world is one GPU layer (cheap to move, but drawn at a fixed
     // scale). When it rests the hint is dropped so the browser redraws everything sharp.
@@ -737,6 +913,7 @@ export class Surface {
     }
     if (camMoved) this.applyCam()
 
+    let travelling = false
     for (const [id, n] of this.nodes) {
       if (n.asleep || !n.placed) continue
       const t = this.targets.get(id)
@@ -752,7 +929,7 @@ export class Surface {
         n.y = t.y
         n.vx = n.vy = 0
         n.asleep = true
-      } else active = true
+      } else active = travelling = true
       if (!n.hidden) this.move(n)
       this.gpu.place(id, n.x, n.y, t.w)
     }
@@ -763,6 +940,9 @@ export class Surface {
     }
     // the canvas is drawn in the same frame as the elements above it, so the two never drift
     if (this.gpu.render(now)) active = true
+    this.moving = travelling || !!this.fly || !!this.inertia || !!this.next
+    this.checkHover()
+    this.outlines()
 
     this.tickMs = performance.now() - tickStart
     this.raf = active ? requestAnimationFrame(this.tick) : 0

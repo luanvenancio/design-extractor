@@ -23,7 +23,7 @@
 //
 // What stays in DOM, above this canvas: cards that are being captured, failed cards, added
 // images and videos, group labels and match scores. The Surface keeps the two in step.
-import { Container, Graphics, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
+import { Container, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
 import { toast } from "sonner"
 
 const FADE_MS = 140
@@ -40,7 +40,8 @@ const TEXT_BURST_MS = 1.5
 const CARD_W = 240
 const META_H = 46 // the title and address block under the picture, in card pixels
 const CORNER = 8 / CARD_W // the card's 8 px radius, as a share of its width
-const RING = 0x7aa2e0 // the accent: focus and selection only
+/** How small a card gets while it is pressed. */
+const PRESS_SCALE = 0.99
 const FONT = `"Geist Variable", sans-serif`
 const TITLE_FONT = `500 13px ${FONT}`
 const SUB_FONT = `400 12px ${FONT}`
@@ -71,6 +72,10 @@ type Layer = { sprite: Sprite; size: number; bytes: number; from: number }
 type Arrival = { id: string; size: number; key: number; width: number; height: number; strips: ImageBitmap[]; done: number; y: number; source: TextureSource | null }
 type Card = {
   box: Container
+  /** where the surface has put it, before any press or leaving is applied */
+  x: number
+  y: number
+  k: number
   w: number
   ratio: number
   base: string
@@ -121,9 +126,7 @@ export class GpuPictures {
   private cardLayer = new Container()
   // its own group, so fading every title in or out is one number and not a thousand
   private textLayer = new Container({ isRenderGroup: true })
-  private ring = new Graphics()
-  private ringKey = ""
-  private selected: string | null = null
+  private tweens = new Map<string, { k0: number; k1: number; a0: number; a1: number; start: number; ms: number; done: (() => void) | undefined }>()
   private cards = new Map<string, Card>()
   private worker = new Worker(new URL("./picture-worker.ts", import.meta.url), { type: "module" })
   private requests = new Map<number, { id: string; size: number }>()
@@ -142,7 +145,6 @@ export class GpuPictures {
   private nextKey = 1
   private dirty = true
   private dead = false
-  private z = 1
   private textAlpha = -1
   private still = matchMedia("(prefers-reduced-motion: reduce)").matches
   private viewport: HTMLElement
@@ -151,9 +153,8 @@ export class GpuPictures {
   constructor(viewport: HTMLElement, wake: () => void) {
     this.viewport = viewport
     this.wake = wake
-    this.world.addChild(this.cardLayer, this.textLayer, this.ring)
+    this.world.addChild(this.cardLayer, this.textLayer)
     this.stage.addChild(this.world)
-    this.ring.visible = false
     this.worker.onmessage = (e: MessageEvent<{ key: number; width?: number; height?: number; strips?: ImageBitmap[]; error?: string }>) => this.onArrive(e.data)
     const css = getComputedStyle(viewport)
     this.ink = { text: css.getPropertyValue("--foreground").trim() || this.ink.text, faint: css.getPropertyValue("--faint").trim() || this.ink.faint }
@@ -227,7 +228,7 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
   }
 
@@ -288,20 +289,20 @@ export class GpuPictures {
   place(id: string, x: number, y: number, w: number) {
     const c = this.cards.get(id)
     if (!c) return
-    c.box.position.set(x, y)
-    c.tbox?.position.set(x, y)
+    c.x = x
+    c.y = y
     if (c.w !== w) {
       c.w = w
       for (const l of [c.bottom, c.detail, c.next]) l?.sprite.setSize(w, w * c.ratio)
       this.layoutText(c)
     }
+    this.transform(c)
     this.dirty = true
   }
 
   camera(x: number, y: number, z: number) {
     this.world.position.set(x, y)
     this.world.scale.set(z)
-    this.z = z
     // text is unreadable below about half size: it fades out there instead of popping
     const a = smooth(0.4, 0.5, z)
     if (a !== this.textAlpha) {
@@ -309,11 +310,6 @@ export class GpuPictures {
       this.textLayer.alpha = a
       if (this.textLayer.visible !== a > 0) this.textLayer.visible = a > 0
     }
-    this.dirty = true
-  }
-
-  select(id: string | null) {
-    this.selected = id
     this.dirty = true
   }
 
@@ -625,7 +621,6 @@ export class GpuPictures {
   private mountText(id: string, c: Card, bitmap: ImageBitmap, scale: number, now: number) {
     if (!c.tbox) {
       c.tbox = new Container()
-      c.tbox.position.copyFrom(c.box.position)
       this.textLayer.addChild(c.tbox)
       if (c.flag) c.tbox.addChild(this.flagSprite(c.flag))
       if (c.badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(c.badge, true)))
@@ -645,6 +640,7 @@ export class GpuPictures {
       this.fading.add(id)
     }
     this.layoutText(c)
+    this.transform(c)
     this.dirty = true
   }
 
@@ -732,33 +728,96 @@ export class GpuPictures {
       }
       this.dirty = true
     }
+    this.step(now)
     if (this.dirty) {
-      this.drawRing()
       const t2 = performance.now()
       this.renderer.render(this.stage)
       this.timing.render = performance.now() - t2
       this.dirty = false
     }
-    return this.fading.size > 0 || this.arrived.length > 0 || (this.textQueue.length > 0 && this.fontsReady)
+    return this.tweens.size > 0 || this.fading.size > 0 || this.arrived.length > 0 || (this.textQueue.length > 0 && this.fontsReady)
   }
 
-  // Selection. Drawn here so it is there at any zoom.
-  private drawRing() {
-    const c = this.selected ? this.cards.get(this.selected) : null
-    if (!c || !c.w) {
-      this.ring.visible = false
-      this.ringKey = ""
-      return
+  // ---------- press, and leaving ----------
+
+  /** Shrinks a card while it is held down, and lets it back. */
+  press(id: string, down: boolean) {
+    const c = this.cards.get(id)
+    if (!c || this.still) return
+    this.animate(id, c, down ? PRESS_SCALE : 1, 1, down ? 120 : 160)
+  }
+
+  /** A card that is gone fades and shrinks where it stood, while its neighbours close the gap. */
+  leave(id: string) {
+    const c = this.cards.get(id)
+    if (!c) return
+    const ghost = `gone:${this.nextKey++}`
+    this.cards.delete(id)
+    this.cards.set(ghost, c)
+    this.fading.delete(id)
+    this.tweens.delete(id)
+    this.animate(ghost, c, this.still ? c.k : 0.95, 0, 120, () => this.remove(ghost))
+  }
+
+  /** Fades a card out where it is. */
+  fade(id: string, ms: number) {
+    const c = this.cards.get(id)
+    if (c) this.animate(id, c, c.k, 0, ms)
+  }
+
+  /** A card arrives where it stands: from a little smaller and unseen, after a wait. */
+  enter(id: string, ms: number, delay: number) {
+    const c = this.cards.get(id)
+    if (!c) return
+    c.k = 0.96
+    c.box.alpha = 0
+    this.transform(c)
+    this.animate(id, c, 1, 1, ms, undefined, delay)
+    this.dirty = true
+  }
+
+  /** How large a card is drawn, as a share of its own size. */
+  scaleOf(id: string) {
+    return this.cards.get(id)?.k ?? 1
+  }
+
+  has(id: string) {
+    return this.cards.has(id)
+  }
+
+  private animate(id: string, c: Card, k: number, alpha: number, ms: number, done?: () => void, delay = 0) {
+    this.tweens.set(id, { k0: c.k, k1: k, a0: c.box.alpha, a1: alpha, start: performance.now() + delay, ms, done })
+    this.wake()
+  }
+
+  // shrinks toward the middle of the picture
+  private transform(c: Card) {
+    const x = c.x + (c.w * (1 - c.k)) / 2
+    const y = c.y + (c.w * c.ratio * (1 - c.k)) / 2
+    for (const box of [c.box, c.tbox]) {
+      if (!box) continue
+      box.position.set(x, y)
+      box.scale.set(c.k)
+      box.alpha = c.box.alpha
     }
-    const width = Math.max(2, 1.5 / this.z)
-    const key = `${c.box.x},${c.box.y},${c.w},${c.ratio},${width}`
-    this.ring.visible = true
-    if (key === this.ringKey) return
-    this.ringKey = key
-    const o = width / 2
-    this.ring
-      .clear()
-      .roundRect(c.box.x - o, c.box.y - o, c.w + width, c.w * c.ratio + width, c.w * CORNER + o)
-      .stroke({ width, color: RING })
+  }
+
+  private step(now: number) {
+    for (const [id, t] of this.tweens) {
+      const c = this.cards.get(id)
+      if (!c) {
+        this.tweens.delete(id)
+        continue
+      }
+      const p = Math.min(1, Math.max(0, (now - t.start) / t.ms))
+      const e = 1 - (1 - p) ** 4
+      c.k = t.k0 + (t.k1 - t.k0) * e
+      c.box.alpha = t.a0 + (t.a1 - t.a0) * e
+      this.transform(c)
+      this.dirty = true
+      if (p < 1) continue
+      this.tweens.delete(id)
+      t.done?.()
+    }
   }
 }

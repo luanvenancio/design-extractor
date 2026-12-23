@@ -60,16 +60,6 @@ const SHORTCUTS: [string[], string][] = [
   [["Esc"], "Go back one level, or clear the search"],
 ]
 
-// The first-time hint goes away for good once the person has searched or added a link.
-const HINT_KEY = "design-extractor.hint-seen"
-const hintSeen = () => {
-  try {
-    return localStorage.getItem(HINT_KEY) === "1"
-  } catch {
-    return false
-  }
-}
-
 const NO_JOBS: Job[] = []
 
 export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJobDone, onChanged }: { items: Item[]; jobs: Job[]; connected: boolean; loaded: boolean; error: string | null; onJobDone: (jobId: string) => void; onChanged: () => void }) {
@@ -90,6 +80,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // captures that just finished here: their card starts from the picture the read pass showed
   const fresh = useRef(new Set<string>())
   const fitted = useRef("")
+  // which arrangement is on screen: grouped or not, and what a search put on top
+  const arranged = useRef("")
   // written straight to the DOM: as React state it re-rendered every card on every zoom frame
   const zoomLabel = useRef<HTMLButtonElement>(null)
   const layoutRef = useRef<Layout | null>(null)
@@ -127,15 +119,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   const [selected, setSelected] = useState<string | null>(null)
   const [help, setHelp] = useState(false)
-  const [hint, setHint] = useState(() => !hintSeen())
-  const dismissHint = () => {
-    setHint(false)
-    try {
-      localStorage.setItem(HINT_KEY, "1")
-    } catch {
-      // private window: the hint comes back next time
-    }
-  }
   // the capture that takes a deleted newest version's place in the panel until the list is refetched
   const standIn = useRef<Capture[]>([])
   const [grouped, setGrouped] = useState(() => new URLSearchParams(location.search).get("group") === "1")
@@ -349,12 +332,18 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       s.destroy()
       engine.current = null
       fitted.current = ""
+      arranged.current = ""
     }
   }, [])
 
   useLayoutEffect(() => {
     const s = engine.current
     if (!s) return
+    const arrangement = `${fitKey}|${results ? `${results.label ?? results.q}|${results.hits.map((h) => h.id).join()}` : ""}`
+    if (arrangement !== arranged.current) {
+      if (arranged.current && fitted.current) s.rearrange()
+      arranged.current = arrangement
+    }
     s.sync(els.current)
     s.setTargets(layout.rects)
     if (flyToResults.current) {
@@ -406,12 +395,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setText("")
     setFilter({})
     setExtra([])
+    // before the camera is sent back: it moves while nothing is on screen
+    if (results) engine.current?.rearrange()
     if (camBefore.current) engine.current?.restore(camBefore.current)
     camBefore.current = null
   }
 
   const runSearch = (q: string, f: Filter = filter) => {
-    dismissHint()
     window.clearTimeout(searchTimer.current)
     setText(q)
     if (!q.trim() && !hasFilter(f)) return clearSearch()
@@ -510,7 +500,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     })
     adding.current = true
     setSending(links.length)
-    dismissHint()
     try {
       const { jobs: made, rejected, capped, error } = await startCaptures(links)
       const taken = links.map((_, i) => i).filter((i) => !rejected.includes(links[i]!))
@@ -771,13 +760,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           <Layers className="size-3" />
           <span ref={pillText} />
         </div>
-
-        {/* one line, until the person has searched or added a link */}
-        {hint && !imp && loaded && nodes.length > 0 && !results && !searching && !hasFilter(filter) && (
-          <p className="cv-hint pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
-            Paste a link with <Kbd>Ctrl V</Kbd> to capture it, or press <Kbd>/</Kbd> to search. <Kbd>?</Kbd> lists the shortcuts.
-          </p>
-        )}
 
         {loaded && error && !nodes.length && !imp && (
           <div role="alert" className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
