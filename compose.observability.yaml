@@ -1,0 +1,11 @@
+# A local viewer for the app's traces, metrics and logs: http://localhost:18888
+# Start: docker compose -f compose.observability.yaml -p design-extractor-observability up -d
+# It keeps what it receives in memory only. Anyone who can reach the port can read it, so it listens on this machine alone.
+services:
+  dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6
+    ports:
+      - "127.0.0.1:18888:18888"
+      - "127.0.0.1:4318:18890" # OTLP/HTTP
+    environment:
+      ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
