@@ -673,7 +673,7 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
         </ScrollArea>
       </div>
       {asking === "compare" && mine && c && <CompareDialog history={mine} initial={c.id} onClose={() => setAsking(null)} />}
-      {asking === "delete" && c && <DeleteDialog version={c} count={mine?.count ?? 1} onCancel={() => setAsking(null)} onConfirm={() => void remove()} />}
+      {asking === "delete" && c && <DeleteDialog version={c} count={mine?.count ?? base?.versions ?? 1} onCancel={() => setAsking(null)} onConfirm={() => void remove()} />}
     </aside>
   )
 }

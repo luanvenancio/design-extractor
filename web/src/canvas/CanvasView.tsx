@@ -5,7 +5,7 @@ import { useLayoutEffect, useEffect, useReducer, useRef, useState } from "react"
 import { Layers, LayoutGrid, Minus, Plus } from "lucide-react"
 import { toast } from "sonner"
 
-import { Surface } from "./engine"
+import { STEP_RATE, Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
 import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
@@ -494,7 +494,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   /** True when the server took at least one of the links. */
   const addLinks = async (links: string[], at?: { x: number; y: number }): Promise<boolean> => {
     const s = engine.current
-    if (!s || !links.length || adding.current) return false
+    if (!s || !links.length) return false
+    if (adding.current) {
+      toast("Still adding the last links. Add these again in a moment.")
+      return false
+    }
     const p = at ?? s.centerWorld()
     const perRow = Math.min(links.length, 6)
     const ungrouped = order.current.filter((id) => !inResults.has(id))
@@ -552,7 +556,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const next = flat[flat.indexOf(selected ?? "") + dir]
     if (!next) return
     setSelected(next)
-    requestAnimationFrame(() => engine.current?.reveal(next))
+    requestAnimationFrame(() => engine.current?.reveal(next, STEP_RATE))
   }
   /** Selects a capture and flies to its card. */
   const jumpTo = (id: string) => {
@@ -564,6 +568,15 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     })
   }
   live.current = { select, step, clearSearch, addLinks, selected, searchActive: isActive(search) }
+  /** The panel of a failed capture stays until the server has done what was asked. */
+  const onFailure = (f: Failure, asked: Promise<void>) =>
+    void asked.then(
+      () => {
+        setSelected((now) => (now === f.id ? null : now))
+        onChanged()
+      },
+      () => toast("That did not work. Is the server running?")
+    )
   const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
   // the panel reads the site's other pages again when its saved captures or open jobs change;
   // every job, a large import's included, which has no cards but still takes the addresses it holds
@@ -577,9 +590,12 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName ?? "")
     const barField = () => document.querySelector<HTMLInputElement>("[data-slot=command-input]")
     const openBar = () => barField()?.focus()
+    // A dialog over the canvas has the keys and the clipboard. The target is asked too: the Escape
+    // that closes a dialog can arrive here after it is gone.
+    const inDialog = (e: Event) => !!(e.target as Element).closest?.("[data-slot=dialog-content]") || !!document.querySelector("[data-slot=dialog-content][data-state=open]")
     const onKey = (e: KeyboardEvent) => {
       const s = engine.current
-      if (!s) return
+      if (!s || inDialog(e)) return
       if (e.key === "Escape") {
         if (typing()) (document.activeElement as HTMLElement).blur()
         else if (live.current.selected) live.current.select(null)
@@ -605,7 +621,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     }
     const onPaste = (e: ClipboardEvent) => {
       const s = engine.current
-      if (!s || typing()) return
+      if (!s || typing() || inDialog(e)) return
       if (e.clipboardData?.files.length) return void toast(fileRefusal([...e.clipboardData.files].map((f) => f.name), "Paste"))
       const [sx, sy] = s.pointer ?? [s.viewport.clientWidth / 2, s.viewport.clientHeight / 2]
       const { links, only } = parseLinks((e.clipboardData?.getData("text") ?? "").trim())
@@ -653,7 +669,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
             </div>
           ))}
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
-            <div key={n.kind === "capture" ? `${n.id}.${n.versions}.${partOf(n.id)?.index ?? ""}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
+            <div key={n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
                 <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
@@ -680,7 +696,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           onText={setText}
           onSearch={runSearch}
           onClear={clearSearch}
-          onCapture={(links) => void addLinks(links)}
+          // links the server did not take go back in the bar, unless something else was typed since
+          onCapture={(links) => void addLinks(links).then((taken) => taken || setText((now) => now || links.join(" ")))}
           onJump={jumpTo}
           onCommand={(key) => {
             const s = engine.current
@@ -762,7 +779,14 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           </p>
         )}
 
-        {loaded && !nodes.length && !imp && (
+        {loaded && error && !nodes.length && !imp && (
+          <div role="alert" className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
+            <h2 className="text-xl font-medium tracking-tight">Could not load your library</h2>
+            <p className="mt-1.5 text-muted-foreground">Nothing is lost. Check that the server is running; this keeps trying.</p>
+          </div>
+        )}
+
+        {loaded && !error && !nodes.length && !imp && (
           <div className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
             <h2 className="text-xl font-medium tracking-tight">Paste a link anywhere</h2>
             <p className="mt-1.5 text-muted-foreground">Copy a site's address and press Ctrl+V. You watch it being visited and read, right where you put it. Or type an address in the bar below.</p>
@@ -778,15 +802,14 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           onClose={() => select(null)}
           onStep={step}
           onSimilar={showSimilar}
-          onRetry={(f) => {
-            setSelected(null)
-            retryFailure(f.id).then(onChanged, onChanged)
-          }}
+          onRetry={(f) => onFailure(f, retryFailure(f.id))}
           siteKey={siteKey}
           onOpenPage={jumpTo}
           onAddPages={(urls) => addLinks(urls)}
           capturing={[...overs.current.entries()].some(([jid, there]) => there.id === panelItem.id && jobs.some((j) => j.id === jid))}
           onRemoved={(id, next) => {
+            // an older version a search brought up is not in the list, so nothing else would take it away
+            setExtra((all) => all.filter((c) => c.id !== id))
             if (id !== selected) return onChanged()
             if (!next) {
               setSelected(null)
@@ -800,8 +823,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
             }, onChanged)
           }}
           onRemove={(f) => {
-            setSelected(null)
-            removeFailure(f.id).then(onChanged, onChanged)
+            onFailure(f, removeFailure(f.id))
           }}
         />
       )}

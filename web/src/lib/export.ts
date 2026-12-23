@@ -2,9 +2,16 @@
 // (GET /api/captures/:id/brief), so the panel and the MCP server say the same thing.
 import { fetchBrief, hostOf, imageBase, screenshotUrl, type CaptureDetail } from "./api"
 
+/** A refusal's body must not be saved or copied as though it were the picture. */
+async function picture(url: string) {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`The library answered ${res.status}`)
+  return res
+}
+
 /** The top of the page as a PNG, the one picture format every clipboard takes. */
 export async function screenshotPng(c: { id: string }) {
-  const res = await fetch(`${imageBase(c.id)}?w=1280`)
+  const res = await picture(`${imageBase(c.id)}?w=1280`)
   const bitmap = await createImageBitmap(await res.blob())
   const canvas = document.createElement("canvas")
   canvas.width = bitmap.width
@@ -31,7 +38,7 @@ export function bundleFiles(c: CaptureDetail): BundleFile[] {
     { name: "tokens.css", what: "Colours, fonts and widths as CSS variables", data: text(() => fetchBrief(c.id, "tokens")) },
     { name: "prompt.md", what: "The prompt, to paste or edit", data: text(() => fetchBrief(c.id, "prompt-build", "none")) },
     { name: "capture.json", what: "Every measured value", data: text(() => fetchBrief(c.id, "record")) },
-    { name: "screenshot.jpg", what: `The whole page, ${c.screenshot.width.toLocaleString("en-US")} × ${c.screenshot.height.toLocaleString("en-US")} px`, data: async () => new Uint8Array(await (await fetch(screenshotUrl(c.id))).arrayBuffer()) },
+    { name: "screenshot.jpg", what: `The whole page, ${c.screenshot.width.toLocaleString("en-US")} × ${c.screenshot.height.toLocaleString("en-US")} px`, data: async () => new Uint8Array(await (await picture(screenshotUrl(c.id))).arrayBuffer()) },
   ]
 }
 export const bundleName = (c: { url: string }) => `${hostOf(c.url).replace(/[^a-z0-9.-]+/gi, "-")}-design.zip`
