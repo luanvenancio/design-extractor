@@ -44,7 +44,7 @@ export const createSet = (db: Database, input: { id?: string; name: string; urls
     return read(db, id)!;
   });
 
-export const updateSet = (db: Database, id: string, patch: { name?: string; archived?: boolean }) =>
+export const updateSet = (db: Database, id: string, patch: { name?: string | undefined; archived?: boolean | undefined }) =>
   query("sets.update", () => {
     if (patch.name !== undefined) db.run(`UPDATE sets SET name = ? WHERE id = ?`, [patch.name, id]);
     if (patch.archived !== undefined)
