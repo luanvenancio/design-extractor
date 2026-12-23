@@ -848,6 +848,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const taken = new Set(mine.map(titleOf))
     return picks.filter((p) => !taken.has(titleAt(p.id)) && !!taken.add(titleAt(p.id))).slice(0, 3)
   })()
+  /** A set with nothing in it yet is not opened: that would hide every page that could go in it. */
+  const startFilling = (id: string) => {
+    setOpenSet(null)
+    setTarget(id)
+  }
   const barSets: BarSets = {
     list: store.sets,
     current: active ?? null,
@@ -862,10 +867,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     leave: () => { if (results) clearSearch(); setOpenSet(null); setTarget(null) },
     create: (name, urls) => {
       const id = store.create(name, urls)
-      openTheSet(id)
+      if (urls.length) openTheSet(id)
+      else startFilling(id)
       // kept from a search: the name is a guess, so it is offered for change at once
       setNaming(urls.length > 0)
-      toast(urls.length ? `Saved ${urls.length} ${urls.length === 1 ? "page" : "pages"} as a set` : `New set “${name}”. Paste links into it, or press S on cards.`, { action: { label: "Undo", onClick: () => { store.remove(id); setOpenSet(null) } } })
+      toast(urls.length ? `Saved ${urls.length} ${urls.length === 1 ? "page" : "pages"} as a set` : `New set “${name}”. Point at a card to add it.`, { action: { label: "Undo", onClick: () => { store.remove(id); setOpenSet(null); setTarget(null) } } })
     },
     add: (id, urls) => {
       const set = store.sets.find((x) => x.id === id)!
@@ -879,7 +885,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     // a name the person typed is not offered for change; cards already selected start the set
     submitNew: (name) => {
       setAsking(false)
-      openTheSet(store.create(name, urlsOf(marked)))
+      const urls = urlsOf(marked)
+      const id = store.create(name, urls)
+      if (urls.length) openTheSet(id)
+      else startFilling(id)
       setMarked([])
     },
     captureInto: (id, links) => void addLinks(links, undefined, id),

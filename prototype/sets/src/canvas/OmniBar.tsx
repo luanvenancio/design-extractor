@@ -311,7 +311,7 @@ export function OmniBar(p: Props) {
   // a set found by its name is entered; any other word can become one
   const setHits = t && bs ? others.filter((x) => tl.length > 1 && x.name.toLowerCase().includes(tl)).slice(0, 3) : []
   const goSection: Section = { key: "sets", heading: "Sets", rows: setHits.map((x) => setRow(`set-${x.id}`, <span className="truncate">{x.name}</span>, `${x.urls.length} pages`, () => { p.onText(""); bs!.enter(x.id); close() })) }
-  const newSection: Section = { key: "newset", rows: bs && !cur && t && !found$ && !bs.list.some((x) => x.name.toLowerCase() === tl) ? [setRow("set-new", <span className="truncate">New set {named(t)}</span>, undefined, () => { bs.create(t, []); p.onText(""); close() })] : [] }
+  const newSection: Section = { key: "newset", rows: bs && !cur && t && !found$ && !bs.list.some((x) => x.name.toLowerCase() === tl) ? [setRow("set-new", <span className="truncate">New set {named(t)}</span>, undefined, () => { bs.create(t, []); p.onText("") })] : [] }
 
   const asking = !!bs?.asking
   const sections: Section[] = []
