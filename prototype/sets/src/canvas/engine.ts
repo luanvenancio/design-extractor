@@ -1,0 +1,744 @@
+// The canvas surface: camera + node motion.
+//
+// This file is the renderer boundary. Everything above it only says WHERE things should be
+// (setTargets) and WHERE to look (flyTo / fit); this file decides how they get there and
+// how they are drawn.
+//
+// Card pictures and text are drawn on a PixiJS canvas (see gpu.ts). Elements remain only for
+// what has to be live content or a control, and only for the cards near the view. (A DOM
+// renderer was compared against this one and dropped: it topped out well under the refresh
+// rate of a fast display at a few hundred cards.)
+//
+// The "native" feel lives here:
+//  - springs for every node, interruptible at any moment (retargeting keeps velocity)
+//  - momentum when a pan is released
+//  - zoom eased toward a target and anchored to the pointer
+//  - camera flights that any input cancels
+
+import { GpuPictures } from "./gpu"
+import type { Rect } from "./layout"
+
+export type { Rect }
+
+type Node = {
+  el: HTMLElement
+  x: number
+  y: number
+  vx: number
+  vy: number
+  placed: boolean
+  asleep: boolean
+  pic?: Picture | null
+  /** GPU only: the element is not rendered (out of view, or too small to read) */
+  hidden?: boolean
+  /** GPU only: the element must stay even when small (it carries a match score, or a stand-in picture) */
+  keep?: boolean
+  /** GPU only: a picture the page already had, shown until the texture is ready */
+  first?: HTMLImageElement | null
+}
+
+// A card's picture, owned by the surface. The card only declares where its image lives and
+// which widths exist; the surface decides which width is on screen. (In a GPU renderer this
+// is the texture and its mip level.)
+type Picture = { host: HTMLElement; base: string; sizes: number[]; ratio: number; want: number; text: number }
+
+// GPU only. A larger picture is asked for when the one on screen still has this much to
+// spare, so it is there before the difference could be seen.
+const HEADROOM = 1.15
+// Texture pixels per card pixel that a card's text can be drawn at. The steps are small
+// and the margin is thin, so text is always drawn close to the size it was made for:
+// that is what keeps it as crisp as text the browser draws itself.
+const TEXT_SCALES = [1, 1.25, 1.6, 2, 2.5, 3.2, 4, 4.5]
+const TEXT_HEADROOM = 1.1
+
+const CULL_PER_FRAME = 6
+const INERTIA_DECAY = 4.4
+const STIFFNESS = 210
+const DAMPING = 27 // just under critical: settles fast with a hint of life
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
+export class Surface {
+  cam = { x: 0, y: 0, z: 1 }
+  onCamera: (() => void) | null = null
+  /** Called in the same frame the canvas is drawn, for what has to sit exactly on a card. */
+  onFrame: (() => void) | null = null
+  onBackgroundDoubleClick: ((sx: number, sy: number) => void) | null = null
+  onNodeDoubleClick: ((id: string) => void) | null = null
+  /** The surface finds the card under the pointer: a card may have no element there. */
+  onNodeClick: ((id: string) => void) | null = null
+  pointer: [number, number] | null = null
+  /** The card under the pointer changed (null when none). */
+  onHover: ((id: string | null) => void) | null = null
+  /** Things a person does when they do not know how it works: scrolling to zoom, dragging a card. */
+  onSignal: ((name: "plain-wheel" | "card-drag") => void) | null = null
+  private hovered: string | null = null
+  private wheelGestures: number[] = []
+  private lastWheel = 0
+  /** counts the frames this surface worked in; the benchmarks use it to tell them from idle ones */
+  frame = 0
+  /** main-thread time of the last frame's work here */
+  tickMs = 0
+
+  private nodes = new Map<string, Node>()
+  private targets = new Map<string, Rect>()
+  private spawns = new Map<string, { x: number; y: number }>()
+  private raf = 0
+  private last = 0
+  private fly: { cx: number; cy: number; lz: number } | null = null
+  private zoom: { target: number; sx: number; sy: number } | null = null
+  private inertia: { vx: number; vy: number } | null = null
+  private drag: { sx: number; sy: number; cx: number; cy: number; moved: boolean; id: number; lx: number; ly: number; lt: number; vx: number; vy: number } | null = null
+  private lodTimer = 0
+  private detailTimer = 0
+  private detailAt = 0
+  private shrinkTimer = 0
+  private scaledAt = 0
+  private cleanup: (() => void)[] = []
+  private readonly gpu: GpuPictures
+  // The viewport's size, kept here: asking the element mid-frame makes the browser lay out
+  // everything that changed so far, and a frame at 180 per second has 5.5 ms in total.
+  private vw = 0
+  private vh = 0
+  private cullMore = false
+  private scaled: HTMLElement[] = []
+  private cullWaiting = false
+
+  readonly viewport: HTMLElement
+  readonly world: HTMLElement
+
+  constructor(viewport: HTMLElement, world: HTMLElement) {
+    this.viewport = viewport
+    this.world = world
+    this.vw = viewport.clientWidth
+    this.vh = viewport.clientHeight
+    this.gpu = new GpuPictures(viewport, () => this.wake())
+    this.gpu.onSettled = (id) => this.pictureSettled(id)
+    viewport.classList.add("gpu")
+    const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => {
+      viewport.addEventListener(type, fn as EventListener, opts)
+      this.cleanup.push(() => viewport.removeEventListener(type, fn as EventListener, opts))
+    }
+    const local = (e: MouseEvent): [number, number] => {
+      const r = viewport.getBoundingClientRect()
+      return [e.clientX - r.left, e.clientY - r.top]
+    }
+    const isUi = (e: Event) => !!(e.target as HTMLElement).closest?.("[data-ui]")
+
+    on(
+      "wheel",
+      (e) => {
+        if (isUi(e) && !(e.target as HTMLElement).closest(".card-add, .set-title-actions")) return
+        e.preventDefault()
+        this.fly = null
+        this.inertia = null
+        const [sx, sy] = local(e)
+        if (e.ctrlKey || e.metaKey) {
+          const from = this.zoom?.target ?? this.cam.z
+          this.zoom = { target: clamp(from * Math.exp(-clamp(e.deltaY, -40, 40) * 0.012), 0.03, 3), sx, sy }
+        } else {
+          // three separate scrolls in a few seconds, with no Ctrl: someone looking for zoom
+          const t = performance.now()
+          if (t - this.lastWheel > 300) this.wheelGestures.push(t)
+          this.lastWheel = t
+          this.wheelGestures = this.wheelGestures.filter((g) => t - g < 8000)
+          if (this.wheelGestures.length >= 3) this.onSignal?.("plain-wheel")
+          this.cam.x -= e.shiftKey ? e.deltaY : e.deltaX
+          this.cam.y -= e.shiftKey ? 0 : e.deltaY
+          this.applyCam()
+        }
+        this.wake()
+      },
+      { passive: false }
+    )
+
+    on("pointerdown", (e) => {
+      if (isUi(e) || (e.button !== 0 && e.button !== 1)) return
+      const [sx, sy] = local(e)
+      this.fly = null
+      this.inertia = null
+      this.drag = { sx, sy, cx: this.cam.x, cy: this.cam.y, moved: false, id: e.pointerId, lx: sx, ly: sy, lt: performance.now(), vx: 0, vy: 0 }
+      if (e.button === 1) e.preventDefault()
+    })
+    on("pointermove", (e) => {
+      const [sx, sy] = local(e)
+      this.pointer = [sx, sy]
+      const d = this.drag
+      if (!d) return void this.checkHover()
+      const dx = sx - d.sx
+      const dy = sy - d.sy
+      if (!d.moved && Math.hypot(dx, dy) < 4) return
+      if (!d.moved) {
+        d.moved = true
+        if (this.hit(d.sx, d.sy)) this.onSignal?.("card-drag")
+        // capturing also swallows the click, so a pan never selects the card under it
+        viewport.setPointerCapture(d.id)
+        viewport.classList.add("panning")
+      }
+      const now = performance.now()
+      const dt = Math.max(1, now - d.lt) / 1000
+      d.vx = 0.7 * ((sx - d.lx) / dt) + 0.3 * d.vx
+      d.vy = 0.7 * ((sy - d.ly) / dt) + 0.3 * d.vy
+      d.lx = sx
+      d.ly = sy
+      d.lt = now
+      this.cam.x = d.cx + dx
+      this.cam.y = d.cy + dy
+      this.applyCam()
+    })
+    const end = (e: PointerEvent) => {
+      const d = this.drag
+      this.drag = null
+      viewport.classList.remove("panning")
+      if (d && !d.moved && e.type === "pointerup" && e.button === 0) {
+        // a card may have no element under the pointer here, so the surface finds it
+        const id = this.hit(d.sx, d.sy)
+        if (id) this.onNodeClick?.(id)
+      }
+      if (!d?.moved) return
+      if (performance.now() - d.lt < 60 && Math.hypot(d.vx, d.vy) > 120) {
+        this.inertia = { vx: d.vx, vy: d.vy }
+        this.wake()
+      }
+    }
+    on("pointerup", end)
+    on("pointercancel", end)
+    on("pointerleave", () => {
+      this.pointer = null
+      this.checkHover()
+    })
+
+    on("dblclick", (e) => {
+      if (isUi(e)) return
+      const id = this.hit(...local(e))
+      if (id) this.onNodeDoubleClick?.(id)
+      else this.onBackgroundDoubleClick?.(...local(e))
+    })
+
+    const ro = new ResizeObserver(() => {
+      this.vw = viewport.clientWidth
+      this.vh = viewport.clientHeight
+      this.gpu.resize(this.vw, this.vh)
+      this.applyCam()
+      // Resizing a WebGL canvas clears it. Drawing here, before the browser paints this
+      // frame, keeps it from showing blank for one frame when the details open or close.
+      this.gpu.render(performance.now())
+    })
+    ro.observe(viewport)
+    this.cleanup.push(() => ro.disconnect())
+    this.applyCam()
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf)
+    clearTimeout(this.lodTimer)
+    clearTimeout(this.detailTimer)
+    clearTimeout(this.shrinkTimer)
+    this.cleanup.forEach((fn) => fn())
+    this.gpu.destroy()
+    this.viewport.classList.remove("gpu")
+  }
+
+  // ---------- nodes ----------
+
+  attach(id: string, el: HTMLElement) {
+    const prev = this.nodes.get(id)
+    if (prev?.el === el) return
+    if (prev) this.forget(id)
+    const n: Node = { el, x: 0, y: 0, vx: 0, vy: 0, placed: false, asleep: false }
+    this.nodes.set(id, n)
+    this.pictureOf(id, n)
+    if (n.pic && !n.keep) {
+      n.hidden = true
+      el.style.display = "none"
+    }
+    const t = this.targets.get(id)
+    if (t) this.place(id)
+  }
+
+  detach(id: string, el: HTMLElement) {
+    if (this.nodes.get(id)?.el === el) this.forget(id)
+  }
+
+  private forget(id: string) {
+    this.nodes.delete(id)
+    this.gpu.remove(id)
+  }
+
+  /** Make the surface's nodes match this set of elements (called after every React commit). */
+  sync(els: Map<string, HTMLElement>) {
+    for (const [id, n] of this.nodes) if (els.get(id) !== n.el) this.forget(id)
+    for (const [id, el] of els) this.attach(id, el)
+    // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
+    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score, .set-mark"))
+    this.counterScale()
+    for (const [id, n] of this.nodes) {
+      if (!n.pic) continue
+      n.keep = !!n.first || !!n.el.querySelector(".card-score")
+      // the card stays mounted when its site gains or loses a page: only the badge is redrawn
+      this.gpu.setBadge(id, n.el.querySelector(".card-pages")?.textContent ?? "")
+    }
+    this.cull()
+    // after the caller has placed the camera, so new cards ask for the right size straight away
+    clearTimeout(this.detailTimer)
+    this.detailTimer = window.setTimeout(() => this.updateDetail(), 0)
+  }
+
+  /** The next time this node appears it starts from here and travels to its target. */
+  spawnAt(id: string, pos: { x: number; y: number }) {
+    this.spawns.set(id, pos)
+  }
+
+  positionOf(id: string) {
+    const n = this.nodes.get(id)
+    return n?.placed ? { x: n.x, y: n.y } : null
+  }
+
+  targetOf(id: string) {
+    return this.targets.get(id) ?? null
+  }
+
+  private place(id: string) {
+    const n = this.nodes.get(id)
+    const t = this.targets.get(id)
+    if (!n || !t || n.placed) return
+    const from = this.spawns.get(id) ?? t
+    this.spawns.delete(id)
+    n.x = from.x
+    n.y = from.y
+    n.placed = true
+    n.asleep = false
+    this.move(n)
+    this.gpu.place(id, n.x, n.y, t.w)
+  }
+
+  // An element is only live content here: a layer each made every appearing card cost about
+  // 1.5 ms, so they share the world's layer instead.
+  private move(n: Node) {
+    n.el.style.transform = `translate(${n.x}px, ${n.y}px)`
+  }
+
+  /** The card that is selected, so the GPU can ring it when its element is too small to exist. */
+  select(id: string | null) {
+    this.gpu.select(id)
+    this.wake()
+  }
+
+  private checkHover() {
+    if (!this.onHover) return
+    const id = this.pointer && !this.drag?.moved ? this.hit(this.pointer[0], this.pointer[1]) : null
+    if (id === this.hovered) return
+    this.hovered = id
+    this.onHover(id)
+  }
+
+  /** The card under a point of the viewport, from where the cards are right now. */
+  hit(sx: number, sy: number) {
+    const p = this.toWorld(sx, sy)
+    for (const [id, n] of this.nodes) {
+      const t = this.targets.get(id)
+      if (!t || !n.placed || id.startsWith("label:")) continue
+      if (p.x >= n.x && p.y >= n.y && p.x <= n.x + t.w && p.y <= n.y + t.h) return id
+    }
+    return null
+  }
+
+  setTargets(targets: Map<string, Rect>) {
+    this.targets = targets
+    for (const [id, n] of this.nodes) {
+      const t = targets.get(id)
+      if (!t) continue
+      if (!n.placed) this.place(id)
+      if (Math.abs(t.x - n.x) > 0.3 || Math.abs(t.y - n.y) > 0.3) n.asleep = false
+    }
+    this.cull()
+    this.wake()
+  }
+
+  // ---------- camera ----------
+
+  toWorld(sx: number, sy: number) {
+    return { x: (sx - this.cam.x) / this.cam.z, y: (sy - this.cam.y) / this.cam.z }
+  }
+
+  centerWorld() {
+    return this.toWorld(this.vw / 2, this.vh / 2)
+  }
+
+  private frameFor(rect: Rect, maxZ: number) {
+    const vw = this.vw
+    const vh = this.vh
+    const z = clamp(Math.min(maxZ, (vw - 140) / rect.w, (vh - 230) / rect.h), 0.03, 3)
+    // the search bar sits over the top of the canvas, so frame slightly low
+    return { cx: rect.x + rect.w / 2, cy: rect.y + rect.h / 2 - 22 / z, lz: Math.log(z) }
+  }
+
+  flyTo(rect: Rect, maxZ = 1) {
+    this.inertia = null
+    this.zoom = null
+    this.fly = this.frameFor(rect, maxZ)
+    this.wake()
+  }
+
+  jumpTo(rect: Rect, maxZ = 1) {
+    const f = this.frameFor(rect, maxZ)
+    this.cam.z = Math.exp(f.lz)
+    this.cam.x = this.vw / 2 - f.cx * this.cam.z
+    this.cam.y = this.vh / 2 - f.cy * this.cam.z
+    this.fly = null
+    this.applyCam()
+  }
+
+  snapshot() {
+    const c = this.centerWorld()
+    return { cx: c.x, cy: c.y, lz: Math.log(this.cam.z) }
+  }
+
+  restore(s: { cx: number; cy: number; lz: number }) {
+    this.inertia = null
+    this.zoom = null
+    this.fly = s
+    this.wake()
+  }
+
+  zoomBy(factor: number) {
+    this.fly = null
+    this.zoom = { target: clamp((this.zoom?.target ?? this.cam.z) * factor, 0.03, 3), sx: this.vw / 2, sy: this.vh / 2 }
+    this.wake()
+  }
+
+  /** Pan just enough to bring a node into view. Returns false if it already was. */
+  reveal(id: string) {
+    const t = this.targets.get(id)
+    if (!t) return false
+    const mx = (t.x + t.w / 2) * this.cam.z + this.cam.x
+    const my = (t.y + t.h / 2) * this.cam.z + this.cam.y
+    if (mx > 70 && my > 90 && mx < this.vw - 70 && my < this.vh - 70) return false
+    this.inertia = null
+    this.fly = { cx: t.x + t.w / 2, cy: t.y + t.h / 2, lz: Math.log(this.cam.z) }
+    this.wake()
+    return true
+  }
+
+  // Group labels and match scores stay readable when zoomed out. The zoom is handed only to
+  // them: as an inherited variable on the viewport it restyled every card on every zoom frame.
+  private counterScale() {
+    const z = String(this.cam.z)
+    this.scaledAt = this.cam.z
+    this.viewport.dataset.z = z
+    for (const el of this.scaled) el.style.setProperty("--z", z)
+  }
+
+  private applyCam() {
+    const { x, y, z } = this.cam
+    this.world.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`
+    if (z !== this.scaledAt) this.counterScale()
+    this.gpu.camera(x, y, z)
+    this.cull()
+    this.wake()
+    this.checkHover()
+    this.onCamera?.()
+    // While the camera moves the world is one GPU layer (cheap to move, but drawn at a fixed
+    // scale). When it rests the hint is dropped so the browser redraws everything sharp.
+    this.viewport.classList.add("moving")
+    clearTimeout(this.lodTimer)
+    this.lodTimer = window.setTimeout(() => {
+      this.viewport.classList.remove("moving")
+      this.updateDetail()
+    }, 160)
+    // Memory is given back only after the camera has been still for a while: a pause in the
+    // middle of a zoom should not throw away pictures the next second will want again.
+    clearTimeout(this.shrinkTimer)
+    this.shrinkTimer = window.setTimeout(() => this.updateDetail(true), 1200)
+    // a long pan should not wait for the camera to rest before the cards it reaches sharpen.
+    // On the GPU a new width costs nothing to show, so it follows the camera closely, zooms included.
+    const since = performance.now() - this.detailAt
+    if (since > 90) this.updateDetail()
+  }
+
+  // ---------- elements, when the pictures are on the GPU ----------
+
+  // A captured card is drawn whole on the canvas (picture, title, flag), so its element is
+  // not rendered at all. Elements remain for what the canvas does not draw: cards being
+  // captured, failed cards, added images and videos, labels, and a card that carries a
+  // match score or a stand-in picture. Those exist only near the view.
+  //
+  // Elements are the one thing here the browser still draws, and drawing text at a new size
+  // is slow (a first appearance measured 40 to 140 ms). So they never change while the zoom
+  // is changing. During a pan they come a few per frame, nearest the pointer first; at rest,
+  // all at once, where a long frame cannot be seen.
+  private cull() {
+    if (this.zoom || this.fly) {
+      this.cullWaiting = true
+      this.cullMore = false
+      return
+    }
+    this.cullWaiting = false
+    const z = this.cam.z
+    const vw = this.vw
+    const vh = this.vh
+    const readable = z >= 0.5
+    this.viewport.classList.toggle("far", !readable)
+    const perFrame = this.drag || this.inertia ? CULL_PER_FRAME : Infinity
+    const m = 240
+    const [px, py] = this.pointer ?? [vw / 2, vh / 2]
+    const show: { n: Node; d: number }[] = []
+    let hides = 0
+    this.cullMore = false
+    for (const [id, n] of this.nodes) {
+      const t = this.targets.get(id)
+      if (!t || !n.placed) continue
+      let want = !n.pic || !!n.keep
+      if (want) {
+        const seen = (x: number, y: number) => x * z + this.cam.x < vw + m && y * z + this.cam.y < vh + m && (x + t.w) * z + this.cam.x > -m && (y + t.h) * z + this.cam.y > -m
+        want = seen(n.x, n.y) || seen(t.x, t.y)
+      }
+      if (want === !n.hidden) continue
+      if (want) show.push({ n, d: Math.hypot((n.x + t.w / 2) * z + this.cam.x - px, (n.y + t.h / 2) * z + this.cam.y - py) })
+      else if (hides++ < perFrame * 2) {
+        n.hidden = true
+        n.el.style.display = "none"
+      } else this.cullMore = true
+    }
+    if (show.length > perFrame) {
+      show.sort((a, b) => a.d - b.d)
+      show.length = perFrame
+      this.cullMore = true
+    }
+    for (const { n } of show) {
+      n.hidden = false
+      n.el.style.display = ""
+      this.move(n)
+    }
+    if (this.cullMore) this.wake()
+  }
+
+  private pictureSettled(id: string) {
+    const n = this.nodes.get(id)
+    if (!n?.first || !n.pic || !this.gpu || this.gpu.shown(id) !== n.pic.want || !n.pic.want) return
+    n.first.remove()
+    n.first = null
+    n.keep = !!n.el.querySelector(".card-score")
+    this.cull()
+  }
+
+  // ---------- pictures ----------
+
+  private pictureOf(id: string, n: Node) {
+    if (n.pic !== undefined) return n.pic
+    const host = n.el.querySelector<HTMLElement>("[data-base]")
+    if (!host) return (n.pic = null)
+    const pic: Picture = { host, base: host.dataset.base!, sizes: host.dataset.sizes!.split(",").map(Number), ratio: Number(host.dataset.ratio) || 1, want: 0, text: 0 }
+    // a picture the page already holds (the capture that just finished here): no empty moment
+    const first = host.dataset.first ? this.newImage(host.dataset.first) : null
+    if (first) host.append(first)
+    // the card's words are read once and drawn on the canvas; its element is not shown
+    const words = (sel: string) => n.el.querySelector(sel)?.textContent ?? ""
+    this.gpu.add(id, { base: pic.base, sizes: pic.sizes, ratio: pic.ratio, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: words(".card-pages") })
+    n.first = first
+    n.keep = !!first
+    return (n.pic = pic)
+  }
+
+  private newImage(src: string) {
+    const img = new Image()
+    img.alt = ""
+    img.decoding = "sync"
+    img.src = src
+    return img
+  }
+
+  // Each card shows the smallest stored width that still covers its pixels on screen. Cards
+  // out of view keep what they have, capped small, so memory follows the view and not the
+  // library.
+  // GPU: the width of each card's picture and the size of its text.
+  //
+  // The aim is that a change of zoom never shows as a change of quality. Three things do it:
+  // a picture is replaced while it still has pixels to spare (HEADROOM); it is asked for
+  // where the camera is going, not where it is; and nothing is made smaller while the camera
+  // moves or has only just stopped (`shrink` is true once it has been still for a while).
+  private updateDetail(shrink = false) {
+    this.detailAt = performance.now()
+    const gpu = this.gpu
+    const z = this.cam.z
+    const vw = this.vw
+    const vh = this.vh
+    const dpr = window.devicePixelRatio || 1
+    // where the camera will be when the motion in progress arrives
+    let cx = this.cam.x
+    let cy = this.cam.y
+    let zt = z
+    if (this.zoom) {
+      zt = this.zoom.target
+      cx = this.zoom.sx - (this.zoom.sx - cx) * (zt / z)
+      cy = this.zoom.sy - (this.zoom.sy - cy) * (zt / z)
+    } else if (this.fly) {
+      zt = Math.exp(this.fly.lz)
+      cx = vw / 2 - this.fly.cx * zt
+      cy = vh / 2 - this.fly.cy * zt
+    } else if (this.inertia) {
+      // a fling coasts to a stop this far on (its speed decays at INERTIA_DECAY per second)
+      cx += this.inertia.vx / INERTIA_DECAY
+      cy += this.inertia.vy / INERTIA_DECAY
+    }
+    const arrives = zt !== z || cx !== this.cam.x || cy !== this.cam.y
+    const [px, py] = this.pointer ?? [vw / 2, vh / 2]
+    const inside = (t: Rect, x: number, y: number, k: number, m: number) => t.x * k + x < vw * (1 + m) && t.y * k + y < vh * (1 + m) && (t.x + t.w) * k + x > -vw * m && (t.y + t.h) * k + y > -vh * m
+    const jobs: { id: string; pic: Picture; size: number; text: number; d: number }[] = []
+    for (const [id, n] of this.nodes) {
+      const t = this.targets.get(id)
+      if (!t) continue
+      const pic = this.pictureOf(id, n)
+      if (!pic) continue
+      const now = inside(t, this.cam.x, this.cam.y, z, 0.5)
+      const then = arrives ? inside(t, cx, cy, zt, 0.25) : now
+      let size = pic.want || pic.sizes[0]
+      let text = pic.text
+      if (then) {
+        // Sizes are for where the camera is going, in or out: on the way in that is ahead of
+        // what is on screen (the camera eases toward it), and on the way out it keeps cards
+        // that only pass through the view from loading pictures and text they will not need.
+        // Not further ahead than that: every pixel asked for costs the GPU time to take in.
+        const need = t.w * zt * dpr * HEADROOM
+        const ideal = pic.sizes.find((s) => s >= need) ?? pic.sizes[pic.sizes.length - 1]
+        if (ideal > size || shrink) size = ideal
+        // text fades out below about half size, so there is none to draw under that
+        const words = zt >= 0.38 ? (TEXT_SCALES.find((s) => s >= zt * dpr * TEXT_HEADROOM) ?? TEXT_SCALES[TEXT_SCALES.length - 1]) : 0
+        if (words > text || shrink) text = words
+      } else if (!now) {
+        size = pic.sizes[0]
+        text = 0
+      }
+      // in view now but not where the camera is going: left as it is
+      if (size === pic.want && text === pic.text) continue
+      jobs.push({ id, pic, size, text, d: Math.hypot((t.x + t.w / 2) * z + this.cam.x - px, (t.y + t.h / 2) * z + this.cam.y - py) })
+    }
+    // nearest the pointer first, so what arrives first is what is being looked at
+    jobs.sort((a, b) => a.d - b.d)
+    for (const { id, pic, size, text } of jobs) {
+      pic.want = size
+      pic.text = text
+      gpu.want(id, size)
+      gpu.text(id, text)
+    }
+  }
+
+  /** For the benchmarks and for inspection. Nothing in the app reads it. */
+  stats() {
+    const z = this.cam.z
+    const vw = this.vw
+    const vh = this.vh
+    const sizes = new Set<number>()
+    let inView = 0
+    let pending = 0
+    let blank = 0
+    let area = 0
+    for (const [id, n] of this.nodes) {
+      const t = this.targets.get(id)
+      if (!t || !n.pic || !n.placed) continue
+      const shown = this.gpu.shown(id)
+      const x0 = Math.max(0, n.x * z + this.cam.x)
+      const y0 = Math.max(0, n.y * z + this.cam.y)
+      const x1 = Math.min(vw, (n.x + t.w) * z + this.cam.x)
+      const y1 = Math.min(vh, (n.y + t.w * n.pic.ratio) * z + this.cam.y)
+      if (x1 <= x0 || y1 <= y0) continue
+      inView++
+      area += (x1 - x0) * (y1 - y0)
+      sizes.add(shown)
+      if (shown !== n.pic.want) pending++
+      if (!this.gpu.hasPicture(id) && !n.first) blank++
+    }
+    return { renderer: "gpu", zoom: z, cards: this.nodes.size, inView, pending, blank, cover: area / Math.max(1, vw * vh), sizes: [...sizes].sort((a, b) => a - b), pictureMB: Math.round(this.gpu.textureBytes / 1048576), elements: this.world.querySelectorAll("[data-node]:not([style*='display: none'])").length }
+  }
+
+  // ---------- loop ----------
+
+  private wake() {
+    if (this.raf) return
+    this.last = performance.now()
+    this.raf = requestAnimationFrame(this.tick)
+  }
+
+  private tick = (now: number) => {
+    this.frame++
+    const tickStart = performance.now()
+    const dt = Math.min(1 / 30, (now - this.last) / 1000) || 1 / 60
+    this.last = now
+    let active = false
+    let camMoved = false
+    const vw = this.vw
+    const vh = this.vh
+
+    if (this.zoom) {
+      const { target, sx, sy } = this.zoom
+      const z2 = Math.abs(target - this.cam.z) < 0.0008 * target ? target : this.cam.z + (target - this.cam.z) * (1 - Math.exp(-dt * 18))
+      this.cam.x = sx - (sx - this.cam.x) * (z2 / this.cam.z)
+      this.cam.y = sy - (sy - this.cam.y) * (z2 / this.cam.z)
+      this.cam.z = z2
+      if (z2 === target) this.zoom = null
+      active = camMoved = true
+    }
+    if (this.inertia) {
+      const i = this.inertia
+      this.cam.x += i.vx * dt
+      this.cam.y += i.vy * dt
+      const decay = Math.exp(-dt * INERTIA_DECAY)
+      i.vx *= decay
+      i.vy *= decay
+      if (Math.hypot(i.vx, i.vy) < 10) this.inertia = null
+      active = camMoved = true
+    }
+    if (this.fly) {
+      const f = this.fly
+      const z = this.cam.z
+      let cx = (vw / 2 - this.cam.x) / z
+      let cy = (vh / 2 - this.cam.y) / z
+      let lz = Math.log(z)
+      const a = 1 - Math.exp(-dt * 6.5)
+      cx += (f.cx - cx) * a
+      cy += (f.cy - cy) * a
+      lz += (f.lz - lz) * a
+      if (Math.hypot(f.cx - cx, f.cy - cy) * z < 0.4 && Math.abs(f.lz - lz) < 0.002) {
+        cx = f.cx
+        cy = f.cy
+        lz = f.lz
+        this.fly = null
+      }
+      this.cam.z = Math.exp(lz)
+      this.cam.x = vw / 2 - cx * this.cam.z
+      this.cam.y = vh / 2 - cy * this.cam.z
+      active = camMoved = true
+    }
+    if (camMoved) this.applyCam()
+
+    for (const [id, n] of this.nodes) {
+      if (n.asleep || !n.placed) continue
+      const t = this.targets.get(id)
+      if (!t) continue
+      const dx = t.x - n.x
+      const dy = t.y - n.y
+      n.vx += (STIFFNESS * dx - DAMPING * n.vx) * dt
+      n.vy += (STIFFNESS * dy - DAMPING * n.vy) * dt
+      n.x += n.vx * dt
+      n.y += n.vy * dt
+      if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25 && Math.abs(n.vx) < 4 && Math.abs(n.vy) < 4) {
+        n.x = t.x
+        n.y = t.y
+        n.vx = n.vy = 0
+        n.asleep = true
+      } else active = true
+      if (!n.hidden) this.move(n)
+      this.gpu.place(id, n.x, n.y, t.w)
+    }
+
+    if (this.cullMore || (this.cullWaiting && !this.zoom && !this.fly)) {
+      this.cull()
+      if (this.cullMore) active = true
+    }
+    // the canvas is drawn in the same frame as the elements above it, so the two never drift
+    this.onFrame?.()
+    if (this.gpu.render(now)) active = true
+
+    this.tickMs = performance.now() - tickStart
+    this.raf = active ? requestAnimationFrame(this.tick) : 0
+  }
+}
