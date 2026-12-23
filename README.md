@@ -47,6 +47,17 @@ Search uses words (your notes, titles, addresses and the page's text), the meani
 
 Captures made before page text was kept are not found by their text until captured again.
 
+## Traces and metrics
+
+The app can send its traces, metrics and logs over OTLP to a local [Aspire Dashboard](https://aspire.dev/dashboard/standalone/). From the repository root, in PowerShell:
+
+```powershell
+docker compose -f compose.observability.yaml -p design-extractor-observability up -d
+$env:OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318"; bun src/server.ts
+```
+
+Then open http://localhost:18888. Without `OTEL_EXPORTER_OTLP_ENDPOINT` nothing is sent. The dashboard keeps what it receives in memory, so restarting it clears it.
+
 ## Tests
 
 `bun test`

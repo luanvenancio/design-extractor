@@ -253,10 +253,6 @@
   }
 }
 
-/* the open bar covers the first-run line under the canvas, which must not be read through it */
-body:has([data-slot="command-input"]:focus) .cv-hint {
-  visibility: hidden;
-}
 
 /* a press is felt: everything in the bar that can be clicked gives a little while held */
 .omni-press {

@@ -9,10 +9,17 @@ import { Effect, Fiber, Schema, Tracer } from "effect";
 import { DomExtractionFailed, HarvestError, detailOf } from "@core/errors/harvest";
 import { PlaywrightHarvesterAdapter } from "./playwright-harvester.adapter";
 import { RunnerRequest } from "./capture-protocol";
-import { observability, type Level } from "@infra/observability/observability";
+import { startObservability, type Level } from "@infra/observability/observability";
 
 // stdout is the protocol; anything meant for a person goes to stderr
-const layer = observability({ stderr: true, level: (process.env.LOG_LEVEL as Level | undefined) ?? "info" });
+// traces only: its log lines reach the viewer through the server, which reads them from stderr
+const { layer, shutdown } = startObservability({
+  stderr: true,
+  level: (process.env.LOG_LEVEL as Level | undefined) ?? "info",
+  endpoint: process.env.OTEL_EXPORTER_OTLP_ENDPOINT,
+  serviceName: "design-extractor-capture-runner",
+  signals: "traces",
+});
 const fork = <A, E>(effect: Effect.Effect<A, E>) => Effect.runFork(Effect.provide(effect, layer));
 
 const workDir = process.env.CAPTURE_WORK_DIR;
@@ -78,5 +85,6 @@ lines.on("line", (line) => {
 lines.on("close", async () => {
   await Effect.runPromise(Fiber.awaitAll([...running.values()]));
   await adapter.close();
+  await shutdown();
   process.exit(0);
 });
