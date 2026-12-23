@@ -401,6 +401,23 @@ export interface FilterQuery {
   readonly status?: string | undefined;
 }
 
+/** The fonts and colours the library holds, for the search bar to suggest. Most used first. */
+export const getSearchFacets = (db: Database): Effect.Effect<{ fonts: { name: string; count: number }[]; colors: string[] }, DatabaseError> =>
+  query("captures.searchFacets", () => {
+    const rows = db.query("SELECT heading_font, body_font FROM search_facets").all() as { heading_font: string | null; body_font: string | null }[];
+    // "inter" and "Inter" are one font: counted once per capture, shown with a capital where there is one
+    const names = new Map<string, string>();
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const used = [row.heading_font, row.body_font].filter((f): f is string => !!f);
+      for (const f of used) if (!names.has(f.toLowerCase()) || f !== f.toLowerCase()) names.set(f.toLowerCase(), f);
+      for (const key of new Set(used.map((f) => f.toLowerCase()))) counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const fonts = [...counts].sort((a, b) => b[1] - a[1]).map(([key, count]) => ({ name: names.get(key)!, count }));
+    const colors = (db.query("SELECT lower(hex) AS hex FROM search_colors GROUP BY lower(hex) ORDER BY sum(share) DESC").all() as { hex: string }[]).map((r) => r.hex);
+    return { fonts, colors };
+  });
+
 /** Captures matching a filter alone, newest first. No text, so no model is needed. */
 export const filterCaptureIds = (db: Database, { type, status }: FilterQuery): Effect.Effect<string[], DatabaseError> =>
   query("captures.filterCaptureIds", (): string[] => {

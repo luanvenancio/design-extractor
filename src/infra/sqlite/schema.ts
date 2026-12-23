@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
   url_key    TEXT NOT NULL DEFAULT ''
 );
 
+-- The sets a job's page is to join when it is saved. Cleared with the finished job rows.
+CREATE TABLE IF NOT EXISTS job_sets (job_id TEXT NOT NULL, set_id TEXT NOT NULL, PRIMARY KEY (job_id, set_id));
+
 CREATE TABLE IF NOT EXISTS queue_settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -95,6 +98,10 @@ CREATE TABLE IF NOT EXISTS seen_addresses (
   url        TEXT PRIMARY KEY,
   capture_id TEXT NOT NULL
 );
+
+-- Sets: named groups of saved pages, the user's own. A page is held by its address, so capturing it again keeps it in.
+CREATE TABLE IF NOT EXISTS sets (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL, archived_at INTEGER);
+CREATE TABLE IF NOT EXISTS set_pages (set_id TEXT NOT NULL, url TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (set_id, url));
 
 -- Everything below this line is a disposable index. Dropping and
 -- rebuilding these four objects from "enrichments" must always be safe.

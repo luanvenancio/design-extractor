@@ -215,7 +215,7 @@ function Note({ detail }: { detail: CaptureDetail }) {
 
 type HistoryProps = { history: History | null; onView: (id: string) => void; onCompare: () => void; onDelete: () => void }
 
-function Essentials({ item, detail, hot, onHot, onRecapture, onSimilar, capturing, versions, failed, onRetryDetail, sitePages }: { sitePages: ReactNode; capturing: boolean; item: Capture; detail: CaptureDetail | null; hot: string | null; onHot: (hex: string | null) => void; onRecapture: () => void; onSimilar: () => void; versions: HistoryProps; failed: boolean; onRetryDetail: () => void }) {
+function Essentials({ sets, item, detail, hot, onHot, onRecapture, onSimilar, capturing, versions, failed, onRetryDetail, sitePages }: { sets?: ReactNode; sitePages: ReactNode; capturing: boolean; item: Capture; detail: CaptureDetail | null; hot: string | null; onHot: (hex: string | null) => void; onRecapture: () => void; onSimilar: () => void; versions: HistoryProps; failed: boolean; onRetryDetail: () => void }) {
   const { history } = versions
   const at = history ? history.versions.findIndex((v) => v.id === item.id) : -1
   const before = at >= 0 ? history!.versions[at + 1] : undefined
@@ -258,6 +258,7 @@ function Essentials({ item, detail, hot, onHot, onRecapture, onSimilar, capturin
           <Trash2 /> Delete
         </Button>
       </div>
+      {sets}
       {at >= 0 && at < history!.versions.length - 1 && history!.versions[at]!.changes?.same && before && <Gap>Nothing changed since {versionDate(before.capturedAt)}.</Gap>}
       {status === "blocked" && <Gap>The site blocked the capture. This is its block page, so the values describe that page, not the site.</Gap>}
       {gaps.map((g) => (
@@ -473,6 +474,8 @@ function OpenHint({ onOpen }: { onOpen: () => void }) {
 
 export type PanelProps = {
   item: Capture | Failure
+  /** The sets this capture is in, shown under its date. */
+  sets?: ReactNode
   position: string
   onClose: () => void
   onStep: (dir: 1 | -1) => void
@@ -494,7 +497,7 @@ export type PanelProps = {
   onAddPages?: (urls: string[]) => Promise<boolean>
 }
 
-export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRetry, onRemove, onRemoved, capturing = false, siteKey = "", onOpenPage, onAddPages, section }: PanelProps) {
+export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRetry, onRemove, onRemoved, capturing = false, siteKey = "", onOpenPage, onAddPages, section, sets }: PanelProps) {
   const [open, setOpen] = useState(false)
   const [hot, setHot] = useState<string | null>(null)
   const aside = useRef<HTMLElement>(null)
@@ -669,7 +672,7 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
           </div>
         )}
         <ScrollArea className="min-h-0 flex-1">
-          {c ? <Essentials item={c} detail={detail} hot={hot} onHot={setHot} onRecapture={again} onSimilar={() => onSimilar(c.id, hostOf(c.url))} capturing={capturing} failed={!!c && failedId === c.id && !detail} onRetryDetail={() => setTries((n) => n + 1)} sitePages={base && onOpenPage && onAddPages ? <SitePages item={base} refreshKey={siteKey} onOpen={onOpenPage} onAdd={onAddPages} wrap={(body) => <Sec title="More pages of this site">{body}</Sec>} /> : null} versions={{ history: mine, onView: (id) => setViewId(id === base?.id ? null : id), onCompare: () => setAsking("compare"), onDelete: () => setAsking("delete") }} /> : <FailureDetail f={item as Failure} onRetry={() => onRetry(item as Failure)} onRemove={() => onRemove(item as Failure)} />}
+          {c ? <Essentials sets={sets} item={c} detail={detail} hot={hot} onHot={setHot} onRecapture={again} onSimilar={() => onSimilar(c.id, hostOf(c.url))} capturing={capturing} failed={!!c && failedId === c.id && !detail} onRetryDetail={() => setTries((n) => n + 1)} sitePages={base && onOpenPage && onAddPages ? <SitePages item={base} refreshKey={siteKey} onOpen={onOpenPage} onAdd={onAddPages} wrap={(body) => <Sec title="More pages of this site">{body}</Sec>} /> : null} versions={{ history: mine, onView: (id) => setViewId(id === base?.id ? null : id), onCompare: () => setAsking("compare"), onDelete: () => setAsking("delete") }} /> : <FailureDetail f={item as Failure} onRetry={() => onRetry(item as Failure)} onRemove={() => onRemove(item as Failure)} />}
         </ScrollArea>
       </div>
       {asking === "compare" && mine && c && <CompareDialog history={mine} initial={c.id} onClose={() => setAsking(null)} />}

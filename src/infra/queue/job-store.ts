@@ -55,22 +55,44 @@ export const createJobStore = (db: Database) => {
     return get(next.id);
   });
 
+  const bind = (jobId: string, setId?: string) => {
+    if (setId) db.run(`INSERT OR IGNORE INTO job_sets (job_id, set_id) VALUES (?, ?)`, [jobId, setId]);
+  };
+
+  /** The page as saved (which a redirect may have moved) joins the job's sets that are still there and not archived. */
+  const finishJob = db.transaction((id: string, state: JobState, captureId?: string) => {
+    setState(id, state);
+    if (!captureId || (state !== "done" && state !== "unchanged")) return;
+    db.run(
+      `INSERT OR IGNORE INTO set_pages (set_id, url, added_at)
+       SELECT s.id, c.url, ? FROM job_sets j JOIN sets s ON s.id = j.set_id AND s.archived_at IS NULL JOIN captures c ON c.id = ?
+       WHERE j.job_id = ?`,
+      [Date.now(), captureId, id],
+    );
+  });
+
   return {
-    add: (url: string) =>
+    add: (url: string, setId?: string) =>
       query("jobs.add", (): { job: Job; created: boolean } => {
         const { key, site } = keyOf(url);
         const same = db.query(`SELECT ${COLUMNS} FROM capture_jobs WHERE url_key = ? AND state IN ('queued', 'running')`).get(key) as Job | null;
-        if (same) return { job: same, created: false };
+        if (same) {
+          bind(same.id, setId);
+          return { job: same, created: false };
+        }
         db.run(`DELETE FROM capture_jobs WHERE NOT EXISTS (SELECT 1 FROM capture_jobs WHERE state IN ('queued', 'running'))`);
+        db.run(`DELETE FROM job_sets WHERE job_id NOT IN (SELECT id FROM capture_jobs)`);
         const id = randomUUID();
         db.run(`INSERT INTO capture_jobs (id, url, created_at, site, url_key) VALUES (?, ?, ?, ?, ?)`, [id, url, Date.now(), site, key]);
+        bind(id, setId);
         return { job: get(id), created: true };
       }),
 
     /** The oldest queued job whose site has fewer than `perSite` running; it is now running. */
     claim: (perSite: number) => query("jobs.claim", () => claimNext(perSite)),
 
-    finish: (id: string, state: "done" | "failed" | "unchanged" | "cancelled") => query("jobs.finish", () => void setState(id, state)),
+    finish: (id: string, state: "done" | "failed" | "unchanged" | "cancelled", captureId?: string) =>
+      query("jobs.finish", () => void finishJob(id, state, captureId)),
 
     /** A clean stop: back to the queue, and the run does not count. */
     release: (id: string) =>

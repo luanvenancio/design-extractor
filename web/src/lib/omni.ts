@@ -29,7 +29,15 @@ export function samePage(a: string, b: string) {
 
 // ---------- filters ----------
 
-export type Filter = { type?: string | undefined; status?: string | undefined }
+export type Like = { id: string; name: string }
+export type Filter = {
+  type?: string | undefined
+  status?: string | undefined
+  /** colour names, #hex and font names: words the server reads as filters */
+  terms?: string[] | undefined
+  /** saved captures the results should look like */
+  like?: Like[] | undefined
+}
 export type FilterOption = { dim: "type" | "status"; key: string; label: string; count: number }
 
 const TYPES = GROUPS.filter((g) => !["capturing", "blocked", "failed"].includes(g.key))
@@ -39,7 +47,7 @@ const STATUSES = [
   { key: "failed", label: "Failed" },
 ]
 
-export const hasFilter = (f: Filter) => !!(f.type || f.status)
+export const hasFilter = (f: Filter) => !!(f.type || f.status || f.terms?.length || f.like?.length)
 const statusOf = (it: Item) => (it.kind === "failure" ? "failed" : it.status)
 
 /** The filters worth offering: only those that match something on this canvas. */
@@ -56,7 +64,7 @@ export function filterOptions(items: Iterable<Item>): FilterOption[] {
 export function filterLabel(f: Filter) {
   const type = TYPES.find((t) => t.key === f.type)?.label
   const status = STATUSES.find((s) => s.key === f.status)?.label
-  return type && status ? `${type}, ${status.toLowerCase()}` : (type ?? status ?? "")
+  return [type, type ? status?.toLowerCase() : status, ...(f.terms ?? []), ...(f.like ?? []).map((l) => `like ${l.name}`)].filter(Boolean).join(", ")
 }
 
 /** The title of the results group. */
@@ -91,6 +99,8 @@ const store = (list: string[]) => {
 export const rememberSearch = (q: string) => store([q, ...recentSearches().filter((r) => r !== q)].slice(0, 5))
 /** Takes one past search off the list. Returns the list that is left. */
 export const forgetSearch = (q: string) => store(recentSearches().filter((r) => r !== q))
+/** Puts back a list that was just cleared or cut. */
+export const restoreSearches = (list: string[]) => store(list)
 export function clearSearches(): string[] {
   try {
     localStorage.removeItem(RECENT_KEY)
