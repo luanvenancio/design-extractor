@@ -1,0 +1,36 @@
+// THROWAWAY: the fixes, on a fresh build. usage: node lab/bar/check-fixes.mjs <folder>
+import { chromium } from "playwright"
+const out = process.argv[2]
+const browser = await chromium.launch({ channel: "msedge", headless: true, args: ["--enable-gpu", "--ignore-gpu-blocklist", "--use-angle=d3d11"] })
+const page = await browser.newPage({ viewport: { width: 1280, height: 720 } })
+const problems = []
+page.on("console", (m) => m.type() === "error" && problems.push(m.text()))
+page.on("pageerror", (e) => problems.push(String(e)))
+await page.goto("http://localhost:3000/")
+const input = page.locator("[data-slot=command-input]")
+await input.waitFor({ timeout: 60000 })
+await page.evaluate(() => localStorage.setItem("design-extractor.recent-searches", JSON.stringify(["blue", "pricing page"])))
+await page.reload(); await input.waitFor(); await page.waitForTimeout(2000)
+const k = async (x) => { await page.keyboard.press(x); await page.waitForTimeout(120) }
+const info = async (label) => console.log(label.padEnd(28), JSON.stringify(await page.evaluate(() => ({ focused: document.activeElement?.matches("[data-slot=command-input]"), text: document.querySelector("[data-slot=command-input]").value, caret: document.querySelector("[data-slot=command-input]").selectionStart, chips: [...document.querySelectorAll(".omni-chip")].map((c) => c.textContent + (c.dataset.on === "true" ? "*" : "")), recent: JSON.parse(localStorage.getItem("design-extractor.recent-searches") || "[]") }))))
+// opening: rows must not re-wrap on the way
+const box = await page.locator(".omni-field").boundingBox()
+await page.evaluate(() => { window.__f = []; const t0 = performance.now(); const tick = () => { const tops = new Set([...document.querySelectorAll("[cmdk-item]")].filter((c) => c.className.includes("rounded-full")).map((c) => c.offsetTop)); if (tops.size) window.__f.push(tops.size); if (performance.now() - t0 < 400) requestAnimationFrame(tick) }; requestAnimationFrame(tick) })
+await page.mouse.click(box.x + 80, box.y + box.height / 2); await page.waitForTimeout(500)
+console.log("chip rows while opening:", JSON.stringify([...new Set(await page.evaluate(() => window.__f))]))
+await page.screenshot({ path: `${out}/f-open.png` })
+await page.locator("[cmdk-group-heading] button").click(); await page.waitForTimeout(300); await info("Clear")
+await page.screenshot({ path: `${out}/f-cleared.png` })
+await page.getByRole("button", { name: "Undo" }).click(); await page.waitForTimeout(300); await info("Undo")
+await input.focus(); await k("Delete"); await info("Delete on a recent row")
+await page.keyboard.type("blue "); await page.keyboard.type("inter"); await k("Tab"); await info("two chips")
+await k("ArrowLeft"); await info("Left"); await k("ArrowLeft"); await info("Left again"); await k("Delete"); await info("Delete")
+console.log("remove target", JSON.stringify(await page.locator(".omni-chip button").first().boundingBox()))
+await page.keyboard.type("tail"); await k("Home"); await info("Home"); await k("End"); await info("End")
+await k("Escape"); await info("Esc with text"); await k("Escape"); await info("Esc again")
+await k("Control+k"); await info("Ctrl+K"); await k("Control+k"); await info("Ctrl+K again")
+await page.screenshot({ path: `${out}/f-chips-closed.png` })
+await k("/"); await k("Backspace"); await k("Backspace"); await page.keyboard.type("blue "); await page.keyboard.type("bakery"); await k("Enter"); await page.waitForTimeout(3000)
+await page.screenshot({ path: `${out}/f-nomatch.png` })
+console.log(problems.join("\n") || "no console problems")
+await browser.close()

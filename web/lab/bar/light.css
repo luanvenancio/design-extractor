@@ -1,0 +1,25 @@
+/* THROWAWAY: the searching light, four ways. The bar itself is the real one. */
+.v-own .omni-focus[data-busy="true"]::before { display: none; }
+
+.light { position: fixed; z-index: 30; pointer-events: none; overflow: visible; }
+.light > * { fill: none; stroke: #fff; stroke-width: 1.5; }
+
+/* Comet: one light round the outline at one speed, with a tail */
+.light-comet > * { stroke-opacity: 0.16; animation: comet 1.6s linear infinite; }
+@keyframes comet { to { stroke-dashoffset: -100; } }
+
+/* Lap: the focus sweep's own path, from the search icon over the top to the far corner, again and again */
+.light-lap > * { stroke-opacity: 0.16; animation: lap 1.3s cubic-bezier(0.77, 0, 0.175, 1) infinite; }
+@keyframes lap {
+  0% { stroke-dashoffset: 4; opacity: 0; }
+  15%, 70% { opacity: 1; }
+  100% { stroke-dashoffset: -50; opacity: 0; }
+}
+
+/* Top edge: it only crosses the top, left to right */
+.light-top > * { stroke-opacity: 0.16; animation: top 1.2s linear infinite; }
+@keyframes top { to { stroke-dashoffset: -124; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .light > * { animation: none; stroke-dasharray: none; stroke-opacity: 0.05; }
+}
