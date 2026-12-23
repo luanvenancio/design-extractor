@@ -182,6 +182,18 @@ export const removeCapture = async (id: string) => {
   const res = await fetch(`/api/captures/${id}`, { method: "DELETE" })
   if (!res.ok && res.status !== 404) throw new Error(await failText(res))
 }
+/** A part of a page that a search found. Top and height are in CSS pixels of the 1,280 wide page. */
+export type SectionHit = { captureId: string; index: number; top: number; height: number; image: string; answers: boolean }
+export const PAGE_WIDTH = 1280
+/** For each capture with a part that answers the search, its best such part; best capture first. */
+export const searchSections = async (q: string): Promise<Map<string, SectionHit>> => {
+  const res = await fetch(`/api/sections?${new URLSearchParams({ q, limit: "200" })}`)
+  if (!res.ok) throw new Error(`The library answered ${res.status}`)
+  const best = new Map<string, SectionHit>()
+  for (const hit of ((await res.json()) as { data: SectionHit[] }).data) if (hit.answers && !best.has(hit.captureId)) best.set(hit.captureId, hit)
+  return best
+}
+
 /** The captures with these ids, whichever version they are: the older versions a search found. */
 export const fetchCapturesById = async (ids: string[]): Promise<Capture[]> => {
   if (!ids.length) return []

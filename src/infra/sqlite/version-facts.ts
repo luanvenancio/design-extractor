@@ -3,7 +3,7 @@ import type { DatabaseError } from "@core/errors/domain";
 import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
 import type { CaptureStatus, ColorPalettePayload, SignalsPayload } from "@core/domain/capture";
-import { judge, type VersionFacts, type Verdict } from "@core/logic/considerable-change";
+import { judge, readingOf, type VersionFacts, type Verdict } from "@core/logic/considerable-change";
 
 type Row = { id: string; captured_at: number; content_hash: string; status: CaptureStatus };
 
@@ -23,6 +23,7 @@ const factsOf = (db: Database, row: Row): VersionFacts => {
     contentHash: row.content_hash,
     status: row.status,
     pageType: signals?.pageType ?? null,
+    reading: readingOf(signals),
     headingFont: signals?.headingFont.family ?? null,
     bodyFont: signals?.bodyFont.family ?? null,
     pageHeight: signals?.pageHeight ?? null,

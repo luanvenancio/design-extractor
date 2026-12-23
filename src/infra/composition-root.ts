@@ -22,7 +22,9 @@ import {
   textEmbeddingProducer,
   visualEmbeddingProducer,
 } from "@infra/search/producers";
+import { sectionsProducer } from "@infra/search/sections";
 import { warmCardPictures } from "@infra/image/card-cache";
+import type { QueryVectors } from "@core/logic/sections";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
@@ -43,6 +45,8 @@ export interface Library {
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearch>;
   readonly derivedDir: string;
+  /** A search as vectors, for the sections; either is null without its model. */
+  readonly queryVectors: (q: string) => Effect.Effect<QueryVectors>;
   /** Loads the models ahead of the first search, when there is anything to search. */
   readonly warmModels: Effect.Effect<void>;
   /** The menu links of a page, from a visit of its own outside the queue. Interrupting it cancels the visit. */
@@ -123,7 +127,7 @@ export const createLibrary = (
       // the quick ones too: a process killed right after a save leaves them unmade
       const workerProducers = Effect.map(models.ready, (ready) => [
         ...quickProducers,
-        ...(ready ? [textEmbeddingProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : []),
+        ...(ready ? [textEmbeddingProducer(blobs, models), visualEmbeddingProducer(blobs, models), sectionsProducer(blobs, models)] : []),
       ]);
       const worker = yield* makeModelWorker({ db, producers: workerProducers });
       const captureSite = makeCaptureSite({
@@ -189,6 +193,8 @@ export const createLibrary = (
     blobs,
     failures: createFailureRepository(services.db),
     derivedDir,
+    queryVectors: (q) =>
+      Effect.all({ picture: orNothing(models.embedForImages(q)), words: orNothing(models.embedText(q)) }, { concurrency: 2 }).pipe(Effect.provide(observability)),
     warmModels,
     findLinks: (url) => harvester.links(url),
     observability,

@@ -1,36 +1,26 @@
 import type { SignalProfile } from "../domain/types";
+import { fontName } from "./signals";
 
-export function synthesizeDesignDescription(
-  signals: SignalProfile,
-  title: string,
-): string {
-  const traits: string[] = [];
+const isDark = (rgb: string) => {
+  const [r = 255, g = 255, b = 255] = (rgb.match(/\d+/g) ?? []).map(Number);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 110;
+};
 
-  if (signals.domDepth > 15 && signals.nodeCount > 1500) {
-    traits.push("complex structure", "enterprise-grade layout");
-  } else if (signals.domDepth < 8) {
-    traits.push("minimalist structure", "lightweight");
-  } else {
-    traits.push("balanced layout");
-  }
-
-  if (signals.typographyRatio > 2.2) {
-    traits.push("editorial typography", "expressive design");
-  } else if (signals.typographyRatio < 1.4) {
-    traits.push(
-      "functional typography",
-      "dashboard-like interface",
-      "information dense",
-    );
-  }
-
-  const interactivityScore = signals.interactiveElements / signals.nodeCount;
-  if (interactivityScore > 0.1) {
-    traits.push("highly interactive", "application-like experience");
-  } else {
-    traits.push("content-focused", "read-only experience");
-  }
-
-  const colorDesc = `Dominant colors: ${signals.dominantColors.join(", ")}`;
-  return `Website titled "${title}". Features: ${traits.join(", ")}. ${colorDesc}.`;
+/**
+ * What the text search by meaning is made of: what the page says about itself and
+ * what was measured. No adjectives: ones guessed from node counts ("enterprise-grade")
+ * made unrelated sites read alike.
+ */
+export function synthesizeDesignDescription(signals: SignalProfile, title: string, seoDescription: string | null = null): string {
+  const parts = [`Website titled "${title}".`];
+  if (seoDescription) parts.push(seoDescription.trim());
+  // colours of older captures came from <body> and are often not the page's
+  const background = signals.bodySize === undefined ? undefined : signals.dominantColors[0];
+  if (background) parts.push(isDark(background) ? "Dark page." : "Light page.");
+  const heading = signals.headingFont.family;
+  const body = signals.bodyFont.family;
+  if (heading) parts.push(`Headings in ${fontName(heading)}.`);
+  if (body) parts.push(`Body text in ${fontName(body)}.`);
+  if (signals.headingSize && signals.typographyRatio >= 3) parts.push("Very large headline.");
+  return parts.join(" ");
 }

@@ -7,6 +7,7 @@ import type { Captured, IHarvester } from "@core/domain/ports";
 import type { ProgressSink } from "@core/domain/progress";
 import type { PageHints, PageLink, SignalProfile } from "@core/domain/types";
 import { BrowserCrashed, BrowserInitFailed, DomExtractionFailed, NavigationFailed, NavigationTimeout, detailOf, type HarvestError } from "@core/errors/harvest";
+import type { RawSection } from "@core/logic/sections";
 import { BLOCK_PAGE_PATTERN, MAX_SCREENSHOT_HEIGHT } from "@core/logic/assess";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
 import { withCaptureResilience } from "./capture-resilience";
@@ -209,6 +210,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
     .catch(() => null);
 
   const links = await readPageLinks(page);
+  const sections = await readSections(page);
 
   const clipHeight = Math.max(1080, Math.min(docHeight, MAX_SCREENSHOT_HEIGHT));
   await stopFrames();
@@ -236,6 +238,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       designDescription: "",
       screenshotPath,
       ...(links && { links }),
+      ...(sections && { sections }),
       text: text.slice(0, MAX_TEXT),
     },
     paths: { screenshotRelative: screenshotPath, screenshotAbsolute: screenshotPath },
@@ -253,6 +256,37 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       attempts: 1,
     },
   };
+}
+
+/**
+ * The blocks a visitor sees one after another: the page's boxes, opened up while they are
+ * taller than a section is. Undefined when the page cannot be read.
+ */
+async function readSections(page: Page): Promise<RawSection[] | undefined> {
+  try {
+    return await page.evaluate(() => {
+      const out: { top: number; height: number; text: string }[] = [];
+      const blocks = (el: Element) =>
+        Array.from(el.children).filter((child) => {
+          const box = child.getBoundingClientRect();
+          const style = getComputedStyle(child);
+          return box.height >= 80 && box.width >= 600 && style.position !== "fixed" && style.visibility !== "hidden" && style.opacity !== "0";
+        });
+      const walk = (el: Element, depth: number): void => {
+        const box = el.getBoundingClientRect();
+        const kids = blocks(el);
+        const wrapper = kids.length === 1 && kids[0]!.getBoundingClientRect().height >= box.height * 0.85;
+        if (depth < 25 && (wrapper || (box.height > 900 && kids.length >= 1))) return kids.forEach((kid) => walk(kid, depth + 1));
+        if (box.height >= 120 && out.length < 60) {
+          out.push({ top: box.top + window.scrollY, height: box.height, text: ((el as HTMLElement).innerText || "").replace(/\s+/g, " ").trim().slice(0, 3000) });
+        }
+      };
+      walk(document.body, 0);
+      return out;
+    });
+  } catch {
+    return undefined;
+  }
 }
 
 /** The links of the page's menus, in document order. Undefined when the page cannot be read. */
@@ -335,26 +369,104 @@ type Extracted = SignalProfile & {
 
 async function extractSignals(page: Page): Promise<Extracted> {
   return page.evaluate(() => {
-    const getStyle = (el: Element | null, prop: string): string =>
-      el ? window.getComputedStyle(el).getPropertyValue(prop) : "";
+    // Any CSS colour syntax (oklch, lab, names) as rgb(); null when it is mostly see-through.
+    const ink = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    const rgbOf = (css: string): [number, number, number] | null => {
+      ink.clearRect(0, 0, 1, 1);
+      ink.fillStyle = css;
+      ink.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = ink.getImageData(0, 0, 1, 1).data;
+      return a! < 128 ? null : [r!, g!, b!];
+    };
+    const css = (c: readonly number[]) => `rgb(${c.join(", ")})`;
+    const luminance = (c: readonly number[]) => {
+      const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (a: readonly number[], b: readonly number[]) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05);
 
-    const parseFontWeight = (weight: string): number | null => {
-      if (!weight) return null;
-      if (weight === "normal") return 400;
-      if (weight === "bold") return 700;
-      const num = parseInt(weight, 10);
-      return isNaN(num) ? null : num;
+    const behind = new Map<Element, [number, number, number]>();
+    const backgroundOf = (el: Element): [number, number, number] => {
+      let found = behind.get(el);
+      if (!found) {
+        found = rgbOf(getComputedStyle(el).backgroundColor) ?? (el.parentElement ? backgroundOf(el.parentElement) : [255, 255, 255]);
+        behind.set(el, found);
+      }
+      return found;
     };
 
-    const family = (el: Element | null): string | null =>
-      getStyle(el, "font-family")?.split(",")[0]?.trim().replace(/"/g, "") || null;
+    // a generic name says nothing when the stack goes on to name a real font
+    const GENERIC = /^(serif|sans-serif|monospace|system-ui|ui-[a-z-]+|-apple-system|blinkmacsystemfont|cursive|fantasy)$/i;
+    const familyOf = (stack: string): string | null => {
+      const names = stack.split(",").map((n) => n.trim().replace(/["']/g, "")).filter(Boolean);
+      return names.find((n) => !GENERIC.test(n)) ?? names[0] ?? null;
+    };
 
-    const h1 = document.querySelector("h1");
-    const body = document.querySelector("body");
-    const mainElement = document.querySelector("main, article, #main, #content, .main, .content");
+    // Every run of text a visitor can see, with how it is set.
+    type Run = { chars: number; size: number; weight: number; family: string | null; color: [number, number, number] | null; background: [number, number, number]; left: number; right: number };
+    const runs: Run[] = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const value = (node.textContent ?? "").trim();
+      const el = node.parentElement;
+      if (!value || !el || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+      range.selectNodeContents(node);
+      const box = range.getBoundingClientRect();
+      // nothing drawn, or parked outside the window (carousels, skip links)
+      if (box.width < 2 || box.height < 2 || box.right <= 0 || box.left >= window.innerWidth) continue;
+      const style = getComputedStyle(el);
+      runs.push({
+        chars: value.length,
+        size: parseFloat(style.fontSize) || 16,
+        weight: parseInt(style.fontWeight, 10) || 400,
+        family: familyOf(style.fontFamily),
+        color: rgbOf(style.color),
+        background: backgroundOf(el),
+        left: box.left,
+        right: box.right,
+      });
+    }
 
-    const h1Size = parseFloat(getStyle(h1, "font-size")) || 16;
-    const bodySize = parseFloat(getStyle(body, "font-size")) || 16;
+    /** The value carried by the most characters. */
+    const most = <T>(key: (run: Run) => string | null, value: (run: Run) => T): T | null => {
+      const totals = new Map<string, { chars: number; value: T }>();
+      for (const run of runs) {
+        const k = key(run);
+        if (k === null) continue;
+        const entry = totals.get(k) ?? { chars: 0, value: value(run) };
+        entry.chars += run.chars;
+        totals.set(k, entry);
+      }
+      return [...totals.values()].sort((a, b) => b.chars - a.chars)[0]?.value ?? null;
+    };
+
+    const bodySize = most((r) => String(r.size), (r) => r.size) ?? 16;
+    const bodyRun = most((r) => r.family, (r) => r);
+    // under 1.1 to 1 the colour found behind the text is not the one it sits on (a picture, a layer beside it)
+    const readable = runs.filter((r) => r.color && contrast(r.color, r.background) >= 1.1);
+    // white and the off-whites of a page's cards and bands are one background, or a dark footer outvotes them all
+    const shades: { of: number[]; runs: Run[]; chars: number }[] = [];
+    for (const run of [...readable].sort((a, b) => b.chars - a.chars)) {
+      let shade = shades.find((s) => Math.hypot(...s.of.map((v, i) => v - run.background[i]!)) < 28);
+      if (!shade) shades.push((shade = { of: run.background, runs: [], chars: 0 }));
+      shade.runs.push(run);
+      shade.chars += run.chars;
+    }
+    const page = shades.sort((a, b) => b.chars - a.chars)[0];
+    const textColor = page && most((r) => (page.runs.includes(r) ? String(r.color) : null), (r) => r.color!);
+    const colors = page && textColor ? [css(page.of), css(textColor)] : null;
+    // the headline is what is set largest, whatever its tag; a lone big number or icon is not one
+    const heading = runs.filter((r) => r.chars >= 8 && r.size >= bodySize * 1.2).sort((a, b) => b.size - a.size || b.chars - a.chars)[0] ?? null;
+
+    /** The edge that all but 5 percent of the text is inside of. */
+    const edge = (values: { at: number; chars: number }[], share: number) => {
+      values.sort((a, b) => a.at - b.at);
+      let left = values.reduce((n, v) => n + v.chars, 0) * share;
+      return values.find((v) => (left -= v.chars) <= 0)?.at ?? null;
+    };
+    const start = edge(runs.map((r) => ({ at: Math.max(r.left, 0), chars: r.chars })), 0.05);
+    const end = edge(runs.map((r) => ({ at: Math.min(r.right, window.innerWidth), chars: r.chars })), 0.95);
 
     const getNodeDepth = (node: Node): number => {
       let depth = 0;
@@ -366,20 +478,20 @@ async function extractSignals(page: Page): Promise<Extracted> {
       return depth + 1;
     };
 
-    const bgColor = getStyle(body, "background-color") || "#ffffff";
-    const color = getStyle(body, "color") || "#000000";
     const text = document.body.innerText || "";
 
     return {
       domDepth: getNodeDepth(document.body),
       nodeCount: document.getElementsByTagName("*").length,
       pageHeight: document.body.scrollHeight,
-      mainContentWidth: mainElement ? mainElement.getBoundingClientRect().width : null,
-      headingFont: { family: family(h1), weight: parseFontWeight(getStyle(h1, "font-weight")) },
-      bodyFont: { family: family(body), weight: parseFontWeight(getStyle(body, "font-weight")) },
-      typographyRatio: parseFloat((h1Size / bodySize).toFixed(2)),
+      mainContentWidth: start === null || end === null ? null : Math.round(end - start),
+      headingFont: { family: heading?.family ?? null, weight: heading?.weight ?? null },
+      bodyFont: { family: bodyRun?.family ?? null, weight: bodyRun?.weight ?? null },
+      headingSize: heading?.size ?? null,
+      bodySize,
+      typographyRatio: heading ? parseFloat((heading.size / bodySize).toFixed(2)) : 1,
       interactiveElements: document.querySelectorAll("button, a, input").length,
-      dominantColors: [bgColor, color],
+      dominantColors: colors ?? [],
       hints: {
         articles: document.querySelectorAll("article").length,
         codeBlocks: document.querySelectorAll("pre").length,

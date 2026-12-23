@@ -10,6 +10,7 @@ import type { Library } from "@infra/composition-root";
 import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
+import { cropSection, findSection, searchSections } from "@infra/search/sections";
 import { saveLinks } from "@infra/sqlite/site-links";
 import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSearchFacets, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
@@ -209,6 +210,27 @@ const captureHandlers = (library: Library) =>
             meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1) },
             data: hits.map(({ score, ...h }) => ({ ...h, kind: "capture" as const, score: +score.toFixed(4) })),
           });
+        }),
+        ))
+      // the parts of pages that answer a search, across the newest capture of every address
+      .handle("sections", ({ query }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const q = query.q?.trim() ?? "";
+          const asked = Schema.decodeUnknownExit(Limit)(query.limit);
+          if (!q) return problem("Give a search text", 400);
+          const data = yield* searchSections(library.db, q, yield* library.queryVectors(q), Exit.isSuccess(asked) ? asked.value : 24);
+          return json({ meta: { count: data.length }, data: data.map((h) => ({ ...h, image: `/api/captures/${h.captureId}/sections/${h.index}` })) });
+        }),
+        ))
+      .handle("section", ({ params }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const section = /^\d+$/.test(params.n) ? yield* findSection(library.db, params.id, Number(params.n)) : null;
+          const asset = section && (yield* getScreenshotAsset(library.db, params.id));
+          if (!section || !asset) return problem("Section not found", 404);
+          const picture = yield* Effect.promise(() => cropSection(library.blobs.pathFor(asset), section));
+          return HttpServerResponse.uint8Array(new Uint8Array(picture), { contentType: "image/jpeg", headers: { "cache-control": "no-cache" } });
         }),
         ))
       // the texts of "Send to AI", made here so the panel and the MCP server say the same thing
