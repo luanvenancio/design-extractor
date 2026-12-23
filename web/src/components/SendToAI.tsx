@@ -54,16 +54,16 @@ function useAct(run: () => void | Promise<void>, done: string) {
       toast(done)
       setTimeout(() => setOk(false), 1600)
     } catch {
-      toast("That did not work. The browser refused the clipboard or the download.")
+      toast("That did not work. The server did not answer, or the browser refused.")
     }
   }
   return [ok, act] as const
 }
 
-function Act({ icon: Icon, children, primary, run, done }: { icon: typeof Copy; children: string; primary?: boolean; run: () => void | Promise<void>; done: string }) {
+function Act({ icon: Icon, children, primary, disabled, run, done }: { icon: typeof Copy; children: string; primary?: boolean; disabled?: boolean; run: () => void | Promise<void>; done: string }) {
   const [ok, act] = useAct(run, done)
   return (
-    <Button variant={primary ? "default" : "outline"} size="sm" onClick={act}>
+    <Button variant={primary ? "default" : "outline"} size="sm" disabled={disabled} onClick={act}>
       {ok ? <Check /> : <Icon />} {children}
     </Button>
   )
@@ -96,20 +96,22 @@ export function SendToAI({ c }: { c: CaptureDetail }) {
   }, [shown])
   const [purpose, setPurpose] = useState<Purpose>("build")
   const [tokensIn, setTokensIn] = useState<TokensIn>("css")
-  const [brief, setBrief] = useState<{ key: string; text: string } | null>(null)
+  const [brief, setBrief] = useState<{ key: string; text: string; failed?: true } | null>(null)
   const key = `${c.id}|${purpose}|${tokensIn}`
   useEffect(() => {
     if (!shown) return
     let alive = true
     fetchBrief(c.id, purpose === "build" ? "prompt-build" : "prompt-discuss", tokensIn).then(
       (text) => alive && setBrief({ key, text }),
-      () => alive && setBrief({ key, text: "The text could not be made. Is the server running?" })
+      () => alive && setBrief({ key, text: "The text could not be made. Is the server running?", failed: true })
     )
     return () => {
       alive = false
     }
   }, [shown, key, c.id, purpose, tokensIn])
-  const text = brief?.key === key ? brief.text : (brief?.text ?? "")
+  // the last text stays on screen while the next one is made, so the box does not blink, but it cannot be copied
+  const text = brief?.text ?? ""
+  const ready = brief?.key === key && !brief.failed
   const files = bundleFiles(c)
   const ask = `Use the design-extractor capture ${c.id.slice(0, 8)} (${hostOf(c.url)}) as the base for the design. Get the capture and look at its screenshot first.`
 
@@ -157,12 +159,12 @@ export function SendToAI({ c }: { c: CaptureDetail }) {
               />
             </div>
             <ScrollArea className="h-64 w-full min-w-0 rounded-md border bg-background">
-              <pre tabIndex={0} className="p-3 font-sans text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+              <pre tabIndex={0} aria-busy={brief?.key !== key} className="aria-busy:opacity-50 p-3 font-sans text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground outline-none [overflow-wrap:anywhere] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
                 {text}
               </pre>
             </ScrollArea>
             <div className="flex flex-wrap items-center gap-2">
-              <Act icon={Copy} primary run={() => navigator.clipboard.writeText(text)} done="Copied the text">
+              <Act icon={Copy} primary disabled={!ready} run={() => navigator.clipboard.writeText(text)} done="Copied the text">
                 Copy text
               </Act>
               <Act icon={Copy} run={() => navigator.clipboard.write([new ClipboardItem({ "image/png": screenshotPng(c) })])} done="Copied the screenshot">

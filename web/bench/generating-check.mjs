@@ -60,12 +60,12 @@ for (;;) {
   }
   n++
   const cap = await page.locator("[data-node^='job:'] .g-cap").first().textContent().catch(() => "")
-  const marks = await page.locator("[data-node^='job:'] .g-mark.in").count()
+  const marks = await page.locator("[data-node^='job:'] .g-band i").count()
   const key = (cap || "").replace(/[\d,]+/g, "#").slice(0, 28) + "|" + marks
   if (!stages.has(key)) {
     stages.set(key, 1)
     // the card grows when it is read: keep it in view at 100%
-    if (/^Reading colours/.test(cap) && marks === 0) {
+    if (/^Reading the page/.test(cap) && marks === 0) {
       await page.evaluate(() => {
         const id = document.querySelector("[data-node^='job:']").dataset.node
         window.__surface.flyTo(window.__surface.targetOf(id), 1)

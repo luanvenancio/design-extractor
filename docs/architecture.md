@@ -67,6 +67,14 @@ flowchart TB
 - Same site means the same registrable domain of the stored (normalised, after redirects) address: `docs.acme.dev` and `acme.dev` are one site, tenants of shared hosts (`a.github.io`, `*.vercel.app`) are not, and IP addresses and `localhost` go by host and port (`siteKey` in `src/core/logic/site.ts`, with `tldts`). The per-site limit uses the same rule.
 - Each visit reads the links in the page's header, navigation and footer and keeps them in `site_links`, one row per capture (no row: never read; captures from before it get one from "Find pages", `POST /api/captures/:id/pages`). `GET /api/captures/:id/pages` offers from them the same-site pages not saved, queued or seen (`seen_addresses`), filtered and ordered by `pageCandidates` in `src/core/logic/site-pages.ts`. They are derived data: `captures` is unchanged.
 
+## Sets
+
+- A set is a named group of saved pages. `sets` and `set_pages` hold them, by the page's stored address (`captures.url`), so capturing a page again keeps it in. Nothing regenerates these tables.
+- `GET`/`POST /api/sets`, `PATCH`/`DELETE /api/sets/:id`, `PUT /api/sets/:id/pages`. Pages are changed by adding and removing, never by sending the whole list.
+- `POST /api/captures` takes a `set`: `job_sets` remembers it, and the saved address (after redirects) joins when the job ends `done` or `unchanged`, unless the set was deleted or archived meanwhile. A failed capture that is retried does not rejoin.
+- Page types are not stored as sets: the web app derives them (`web/src/lib/set-ideas.ts`), with the suggestions for a set.
+- Archiving before deleting is a rule of the interface; the API deletes any set.
+
 ## Languages
 
 TypeScript for the server and the web app, CSS for styling, SQL inside the TypeScript for SQLite,

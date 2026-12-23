@@ -23,9 +23,12 @@
 //
 // What stays in DOM, above this canvas: cards that are being captured, failed cards, added
 // images and videos, group labels and match scores. The Surface keeps the two in step.
-import { Container, Graphics, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
+import { Container, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
+import { toast } from "sonner"
 
 const FADE_MS = 140
+/** A picture that did not load is asked for again after 1, 2, 4, 8 and 16 seconds, then left alone. */
+const PICTURE_TRIES = 5
 // Handing a picture's pixels to the GPU costs about 5 ms per million (measured), taken from
 // the time the GPU has for drawing frames. So uploads are metered by the clock, not by the
 // frame: this many pixels per second, whatever the frame rate, a strip at a time.
@@ -37,7 +40,8 @@ const TEXT_BURST_MS = 1.5
 const CARD_W = 240
 const META_H = 46 // the title and address block under the picture, in card pixels
 const CORNER = 8 / CARD_W // the card's 8 px radius, as a share of its width
-const RING = 0x7aa2e0 // the accent: focus and selection only
+/** How small a card gets while it is pressed. */
+const PRESS_SCALE = 0.99
 const FONT = `"Geist Variable", sans-serif`
 const TITLE_FONT = `500 13px ${FONT}`
 const SUB_FONT = `400 12px ${FONT}`
@@ -68,6 +72,10 @@ type Layer = { sprite: Sprite; size: number; bytes: number; from: number }
 type Arrival = { id: string; size: number; key: number; width: number; height: number; strips: ImageBitmap[]; done: number; y: number; source: TextureSource | null }
 type Card = {
   box: Container
+  /** where the surface has put it, before any press or leaving is applied */
+  x: number
+  y: number
+  k: number
   w: number
   ratio: number
   base: string
@@ -77,6 +85,8 @@ type Card = {
   /** the picture for the current zoom, and the one fading in over it */
   detail: Layer | null
   next: Layer | null
+  /** the pictures of what the card showed before, kept until the new one covers them */
+  stale: Layer[]
   want: number
   /** widths being fetched: width → request */
   loads: Map<number, number>
@@ -116,12 +126,12 @@ export class GpuPictures {
   private cardLayer = new Container()
   // its own group, so fading every title in or out is one number and not a thousand
   private textLayer = new Container({ isRenderGroup: true })
-  private ring = new Graphics()
-  private ringKey = ""
-  private selected: string | null = null
+  private tweens = new Map<string, { k0: number; k1: number; a0: number; a1: number; start: number; ms: number; done: (() => void) | undefined }>()
   private cards = new Map<string, Card>()
   private worker = new Worker(new URL("./picture-worker.ts", import.meta.url), { type: "module" })
   private requests = new Map<number, { id: string; size: number }>()
+  /** failed loads in a row, by card */
+  private failed = new Map<string, number>()
   private arrived: Arrival[] = []
   private uploadAllowance = UPLOAD_BURST
   private textAllowance = TEXT_BURST_MS
@@ -135,7 +145,6 @@ export class GpuPictures {
   private nextKey = 1
   private dirty = true
   private dead = false
-  private z = 1
   private textAlpha = -1
   private still = matchMedia("(prefers-reduced-motion: reduce)").matches
   private viewport: HTMLElement
@@ -144,9 +153,8 @@ export class GpuPictures {
   constructor(viewport: HTMLElement, wake: () => void) {
     this.viewport = viewport
     this.wake = wake
-    this.world.addChild(this.cardLayer, this.textLayer, this.ring)
+    this.world.addChild(this.cardLayer, this.textLayer)
     this.stage.addChild(this.world)
-    this.ring.visible = false
     this.worker.onmessage = (e: MessageEvent<{ key: number; width?: number; height?: number; strips?: ImageBitmap[]; error?: string }>) => this.onArrive(e.data)
     const css = getComputedStyle(viewport)
     this.ink = { text: css.getPropertyValue("--foreground").trim() || this.ink.text, faint: css.getPropertyValue("--faint").trim() || this.ink.faint }
@@ -159,6 +167,16 @@ export class GpuPictures {
   }
 
   private async init() {
+    try {
+      await this.start()
+    } catch (e) {
+      console.error(e)
+      // without this the canvas is just empty: the cards' elements are hidden, waiting to be drawn
+      toast("This browser could not draw the canvas. Turn on hardware acceleration (WebGL) and reload.", { id: "no-webgl", duration: Infinity })
+    }
+  }
+
+  private async start() {
     sharpenSampling()
     const renderer = await autoDetectRenderer({
       preference: "webgl",
@@ -173,10 +191,17 @@ export class GpuPictures {
       gcActive: false,
     })
     if (this.dead) return renderer.destroy(true)
+    // PixiJS falls back to a 2D renderer, which cannot take the uploads this canvas makes
+    if (!("gl" in renderer)) {
+      renderer.destroy(true)
+      throw new Error("No WebGL")
+    }
     this.renderer = renderer
     const canvas = renderer.canvas as HTMLCanvasElement
     canvas.className = "cv-gpu"
     this.viewport.prepend(canvas)
+    // after PixiJS's own listener, and a turn later, so its context is ready again
+    canvas.addEventListener("webglcontextrestored", () => setTimeout(() => !this.dead && this.restore()))
     this.dirty = true
     this.wake()
   }
@@ -203,8 +228,38 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
+  }
+
+  /** The card now shows something else: the old picture stays until the new one has faded in over it. */
+  update(id: string, info: CardInfo) {
+    const c = this.cards.get(id)
+    if (!c) return
+    if (info.base !== c.base) {
+      for (const key of c.loads.values()) this.cancel(key)
+      c.loads.clear()
+      c.stale.push(...[c.bottom, c.detail, c.next].filter((l): l is Layer => !!l))
+      c.bottom = c.detail = c.next = null
+      c.want = 0
+      this.fading.delete(id)
+    }
+    Object.assign(c, { base: info.base, sizes: info.sizes, ratio: info.ratio, title: info.title, sub: info.sub, flag: info.flag })
+    for (const l of [...c.stale, c.bottom, c.detail, c.next]) l?.sprite.setSize(c.w, c.w * c.ratio)
+    // the words are drawn again when the Surface next asks for them
+    this.dropText(c)
+    c.fitted = null
+    this.dirty = true
+  }
+
+  private dropText(c: Card) {
+    this.drop(c.text)
+    this.drop(c.textNext)
+    c.text = c.textNext = null
+    c.tbox?.destroy({ children: true })
+    c.tbox = null
+    c.badgeSprite = null
+    c.textWant = 0
   }
 
   /** A site gained or lost a page: swap the badge alone, keeping the picture and the text. */
@@ -222,10 +277,11 @@ export class GpuPictures {
     const c = this.cards.get(id)
     if (!c) return
     for (const key of c.loads.values()) this.cancel(key)
-    for (const l of [c.bottom, c.detail, c.next, c.text, c.textNext]) this.drop(l)
+    for (const l of [c.bottom, c.detail, c.next, c.text, c.textNext, ...c.stale]) this.drop(l)
     c.box.destroy()
     c.tbox?.destroy({ children: true })
     this.cards.delete(id)
+    this.failed.delete(id)
     this.fading.delete(id)
     this.dirty = true
   }
@@ -233,20 +289,20 @@ export class GpuPictures {
   place(id: string, x: number, y: number, w: number) {
     const c = this.cards.get(id)
     if (!c) return
-    c.box.position.set(x, y)
-    c.tbox?.position.set(x, y)
+    c.x = x
+    c.y = y
     if (c.w !== w) {
       c.w = w
       for (const l of [c.bottom, c.detail, c.next]) l?.sprite.setSize(w, w * c.ratio)
       this.layoutText(c)
     }
+    this.transform(c)
     this.dirty = true
   }
 
   camera(x: number, y: number, z: number) {
     this.world.position.set(x, y)
     this.world.scale.set(z)
-    this.z = z
     // text is unreadable below about half size: it fades out there instead of popping
     const a = smooth(0.4, 0.5, z)
     if (a !== this.textAlpha) {
@@ -254,11 +310,6 @@ export class GpuPictures {
       this.textLayer.alpha = a
       if (this.textLayer.visible !== a > 0) this.textLayer.visible = a > 0
     }
-    this.dirty = true
-  }
-
-  select(id: string | null) {
-    this.selected = id
     this.dirty = true
   }
 
@@ -333,9 +384,39 @@ export class GpuPictures {
     if (!req || !c || !m.strips) {
       m.strips?.forEach((b) => b.close())
       if (req && c && c.loads.get(req.size) === m.key) c.loads.delete(req.size)
+      if (req && c && m.error) this.retry(req.id, c)
       return
     }
+    this.failed.delete(req.id)
     this.arrived.push({ id: req.id, size: req.size, key: m.key, width: m.width!, height: m.height!, strips: m.strips, done: 0, y: 0, source: null })
+    this.wake()
+  }
+
+  private retry(id: string, c: Card) {
+    const tries = (this.failed.get(id) ?? 0) + 1
+    this.failed.set(id, tries)
+    if (tries > PICTURE_TRIES) return
+    setTimeout(() => !this.dead && this.cards.get(id) === c && this.want(id, c.want), 1000 * 2 ** (tries - 1))
+  }
+
+  // A lost graphics context takes every texture with it, and one uploaded in strips has nothing
+  // to be made again from. So everything is let go and asked for as if the cards were new.
+  private restore() {
+    this.arrived.splice(0).forEach((a) => this.abandon(a))
+    for (const [id, c] of this.cards) {
+      for (const key of c.loads.values()) this.cancel(key)
+      c.loads.clear()
+      for (const l of [c.bottom, c.detail, c.next, ...c.stale.splice(0)]) this.drop(l)
+      c.bottom = c.detail = c.next = null
+      this.fading.delete(id)
+      const words = c.textWant
+      this.dropText(c)
+      c.textQueued = false
+      this.want(id, c.want || c.sizes[0])
+      if (words) this.text(id, words)
+    }
+    this.textQueue = [...new Set(this.textQueue)]
+    this.dirty = true
     this.wake()
   }
 
@@ -410,7 +491,7 @@ export class GpuPictures {
       layer.sprite.setSize(c.w, c.w * c.ratio)
       if (isBottom) {
         c.bottom = layer
-        c.box.addChildAt(layer.sprite, 0)
+        c.box.addChildAt(layer.sprite, c.stale.length)
         // under a picture that is already there, it has nothing to fade in from
         if (c.detail || this.still) layer.from = 0
       } else if (a.size > top) {
@@ -442,6 +523,7 @@ export class GpuPictures {
 
   // A card has stopped changing: promote what faded in, let go of what it covered.
   private settle(id: string, c: Card) {
+    if ([c.bottom, c.detail, c.next].some((l) => l && l.from === 0)) c.stale.splice(0).forEach((l) => this.drop(l))
     if (c.next && c.next.from === 0) {
       this.drop(c.detail)
       c.detail = c.next
@@ -477,12 +559,7 @@ export class GpuPictures {
     if (!c || c.textWant === scale) return
     c.textWant = scale
     if (!scale) {
-      this.drop(c.text)
-      this.drop(c.textNext)
-      c.text = c.textNext = null
-      c.tbox?.destroy({ children: true })
-      c.tbox = null
-      c.badgeSprite = null
+      this.dropText(c)
       this.dirty = true
       return
     }
@@ -544,7 +621,6 @@ export class GpuPictures {
   private mountText(id: string, c: Card, bitmap: ImageBitmap, scale: number, now: number) {
     if (!c.tbox) {
       c.tbox = new Container()
-      c.tbox.position.copyFrom(c.box.position)
       this.textLayer.addChild(c.tbox)
       if (c.flag) c.tbox.addChild(this.flagSprite(c.flag))
       if (c.badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(c.badge, true)))
@@ -564,6 +640,7 @@ export class GpuPictures {
       this.fading.add(id)
     }
     this.layoutText(c)
+    this.transform(c)
     this.dirty = true
   }
 
@@ -651,33 +728,96 @@ export class GpuPictures {
       }
       this.dirty = true
     }
+    this.step(now)
     if (this.dirty) {
-      this.drawRing()
       const t2 = performance.now()
       this.renderer.render(this.stage)
       this.timing.render = performance.now() - t2
       this.dirty = false
     }
-    return this.fading.size > 0 || this.arrived.length > 0 || (this.textQueue.length > 0 && this.fontsReady)
+    return this.tweens.size > 0 || this.fading.size > 0 || this.arrived.length > 0 || (this.textQueue.length > 0 && this.fontsReady)
   }
 
-  // Selection. Drawn here so it is there at any zoom.
-  private drawRing() {
-    const c = this.selected ? this.cards.get(this.selected) : null
-    if (!c || !c.w) {
-      this.ring.visible = false
-      this.ringKey = ""
-      return
+  // ---------- press, and leaving ----------
+
+  /** Shrinks a card while it is held down, and lets it back. */
+  press(id: string, down: boolean) {
+    const c = this.cards.get(id)
+    if (!c || this.still) return
+    this.animate(id, c, down ? PRESS_SCALE : 1, 1, down ? 120 : 160)
+  }
+
+  /** A card that is gone fades and shrinks where it stood, while its neighbours close the gap. */
+  leave(id: string) {
+    const c = this.cards.get(id)
+    if (!c) return
+    const ghost = `gone:${this.nextKey++}`
+    this.cards.delete(id)
+    this.cards.set(ghost, c)
+    this.fading.delete(id)
+    this.tweens.delete(id)
+    this.animate(ghost, c, this.still ? c.k : 0.95, 0, 120, () => this.remove(ghost))
+  }
+
+  /** Fades a card out where it is. */
+  fade(id: string, ms: number) {
+    const c = this.cards.get(id)
+    if (c) this.animate(id, c, c.k, 0, ms)
+  }
+
+  /** A card arrives where it stands: from a little smaller and unseen, after a wait. */
+  enter(id: string, ms: number, delay: number) {
+    const c = this.cards.get(id)
+    if (!c) return
+    c.k = 0.96
+    c.box.alpha = 0
+    this.transform(c)
+    this.animate(id, c, 1, 1, ms, undefined, delay)
+    this.dirty = true
+  }
+
+  /** How large a card is drawn, as a share of its own size. */
+  scaleOf(id: string) {
+    return this.cards.get(id)?.k ?? 1
+  }
+
+  has(id: string) {
+    return this.cards.has(id)
+  }
+
+  private animate(id: string, c: Card, k: number, alpha: number, ms: number, done?: () => void, delay = 0) {
+    this.tweens.set(id, { k0: c.k, k1: k, a0: c.box.alpha, a1: alpha, start: performance.now() + delay, ms, done })
+    this.wake()
+  }
+
+  // shrinks toward the middle of the picture
+  private transform(c: Card) {
+    const x = c.x + (c.w * (1 - c.k)) / 2
+    const y = c.y + (c.w * c.ratio * (1 - c.k)) / 2
+    for (const box of [c.box, c.tbox]) {
+      if (!box) continue
+      box.position.set(x, y)
+      box.scale.set(c.k)
+      box.alpha = c.box.alpha
     }
-    const width = Math.max(2, 1.5 / this.z)
-    const key = `${c.box.x},${c.box.y},${c.w},${c.ratio},${width}`
-    this.ring.visible = true
-    if (key === this.ringKey) return
-    this.ringKey = key
-    const o = width / 2
-    this.ring
-      .clear()
-      .roundRect(c.box.x - o, c.box.y - o, c.w + width, c.w * c.ratio + width, c.w * CORNER + o)
-      .stroke({ width, color: RING })
+  }
+
+  private step(now: number) {
+    for (const [id, t] of this.tweens) {
+      const c = this.cards.get(id)
+      if (!c) {
+        this.tweens.delete(id)
+        continue
+      }
+      const p = Math.min(1, Math.max(0, (now - t.start) / t.ms))
+      const e = 1 - (1 - p) ** 4
+      c.k = t.k0 + (t.k1 - t.k0) * e
+      c.box.alpha = t.a0 + (t.a1 - t.a0) * e
+      this.transform(c)
+      this.dirty = true
+      if (p < 1) continue
+      this.tweens.delete(id)
+      t.done?.()
+    }
   }
 }

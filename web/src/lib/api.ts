@@ -1,6 +1,7 @@
 // The server's /api and /ws, as the canvas uses them. Shapes mirror
 // src/infra/sqlite/library-queries.ts and src/core/domain/progress.ts; keep them in step.
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useReducer, useRef, useState } from "react"
+import { libraryReducer, loading, retryIn, view, type LibraryEvent, type LibraryState } from "./library-machine"
 import { inBatches, type CaptureAnswer } from "./links"
 
 export type CaptureStatus = "complete" | "partial" | "blocked"
@@ -110,10 +111,10 @@ export const fetchSimilar = async (id: string): Promise<Hit[]> => {
   return ((await res.json()) as { data: Hit[] }).data
 }
 
-/** Links to capture: one job each, however many there are. The server says which links it would not take. */
-export const startCaptures = (urls: string[]) =>
+/** Links to capture: one job each, however many there are. The server says which links it would not take. With `set`, each saved page joins it. */
+export const startCaptures = (urls: string[], set?: string) =>
   inBatches(urls, async (batch) => {
-    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ urls: batch }) })
+    const res = await fetch("/api/captures", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ urls: batch, ...(set ? { set } : {}) }) })
     const body = (await res.json().catch(() => ({}))) as Partial<CaptureAnswer>
     return { ok: res.ok, jobs: body.jobs ?? [], rejected: body.rejected ?? [], capped: body.capped ?? [], error: body.error ?? `The library answered ${res.status}` }
   })
@@ -232,11 +233,10 @@ export const hostOf = (u: string) => {
 }
 export const titleOf = (c: Capture) => c.title || hostOf(c.url)
 
-const loadList = async (): Promise<{ items: Item[]; pending: number }> => {
+const loadList = async (): Promise<Item[]> => {
   const res = await fetch("/api/captures")
   if (!res.ok) throw new Error(`The library answered ${res.status}`)
-  const body = (await res.json()) as { meta: { pending: number }; data: Item[] }
-  return { items: body.data, pending: body.meta.pending }
+  return ((await res.json()) as { data: Item[] }).data
 }
 
 export const fetchDetail = async (id: string): Promise<CaptureDetail> => {
@@ -283,7 +283,8 @@ const remember = (msg: ProgressMsg) => {
  * refetched when a job finishes: it is small (no pixels), and the server is the one truth.
  */
 export function useLibrary() {
-  const [state, setState] = useState<{ items: Item[]; pending: number; loaded: boolean; error: string | null }>({ items: [], pending: 0, loaded: false, error: null })
+  const [state, send] = useReducer<LibraryState<Item>, [LibraryEvent<Item>]>(libraryReducer, loading)
+  const asked = useRef(0)
   const [jobs, setJobs] = useState<Job[]>([])
   const [connected, setConnected] = useState(true)
   const timer = useRef(0)
@@ -294,11 +295,13 @@ export function useLibrary() {
     let socket: WebSocket | null = null
     let retry = 0
 
-    const refresh = () =>
-      loadList().then(
-        (list) => alive && setState({ ...list, loaded: true, error: null }),
-        (e: Error) => alive && setState((s) => ({ ...s, loaded: true, error: e.message }))
+    const refresh = () => {
+      const seq = ++asked.current
+      return loadList().then(
+        (items) => alive && send({ type: "loaded", seq, items }),
+        (e: Error) => alive && send({ type: "failed", seq, error: e.message })
       )
+    }
     refreshRef.current = refresh
     const soon = (ms = 150) => {
       window.clearTimeout(timer.current)
@@ -362,11 +365,19 @@ export function useLibrary() {
     }
   }, [])
 
+  // a load that failed is tried again by itself: with the socket up, nothing else would ask
+  useEffect(() => {
+    const wait = retryIn(state)
+    if (wait === null) return
+    const t = window.setTimeout(() => refreshRef.current(), wait)
+    return () => window.clearTimeout(t)
+  }, [state])
+
   /** The card has played its last moment: the real capture or failure takes its place. */
   const finishJob = useCallback((jobId: string) => {
     latest.delete(jobId)
     setJobs((all) => all.filter((j) => j.id !== jobId))
   }, [])
 
-  return { ...state, jobs, connected, finishJob, refresh: () => refreshRef.current() }
+  return { ...view(state), jobs, connected, finishJob, refresh: () => refreshRef.current() }
 }

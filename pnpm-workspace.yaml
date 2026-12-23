@@ -2,3 +2,11 @@ allowBuilds:
   esbuild: set this to true or false
   msgpackr-extract: set this to true or false
   protobufjs: set this to true or false
+
+# versions below these have known vulnerabilities (keep in step with "overrides" in package.json)
+overrides:
+  cross-spawn: ^7.1.1
+  brace-expansion: ^5.0.12
+  minimatch: ^11.0.22
+  qs: ^6.16.1
+  semver: ^7.8.6

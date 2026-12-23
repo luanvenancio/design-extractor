@@ -1,4 +1,4 @@
-/* A capture being made: "Visit, then read", with the eyedropper for colours. */
+/* A capture being made: "Visit, then read". */
 /* ---------- generating ---------- */
 
 .g-card {
@@ -42,20 +42,46 @@
   opacity: 0;
 }
 
-.g-layer {
+/* the finished picture, over the visit's last frame */
+.g-full {
   position: absolute;
   inset: 0;
+  background: var(--card) no-repeat top / 100% auto;
 }
 
-.g-scan {
+.g-dim {
+  filter: grayscale(1) brightness(0.28) blur(3px);
+}
+
+/* the sweep: a bright line with its light trailing above it */
+.g-edge {
   position: absolute;
   left: 0;
   right: 0;
-  top: -1px;
-  height: 1px;
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 0 14px 1px rgba(255, 255, 255, 0.4);
-  opacity: 0;
+  top: 0;
+  height: 56px;
+  border-bottom: 2px solid #fff;
+  background: linear-gradient(to top, rgb(255 255 255 / 0.3), transparent);
+}
+
+/* the palette, each colour as wide as its share */
+.g-band {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  height: 22px;
+  display: flex;
+  overflow: hidden;
+  border-radius: 7px;
+  box-shadow:
+    0 0 0 1.5px rgb(255 255 255 / 0.85),
+    0 4px 14px rgb(0 0 0 / 0.6);
+}
+
+.g-band i {
+  flex-basis: 0;
+  min-width: 6px;
 }
 
 .g-addr {
@@ -131,62 +157,6 @@
   color: #ebebeb;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
-}
-
-/* below the image */
-.g-extra {
-  overflow: hidden;
-  max-height: 240px;
-  font-size: 12px;
-  transition:
-    max-height 0.4s ease,
-    opacity 0.25s ease;
-}
-
-.g-extra.closed {
-  max-height: 0;
-  opacity: 0;
-}
-
-.g-fonts {
-  margin: 8px 0 0;
-  display: grid;
-  grid-template-columns: 62px 1fr;
-  row-gap: 2px;
-}
-
-.g-fonts dt {
-  color: var(--faint);
-}
-
-.g-fonts dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.g-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 8px;
-}
-
-.g-tag {
-  padding: 1px 7px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted-foreground);
-}
-
-.g-fonts > *,
-.g-tag {
-  opacity: 0;
-  transition: opacity 0.3s;
-}
-
-.g-fonts > .on,
-.g-tag.on {
-  opacity: 1;
 }
 
 .g-meta {

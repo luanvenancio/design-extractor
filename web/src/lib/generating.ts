@@ -2,20 +2,17 @@
 //
 // Visit: the server streams real frames of the page being loaded and scrolled, and a note
 // per step; the card shows them as they come. Nothing here is timed.
-// Read: once the capture is stored, the card plays one short pass over the finished picture:
-// the eyedropper drops a labelled sample where each colour sits, then fonts and tags appear.
-// It is driven by one clock and only dresses up what is already stored, so nothing waits on it.
+// Read: once the capture is stored, the visit dims and one sweep uncovers the finished picture;
+// a bar of its palette draws across it, and the font and colour count rise into the caption.
+// It only dresses up what is already stored, so nothing waits on it.
 import { hostOf, type CaptureDetail, type ProgressMsg } from "./api"
 
-/** How long the read pass takes. The prototype's default capture was 12 s, 48% of it the visit. */
-export const READ_MS = 5760
+const OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
+const IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)"
 /** The card picture is at most this many times as tall as wide. */
 const MAX_RATIO = 1.7
 const VIEWPORT = 1080 / 1280
 
-const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v))
-const seg = (p: number, a: number, b: number) => clamp((p - a) / (b - a), 0, 1)
-const ease = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3)
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US")
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, ...kids: (Node | string | null | false | undefined)[]) {
@@ -50,19 +47,18 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   frame.width = Math.round(W * dpr)
   frame.height = Math.round(viewH * dpr)
   const base = h("div", "g-img")
-  const scan = h("div", "g-scan")
   const load = h("div", "g-load")
   const addr = h("div", "g-addr", url.replace(/^https?:\/\//, ""))
-  const layer = h("div", "g-layer")
-  const shot = h("div", "g-shot", frame, base, layer, scan, addr, load)
-  const fonts = h("dl", "g-fonts")
-  const tags = h("div", "g-tags")
-  const extra = h("div", "g-extra closed", fonts, tags)
-  fonts.style.display = tags.style.display = "none"
+  const shot = h("div", "g-shot", frame, base, addr, load)
   const title = h("div", "g-title", host)
   const cap = h("div", "g-cap")
-  const card = h("div", "g-card", shot, extra, h("div", "g-meta", title, cap))
+  const card = h("div", "g-card", shot, h("div", "g-meta", title, cap))
   root.replaceChildren(card)
+  // a new card grows into its place; one that starts on top of an old card is already there
+  if (!opts.from) {
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches
+    card.animate([{ opacity: 0, ...(still ? {} : { scale: "0.96" }) }, { opacity: 1, ...(still ? {} : { scale: "1" }) }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" })
+  }
   shot.style.height = startH + "px"
   if (opts.from) {
     base.style.backgroundImage = `url("${opts.from.pictureUrl}")`
@@ -78,14 +74,12 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   load.style.width = "20%"
   addr.style.opacity = "1"
 
-  let raf = 0
   const timers: number[] = []
   const ro = new ResizeObserver(() => opts.onHeight?.(card.offsetHeight))
   ro.observe(card)
   let over = false
   const stop = () => {
     over = true
-    cancelAnimationFrame(raf)
     timers.forEach(clearTimeout)
     ro.disconnect()
   }
@@ -134,7 +128,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     }
   }
 
-  // ---------- read: the eyedropper over the stored picture ----------
+  // ---------- read: the sweep over the stored picture ----------
 
   const finish = (detail: CaptureDetail, pictureUrl: string, onDone: () => void) => {
     if (over || finished) return
@@ -142,93 +136,82 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     const ratio = Math.min(detail.screenshot.height / Math.max(detail.screenshot.width, 1), MAX_RATIO)
     const finalH = W * ratio
     const colors = detail.palette?.colors ?? []
-    const font = (f: { family: string | null; weight: number | null } | undefined) => (f?.family ? `${f.family}${f.weight ? " " + f.weight : ""}` : null)
-    if (detail.signals) {
-      fonts.append(
-        h("dt", undefined, "Headings"),
-        h("dd", undefined, font(detail.signals.headingFont) ?? "No main heading found"),
-        h("dt", undefined, "Body"),
-        h("dd", undefined, font(detail.signals.bodyFont) ?? "Not detected"),
-        h("dt", undefined, "Scale"),
-        h("dd", undefined, `${detail.signals.typographyRatio}× headings to body`)
-      )
-    }
-    for (const t of detail.tags) tags.append(h("span", "g-tag", t))
-
-    base.style.backgroundImage = `url("${pictureUrl}")`
-    // the picture is decoded before it replaces the last frame, so there is no empty moment
-    const img = new Image()
-    img.src = pictureUrl
-    const ready = img.decode().catch(() => {})
-
-    const marks = colors.map((c) => {
-      const flip = c.x > 0.55
-      const mark = h("div", "g-mark" + (flip ? " flip" : ""), h("i"), h("span", undefined, c.hex))
-      ;(mark.firstChild as HTMLElement).style.background = c.hex
-      mark.style.left = c.x * W + "px"
-      mark.style.top = c.y * finalH + "px"
-      layer.append(mark)
-      return mark
-    })
 
     const done = () => {
       shot.style.height = finalH + "px"
-      layer.replaceChildren()
-      scan.style.opacity = "0"
-      extra.classList.add("closed")
       title.textContent = detail.title || host
       setCap(detail.status === "blocked" ? "Blocked: the site showed a bot check" : host)
       onDone()
     }
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return void ready.then(() => !over && done())
 
-    let settled = false
-    const frameAt = (q: number) => {
-      shot.style.height = startH + (finalH - startH) * ease(seg(q, 0, 0.06)) + "px"
-      base.style.opacity = String(dimmed + (1 - dimmed) * seg(q, 0, 0.06))
-      if (q > 0.06) frame.style.opacity = "0"
-      addr.style.opacity = "0"
-      load.style.width = "0"
-      const r = seg(q, 0.06, 1)
-      if (r < 0.58) {
-        const c = r / 0.58
-        const y = seg(c, 0, 0.7) * finalH
-        scan.style.transform = `translateY(${y}px)`
-        scan.style.opacity = c < 0.7 && colors.length ? "1" : "0"
-        marks.forEach((m, i) => m.classList.toggle("in", y >= colors[i].y * finalH || c >= 0.7))
-        return setCap(colors.length ? `Reading colours, ${Math.min(colors.length, Math.ceil(c * colors.length * 1.4))} of ${colors.length}` : "Reading colours")
-      }
-      scan.style.opacity = "0"
-      marks.forEach((m) => m.classList.remove("in"))
-      if (!settled) extra.classList.remove("closed")
-      fonts.style.display = detail.signals ? "" : "none"
-      if (r >= 0.8 && detail.tags.length) tags.style.display = ""
-      if (r < 0.8) {
-        Array.from(fonts.children).forEach((el, i) => el.classList.toggle("on", r >= 0.6 + Math.floor(i / 2) * 0.06))
-        return setCap(detail.signals ? "Naming the fonts" : "Reading the screenshot")
-      }
-      Array.from(fonts.children).forEach((el) => el.classList.add("on"))
-      if (r < 0.95) {
-        const list = Array.from(tags.children)
-        list.forEach((el, i) => el.classList.toggle("on", r >= 0.8 + (i / Math.max(1, list.length)) * 0.12))
-        return setCap(list.length ? "Tagging and indexing for search" : "Indexing for search")
-      }
-      if (!settled) {
-        settled = true
-        extra.classList.add("closed")
-      }
+    // the picture is decoded before it is shown, so there is no empty moment
+    const img = new Image()
+    img.src = pictureUrl
+    const ready = img.decode().catch(() => {})
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches)
+      return void ready.then(() => {
+        if (over) return
+        base.style.backgroundImage = `url("${pictureUrl}")`
+        base.style.opacity = "1"
+        frame.style.opacity = "0"
+        done()
+      })
+
+    const after = (ms: number, then: () => void) => timers.push(window.setTimeout(() => !over && then(), ms))
+    const picture = (cls: string) => {
+      const el = h("div", cls)
+      el.style.backgroundImage = `url("${pictureUrl}")`
+      shot.append(el)
+      return el
     }
 
     void ready.then(() => {
       if (over) return
-      const start = performance.now()
-      const tick = (now: number) => {
-        const q = Math.min(1, (now - start) / READ_MS)
-        if (q >= 1) return void done()
-        frameAt(q)
-        raf = requestAnimationFrame(tick)
-      }
-      raf = requestAnimationFrame(tick)
+      addr.style.opacity = "0"
+      load.style.width = "0"
+      setCap("Reading the page")
+      // what the sweep uncovers has to look unlike what it covers: the visit dims first
+      const dim = picture("g-full g-dim")
+      dim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: OUT })
+      shot.animate([{ height: startH + "px" }, { height: finalH + "px" }], { duration: 300, easing: OUT })
+      shot.style.height = finalH + "px"
+
+      after(420, () => {
+        const full = picture("g-full")
+        const edge = h("div", "g-edge")
+        shot.append(edge)
+        const sweep = { duration: 1500, easing: IN_OUT, fill: "both" as const }
+        full.animate([{ clipPath: "inset(0 0 100% 0)" }, { clipPath: "inset(0 0 0% 0)" }], sweep)
+        edge.animate([{ translate: `0 ${-edge.offsetHeight}px` }, { translate: `0 ${finalH - edge.offsetHeight}px` }], sweep)
+
+        after(1500, () => {
+          edge.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: "forwards" })
+          const band = h("div", "g-band")
+          for (const c of colors) {
+            const part = h("i")
+            part.style.background = c.hex
+            part.style.flexGrow = String(Math.max(c.share, 0.04))
+            band.append(part)
+          }
+          if (colors.length) {
+            shot.append(band)
+            // the negative insets leave the bar's outline and shadow unclipped
+            band.animate([{ clipPath: "inset(-12px 100% -20px -12px)" }, { clipPath: "inset(-12px -12px -20px -12px)" }], { duration: 600, easing: IN_OUT, fill: "both" })
+          }
+          after(350, () => {
+            const font = detail.signals?.headingFont?.family
+            const count = colors.length ? `${colors.length} ${colors.length === 1 ? "colour" : "colours"}` : null
+            const words = h("span", undefined, [font, count].filter(Boolean).join(" \u00b7 ") || host)
+            cap.replaceChildren(words)
+            words.animate([{ opacity: 0, translate: "0 100%" }, { opacity: 1, translate: "0 0" }], { duration: 350, easing: OUT, fill: "both" })
+
+            after(1800, () => {
+              band.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: "forwards" })
+              after(200, done)
+            })
+          })
+        })
+      })
     })
   }
 

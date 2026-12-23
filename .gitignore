@@ -33,7 +33,6 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Finder (MacOS) folder config
 .DS_Store
 
-bun.lock
 # built UI (web/ builds into public/)
 public/assets
 
@@ -45,3 +44,11 @@ data-*/
 .fallow/
 .claude/
 prototype/
+
+# mutation testing sandbox
+.stryker-tmp/
+
+# throwaway lab pages that show captured page content: keep them local
+web/lab/cards/
+web/lab/moves/
+web/lab/panel/
