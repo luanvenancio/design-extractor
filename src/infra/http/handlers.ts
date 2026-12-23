@@ -11,10 +11,12 @@ import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
 import { cropSection, findSection, searchSections } from "@infra/search/sections";
+import { changeSetPages, createSet, deleteSet, listSets, updateSet } from "@infra/sqlite/sets-repository";
 import { saveLinks } from "@infra/sqlite/site-links";
 import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSearchFacets, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
-  Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, NoteBody, PageTypeParam, QueueBody, RequestShape, StatusParam,
+  Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, MAX_SET_ADDRESSES, MAX_SET_NAME, NoteBody, PageTypeParam, QueueBody, RequestShape,
+  SetBody, SetPagesBody, SetPatch, StatusParam,
 } from "./contract";
 
 const limitText = () => `This address already has ${MAX_VERSIONS} versions, the most the library keeps. Delete some from its history to capture it again.`;
@@ -301,6 +303,53 @@ const jobHandlers = (library: Library) =>
       ),
   );
 
+const badName = () => problem(`A set's name is 1 to ${MAX_SET_NAME} characters`, 400);
+const setNotFound = () => problem("Set not found", 404);
+const setName = (raw: string) => {
+  const name = raw.trim();
+  return name && name.length <= MAX_SET_NAME ? name : null;
+};
+
+const setHandlers = (library: Library) =>
+  HttpApiBuilder.group(Api, "sets", (handlers) =>
+    handlers
+      .handle("listSets", () => orFail500(Effect.map(listSets(library.db), (data) => json({ data }))))
+      .handleRaw("createSet", ({ request }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const sent = yield* body(request, SetBody);
+          if (!sent) return problem("Send { name: string, urls?: string[] } with at most 2000 addresses", 400);
+          const name = setName(sent.name);
+          if (!name) return badName();
+          return json(yield* createSet(library.db, { ...sent, name }), 201);
+        }),
+        ))
+      .handleRaw("updateSet", ({ params, request }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const sent = yield* body(request, SetPatch);
+          if (!sent) return problem("Send { name?: string, archived?: boolean }", 400);
+          const name = sent.name === undefined ? undefined : setName(sent.name);
+          if (name === null) return badName();
+          const set = yield* updateSet(library.db, params.id, { name, archived: sent.archived });
+          return set ? json(set) : setNotFound();
+        }),
+        ))
+      .handle("deleteSet", ({ params }) =>
+        orFail500(deleteSet(library.db, params.id).pipe(Effect.map((found) => (found ? noContent() : setNotFound())))),
+      )
+      .handleRaw("setPages", ({ params, request }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const sent = yield* body(request, SetPagesBody);
+          if (!sent || (sent.add?.length ?? 0) + (sent.remove?.length ?? 0) > MAX_SET_ADDRESSES)
+            return problem("Send { add?: string[], remove?: string[] } with at most 2000 addresses", 400);
+          const set = yield* changeSetPages(library.db, params.id, sent);
+          return set ? json(set) : setNotFound();
+        }),
+        )),
+  );
+
 const requestShape = HttpApiMiddleware.layerSchemaErrorTransform(RequestShape, (error) =>
   Effect.succeed(problem(error.kind === "Query" ? "Invalid query" : "Invalid request", 400)),
 );
@@ -338,7 +387,7 @@ const reporting = HttpRouter.middleware(
 
 export const createApiHandler = (library: Library): { handler: (req: Request) => Promise<Response>; dispose: () => Promise<void> } => {
   const api = HttpApiBuilder.layer(Api).pipe(
-    Layer.provide([captureHandlers(library), jobHandlers(library)]),
+    Layer.provide([captureHandlers(library), jobHandlers(library), setHandlers(library)]),
     Layer.provide(requestShape),
     Layer.provide(HttpServer.layerServices),
   );
