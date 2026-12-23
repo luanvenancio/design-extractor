@@ -10,7 +10,10 @@ import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layou
 import { OmniBar, type JumpItem } from "./OmniBar"
 import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
 import { useSetsView } from "./use-sets-view"
-import { CardMarks, type Mark } from "@/components/sets/SetOverlay"
+import { CardMarks, Lasso, SelectionBar, type Box, type Mark } from "@/components/sets/SetOverlay"
+import { CardBar, type BarState } from "@/components/sets/CardBar"
+import { PanelSets } from "@/components/sets/PanelSets"
+import { SetPicker, type At } from "@/components/sets/SetPicker"
 import { SetsMenu } from "@/components/sets/SetsMenu"
 import { TitleActions } from "@/components/sets/TitleActions"
 import "@/components/sets/sets.css"
@@ -50,6 +53,8 @@ const SHORTCUTS: [string[], string][] = [
   [["Double-click"], "Fly to a capture"],
   [["Space"], "Full page, in the details"],
   [["←", "→"], "Step through captures"],
+  [["S"], "Add to a set"],
+  [["Shift", "click"], "Select several (or drag a rectangle)"],
   [["Esc"], "Go back one level, or clear the search"],
 ]
 
@@ -138,6 +143,35 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const store = useSets(allJobs.filter((j) => j.state === "done" || j.state === "unchanged").map((j) => j.id).join())
   const sv = useSetsView({ engine, layoutRef, viewportRef, store, items })
   const { opened } = sv
+  /** The set being added to. It stays after a card's Add, while the canvas is left as it is. */
+  const [target, setTarget] = useState<string | null>(null)
+  const [marked, setMarked] = useState<string[]>([])
+  const [picking, setPicking] = useState<{ urls: string[]; at: At } | null>(null)
+  const [lasso, setLasso] = useState<Box | null>(null)
+  // the card under the pointer, and the one just left, whose button fades out
+  const [over, setOver] = useState<string | null>(null)
+  const [left, setLeft] = useState<string | null>(null)
+  const last = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    setLeft(last.current)
+    last.current = over
+    const t = window.setTimeout(() => setLeft(null), 120)
+    return () => window.clearTimeout(t)
+  }, [over])
+  // the last place the pointer was: the menu of sets opens from there, whether a click or a key asked for it
+  const mouse = useRef({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
+  useEffect(() => {
+    const track = (e: PointerEvent) => (mouse.current = { x: e.clientX, y: e.clientY })
+    window.addEventListener("pointermove", track, true)
+    window.addEventListener("pointerdown", track, true)
+    return () => {
+      window.removeEventListener("pointermove", track, true)
+      window.removeEventListener("pointerdown", track, true)
+    }
+  }, [])
+  const pickFor = (urls: string[]) => setPicking({ urls, at: { ...mouse.current } })
+  // the ids of the cards that are captures: only these can be selected or added
+  const capturesRef = useRef(new Set<string>())
 
   // ---------- search ----------
 
@@ -274,6 +308,14 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const gathered = opened && !results ? members(opened.urls) : []
   const resultIds = results ? results.hits.map((h) => h.id).filter((id) => byId.has(id)) : gathered
   const inResults = new Set(resultIds)
+  capturesRef.current = new Set([...byId.values()].flatMap((n) => (n.kind === "capture" ? [n.id] : [])))
+  // where a card's Add goes: the open set, else the one last added to
+  const active = opened ? (opened.auto || opened.archived ? undefined : opened) : store.sets.find((x) => x.id === target)
+  const urlOf = (id: string) => {
+    const n = byId.get(id)
+    return n?.kind === "capture" ? n.url : null
+  }
+  const urlsOf = (ids: string[]) => ids.flatMap((id) => urlOf(id) ?? [])
   const emptyId = opened && !opened.auto && !results && !gathered.length ? `empty:${opened.id}` : null
 
   const partOf = (id: string) => results?.sections?.get(id)
@@ -318,6 +360,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     }
     s.onHover = (id) => {
       hovered.current = id
+      setOver(id)
       placePill()
     }
     s.onSignal = (name) => {
@@ -357,6 +400,52 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       fitted.current = true
     }
   })
+
+  // Shift+click selects a card, Shift+drag everything in a rectangle
+  useEffect(() => {
+    let from: [number, number] | null = null
+    const at = (e: PointerEvent): [number, number] => {
+      const r = viewportRef.current!.getBoundingClientRect()
+      return [e.clientX - r.left, e.clientY - r.top]
+    }
+    const down = (e: PointerEvent) => {
+      const t = e.target as HTMLElement
+      if (!e.shiftKey || e.button !== 0 || !viewportRef.current!.contains(t) || t.closest("[data-ui]")) return
+      // before the canvas takes it for a pan
+      e.stopPropagation()
+      e.preventDefault()
+      from = at(e)
+    }
+    const box = (e: PointerEvent, start: [number, number]): Box => {
+      const [x, y] = at(e)
+      return { x: Math.min(x, start[0]), y: Math.min(y, start[1]), w: Math.abs(x - start[0]), h: Math.abs(y - start[1]) }
+    }
+    const move = (e: PointerEvent) => from && setLasso(box(e, from))
+    const up = (e: PointerEvent) => {
+      const s = engine.current
+      if (!from || !s) return
+      const b = box(e, from)
+      from = null
+      setLasso(null)
+      if (b.w < 4 && b.h < 4) {
+        const id = s.hit(...at(e))
+        if (id && capturesRef.current.has(id)) setMarked((m) => (m.includes(id) ? m.filter((x) => x !== id) : [...m, id]))
+        return
+      }
+      const a = s.toWorld(b.x, b.y)
+      const z = s.toWorld(b.x + b.w, b.y + b.h)
+      const inside = [...layoutRef.current!.rects].filter(([id, r]) => capturesRef.current.has(id) && r.x < z.x && r.x + r.w > a.x && r.y < z.y && r.y + r.h > a.y).map(([id]) => id)
+      setMarked((m) => [...new Set([...m, ...inside])])
+    }
+    window.addEventListener("pointerdown", down, true)
+    window.addEventListener("pointermove", move)
+    window.addEventListener("pointerup", up)
+    return () => {
+      window.removeEventListener("pointerdown", down, true)
+      window.removeEventListener("pointermove", move)
+      window.removeEventListener("pointerup", up)
+    }
+  }, [])
 
   // The real card takes the job card's place, in the same column.
   const jobDone = (job: Job) => {
@@ -560,18 +649,32 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const openTheSet = (id: string | null) => {
     setText("")
     if (live.current.searchActive) clearSearch()
+    // a page type or an archived set cannot be added to, so it never becomes the set being filled
+    if (id) setTarget(store.sets.some((s) => s.id === id) || !id.startsWith("auto:") ? id : null)
     setSelected(null)
+    setMarked([])
     sv.closeMenu()
     sv.setOpenSet(id)
   }
   // Escape, for what sets put on the canvas: one step at a time, after the details and the search
   const back = useRef((): boolean => false)
   back.current = () => {
-    if (live.current.selected || live.current.searchActive) return false
-    if (sv.menu) sv.closeMenu()
-    else if (sv.openSet) sv.setOpenSet(null)
+    if (marked.length) setMarked([])
+    else if (live.current.selected || live.current.searchActive) return false
+    else if (sv.menu) sv.closeMenu()
+    else if (sv.openSet) {
+      sv.setOpenSet(null)
+      setTarget(null)
+    } else if (target) setTarget(null)
     else return false
     return true
+  }
+  /** S: the selected cards, else the open one, else the one pointed at. */
+  const pick = useRef(() => {})
+  pick.current = () => {
+    const urls = urlsOf(marked.length ? marked : [selected ?? hovered.current ?? ""])
+    if (urls.length) pickFor(urls)
+    else showTip("sets", "Point at a card, or Shift+click a few, then press S.")
   }
   const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
   // the panel reads the site's other pages again when its saved captures or open jobs change;
@@ -603,7 +706,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         return document.activeElement === barField() ? barField()?.blur() : openBar()
       }
       if (typing() || e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === "?") {
+      if (e.key.toLowerCase() === "s") {
+        e.preventDefault()
+        pick.current()
+      } else if (e.key === "?") {
         e.preventDefault()
         setHelp((h) => !h)
       } else if (e.key === "/") {
@@ -635,18 +741,44 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // ---------- over the cards ----------
 
   // what is drawn over a card goes where the card is now, in the very frame the canvas draws it
+  const lastZoom = useRef(0)
   const follow = useRef(() => {})
   follow.current = () => {
     const e = engine.current
     if (!e) return
-    worldRef.current!.querySelectorAll<HTMLElement>("[data-follow]").forEach((el) => {
+    const { x, y, z } = e.cam
+    // cards move under a still pointer. Not while zooming: the pointer crosses gaps and neighbours, and the button would blink
+    if (z === lastZoom.current) {
+      const under = e.pointer && !viewportRef.current!.classList.contains("panning") ? e.hit(e.pointer[0], e.pointer[1]) : null
+      if (under !== hovered.current) {
+        hovered.current = under
+        setOver(under)
+        placePill()
+      }
+    }
+    lastZoom.current = z
+    const px = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio
+    viewportRef.current!.querySelectorAll<HTMLElement>("[data-follow]").forEach((el) => {
       const id = el.dataset.follow!
       const t = e.targetOf(id)
       const at = e.positionOf(id) ?? t
       if (!t || !at) return
-      el.style.width = `${t.w}px`
-      el.style.height = `${t.h - META_H}px`
-      el.style.transform = `translate(${at.x}px, ${at.y}px)`
+      if (!el.classList.contains("card-add")) {
+        el.style.width = `${t.w}px`
+        el.style.height = `${t.h - META_H}px`
+        el.style.transform = `translate(${at.x}px, ${at.y}px)`
+        return
+      }
+      // on the screen, edge to edge with the picture, half a pixel past it so no light edge shows
+      const left = px(x + at.x * z - 0.5)
+      const top = px(y + at.y * z - 0.5)
+      const height = px(y + (at.y + t.h - META_H) * z + 0.5) - top
+      el.style.width = `${px(x + (at.x + t.w) * z + 0.5) - left}px`
+      el.style.height = `${height}px`
+      el.style.borderRadius = `${8 * z}px`
+      // a card taller than the view keeps its button on screen, above the bar at the bottom
+      el.style.setProperty("--lift", `${Math.max(0, Math.min(top + height - (viewportRef.current!.clientHeight - 72), height - 44))}px`)
+      el.style.transform = `translate(${left}px, ${top}px)`
     })
   }
   useLayoutEffect(() => {
@@ -655,10 +787,44 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // what has just been rendered is placed before it is seen
   useLayoutEffect(() => follow.current())
 
-  // while a set is pointed at in the menu, its cards are ringed and the others washed out
-  const marks: Mark[] = sv.peeked
-    ? nodes.flatMap((n) => (n.kind === "capture" && layout.rects.has(n.id) ? [{ id: n.id, cls: sv.peeked!.urls.includes(n.url) ? ("ring" as const) : ("dim" as const) }] : []))
-    : []
+  // marks: what is selected, what the set being filled has, and what a set pointed at in the menu holds
+  const marks: Mark[] = nodes.flatMap((n): Mark[] => {
+    if (n.kind !== "capture" || !layout.rects.has(n.id)) return []
+    const tick = marked.includes(n.id)
+    const peeked = !!sv.peeked?.urls.includes(n.url)
+    const kept = !opened && !results && !!active?.urls.includes(n.url)
+    const cls = tick || kept || peeked ? "ring" : sv.peeked ? "dim" : null
+    return cls ? [{ id: n.id, cls, tick }] : []
+  })
+  /** Add, or Added, on the card pointed at; "Added" stays on the cards of the set being filled. */
+  const cardBars = () =>
+    opened?.archived || marked.length
+      ? null
+      : [...capturesRef.current].map((id) => {
+          const url = urlOf(id)
+          if (!layout.rects.has(id) || !url) return null
+          const has = !!active?.urls.includes(url)
+          const hovering = id === over
+          const leaving = !hovering && id === left
+          const resting: BarState | null = has && !opened && !results ? "added" : null
+          const state: BarState | null = hovering || (leaving && !resting) ? (has ? "added" : "add") : resting
+          if (!state) return null
+          const put = (on: boolean) => {
+            store.put(active!.id, [url], on)
+            toast(on ? `Added to “${active!.name}”` : `Removed from “${active!.name}”`, { id: "set-put", action: { label: "Undo", onClick: () => store.put(active!.id, [url], !on) } })
+          }
+          return (
+            <CardBar
+              key={`bar:${id}`}
+              id={id}
+              state={state}
+              leaving={leaving && !resting}
+              set={hovering ? active?.name : undefined}
+              onPress={() => (active ? put(!has) : pickFor([url]))}
+              onChoose={active && hovering ? () => pickFor([url]) : undefined}
+            />
+          )
+        })
   const actionsOnTitle = !results && !!opened && (!!opened.auto || opened.archived)
   const covers = (urls: readonly string[]) => members(urls).flatMap((id) => {
     const c = cardOf(id)
@@ -729,6 +895,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           )}
           <CardMarks marks={marks} />
         </div>
+        <div className="cv-over">{cardBars()}</div>
+        {lasso && <Lasso box={lasso} />}
+        {marked.length > 0 && <SelectionBar count={marked.length} onSets={() => pickFor(urlsOf(marked))} onClear={() => setMarked([])} />}
+        {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onUsed={setTarget} onClose={() => setPicking(null)} />}
 
         <OmniBar
           {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
@@ -854,6 +1024,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       {panelItem && (
         <CapturePanel
           item={panelItem}
+          sets={panelItem.kind === "capture" ? <PanelSets store={store} url={panelItem.url} onOpen={openTheSet} onPick={() => pickFor([panelItem.url])} /> : null}
           section={partOf(panelItem.id)}
           position={flat.includes(panelItem.id) ? `${flat.indexOf(panelItem.id) + 1} of ${flat.length.toLocaleString("en-US")}` : ""}
           onClose={() => select(null)}
