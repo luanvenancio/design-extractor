@@ -396,6 +396,12 @@ export function OmniBar(p: Props) {
   // Enter takes `first` unless the arrows moved away from it
   useEffect(() => setSel(first), [first, text, open])
 
+  // the list reads from the field upward, so it opens at its end: a long one would open on its far rows
+  useLayoutEffect(() => {
+    const list = frameRef.current?.querySelector("[cmdk-list]")
+    if (open && list) list.scrollTop = list.scrollHeight
+  }, [open, text, first])
+
   // With the list above the field, "up" has to mean "the next row away from the field".
   const swapArrows = (e: KeyboardEvent<HTMLDivElement>) => {
     if (swapping.current || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return
