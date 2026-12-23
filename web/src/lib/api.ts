@@ -96,6 +96,13 @@ export const searchLibrary = async (q: string, filter: { type?: string | undefin
   return ((await res.json()) as { data: Hit[] }).data
 }
 
+export type Facets = { fonts: { name: string; count: number }[]; colors: string[] }
+export const fetchFacets = async (): Promise<Facets> => {
+  const res = await fetch("/api/facets")
+  if (!res.ok) throw new Error(await failText(res))
+  return (await res.json()) as Facets
+}
+
 /** The sites whose screenshot looks closest to this capture's, best first. */
 export const fetchSimilar = async (id: string): Promise<Hit[]> => {
   const res = await fetch(`/api/captures/${id}/similar`)

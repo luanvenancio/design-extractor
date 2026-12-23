@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
+import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
 import { GROUPS } from "@/lib/groups"
 import { CARDS_UP_TO, useImport } from "@/lib/use-import"
@@ -133,6 +133,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   const [text, setText] = useState("")
   const [filter, setFilter] = useState<Filter>({})
+  const [facets, setFacets] = useState<Facets>({ fonts: [], colors: [] })
+  // what the bar suggests changes only when the library does
+  useEffect(() => {
+    fetchFacets().then(setFacets, () => {})
+  }, [items.length])
   const [results, setResults] = useState<Results | null>(null)
   const [searching, setSearching] = useState(false)
   const [slowNote, setSlowNote] = useState(false)
@@ -404,13 +409,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setResults(null)
     // words may wait for a language model to load on the first search; a filter on its own does not
     if (q.trim()) searchTimer.current = window.setTimeout(() => mine === searchSeq.current && setSlowNote(true), 2500)
-    searchLibrary(q.trim(), f).then(
+    findHits(q.trim(), f).then(
       async (siteHits) => {
         // a site with a part that answers the words comes first and shows that part; without one it is as before
-        const words = q.trim()
+        const words = [...(f.terms ?? []), q.trim()].join(" ").trim()
         const sections = words ? await searchSections(words).catch(() => new Map<string, SectionHit>()) : new Map<string, SectionHit>()
         // with filters on, only what the filtered search also found
-        const narrowed = !!(f.type || f.status)
+        const narrowed = !!(f.type || f.status || f.terms?.length || f.like?.length)
         const found = new Map(siteHits.map((h) => [h.id, h]))
         for (const id of sections.keys()) if (narrowed && !found.has(id)) sections.delete(id)
         const hits = [...[...sections.keys()].map((id) => found.get(id) ?? { id, score: null }), ...siteHits.filter((h) => !sections.has(h.id))]
@@ -435,6 +440,19 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         clearSearch()
       }
     )
+  }
+
+  /** Words, chips and filters are answered by search; "like" chips by likeness; together, only what both find. */
+  const findHits = async (q: string, f: Filter) => {
+    const words = [...(f.terms ?? []), q].join(" ").trim()
+    const found = words || f.type || f.status ? await searchLibrary(words, f) : null
+    if (!f.like?.length) return found ?? []
+    const near = new Map<string, number>()
+    const lists = await Promise.all(f.like.map((l) => fetchSimilar(l.id)))
+    // several captures: close to any of them counts, close to more of them comes first
+    for (const hit of lists.flat()) near.set(hit.id, (near.get(hit.id) ?? 0) + (hit.score ?? 0))
+    if (found) return found.filter((h) => near.has(h.id))
+    return [...near].sort((a, b) => b[1] - a[1]).map(([id, score]) => ({ id, score }))
   }
 
   // "More like this" gathers in the same group as a search, and clears the same way.
@@ -547,7 +565,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   useEffect(() => {
     const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName ?? "")
-    const openBar = () => document.querySelector<HTMLInputElement>("[data-slot=command-input]")?.focus()
+    const barField = () => document.querySelector<HTMLInputElement>("[data-slot=command-input]")
+    const openBar = () => barField()?.focus()
     const onKey = (e: KeyboardEvent) => {
       const s = engine.current
       if (!s) return
@@ -559,7 +578,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault()
-        return openBar()
+        // the same keys close it again
+        return document.activeElement === barField() ? barField()?.blur() : openBar()
       }
       if (typing() || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === "?") {
@@ -644,6 +664,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           options={filterOptions(items)}
           grouped={grouped}
           total={items.length}
+          facets={facets}
+          onFilter={setFilter}
           onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
           onText={setText}
           onSearch={runSearch}
@@ -723,8 +745,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         </div>
 
         {/* one line, until the person has searched or added a link */}
-        {hint && !imp && loaded && nodes.length > 0 && !results && !searching && (
-          <p className="pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
+        {hint && !imp && loaded && nodes.length > 0 && !results && !searching && !hasFilter(filter) && (
+          <p className="cv-hint pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
             Paste a link with <Kbd>Ctrl V</Kbd> to capture it, or press <Kbd>/</Kbd> to search. <Kbd>?</Kbd> lists the shortcuts.
           </p>
         )}
