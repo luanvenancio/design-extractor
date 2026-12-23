@@ -1,0 +1,10 @@
+{
+  "mutate": ["web/src/lib/search-machine.ts", "web/src/lib/omni-list.ts"],
+  "testRunner": "command",
+  "commandRunner": { "command": "bun test src/web-search-machine.test.ts src/web-omni-list.test.ts" },
+  "coverageAnalysis": "off",
+  "ignorePatterns": ["data*", "prototype", "out", "public/assets", ".cleanup-backup", ".claude", ".fallow"],
+  "reporters": ["clear-text", "progress"],
+  "thresholds": { "high": 100, "low": 100, "break": 100 },
+  "tempDirName": ".stryker-tmp"
+}
