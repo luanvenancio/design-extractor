@@ -54,7 +54,8 @@ export type EnrichmentKind =
   | "visual_tags"
   | "page_text"
   | "color_palette"
-  | "layout_metrics";
+  | "layout_metrics"
+  | "sections";
 
 export interface Enrichment<TPayload = unknown> {
   readonly captureId: string;
@@ -94,6 +95,11 @@ export interface SignalsPayload {
   readonly domDepth: number;
   readonly nodeCount: number;
   readonly typographyRatio: number;
+  /** See SignalProfile: missing on older captures. */
+  readonly headingSize?: number | null;
+  readonly bodySize?: number;
+  /** How many blocks the page was cut into; missing on captures made before they were read. */
+  readonly sectionCount?: number;
   readonly interactiveElements: number;
   readonly dominantColors: readonly string[];
   readonly pageType: PageType | null;

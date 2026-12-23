@@ -3,7 +3,7 @@ const REASON_TEXT: Record<string, string> = {
   network_never_idle: "The page kept loading in the background",
   bot_challenge: "The site showed a bot check instead of the page",
   no_title: "The page has no title",
-  no_h1: "No main heading was found, so heading font and type scale are unreliable",
+  no_h1: "No large heading was found, so heading font and type scale are unreliable",
   screenshot_truncated: "The screenshot was cut at 10,000 px",
   blank_screenshot: "The screenshot is almost a single colour",
 };

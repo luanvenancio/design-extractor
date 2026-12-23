@@ -9,7 +9,7 @@ import type { CaptureStatus } from "@core/domain/capture";
 import { captureFailures } from "@core/observability/metrics";
 import { assessCapture } from "@core/logic/assess";
 import { normalizeUrl } from "@core/logic/url";
-import { judge, type VersionFacts } from "@core/logic/considerable-change";
+import { judge, readingOf, type VersionFacts } from "@core/logic/considerable-change";
 import { deriveSignals } from "@core/logic/signals";
 import { derivePalette, topColorShare } from "@infra/image/screenshot";
 import { contentHashOf } from "@infra/sqlite/capture-repository";
@@ -171,6 +171,7 @@ export const makeCaptureSite =
               contentHash: contentHashOf(snapshot),
               status,
               pageType: signals.pageType,
+              reading: readingOf(signals),
               headingFont: signals.headingFont.family,
               bodyFont: signals.bodyFont.family,
               pageHeight: signals.pageHeight,

@@ -17,6 +17,8 @@ const n = (v: number) => Math.round(v).toLocaleString("en-US");
 const pct = (share: number) => `${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%`;
 const day = (t: number) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(t);
 const clear = (v: string | undefined) => !v || /rgba\(0, 0, 0, 0\)|transparent/.test(v);
+/** The page's own background and text colour. Older captures read them from <body>, too often wrong to pass on. */
+const declaredColors = (s: CaptureDetail["signals"]) => (s?.bodySize === undefined ? [] : s.dominantColors);
 const host = (u: string) => {
   try {
     return new URL(u).hostname.replace(/^www\./, "");
@@ -45,7 +47,7 @@ export const roles = (c: CaptureDetail) => {
   const colors = colorsOf(c);
   const first = colors[0];
   if (!first) return null;
-  const [cssBg, cssText] = c.signals?.dominantColors ?? [];
+  const [cssBg, cssText] = declaredColors(c.signals);
   const background = first.hex;
   // the text colour the page declares, or failing that the palette colour furthest from the background
   const foreground = !clear(cssText)
@@ -58,7 +60,7 @@ export const roles = (c: CaptureDetail) => {
       .sort((a, b) => vividness(b.hex) * Math.sqrt(b.share) - vividness(a.hex) * Math.sqrt(a.share))[0] ?? null;
   return {
     background: { hex: background, why: `${pct(first.share)} of the screenshot` },
-    foreground: { hex: foreground, why: !clear(cssText) ? "the text colour the page declares" : "the palette colour furthest from the background" },
+    foreground: { hex: foreground, why: !clear(cssText) ? "the colour of most of the page's text" : "the palette colour furthest from the background" },
     accent: accent && { hex: accent.hex, why: `the most vivid colour, ${pct(accent.share)} of the screenshot` },
     declaredBackground: clear(cssBg) ? null : toHex(cssBg!),
   };
@@ -82,7 +84,7 @@ export const prompt = (c: CaptureDetail, purpose: Purpose, extra = "") => {
   const { s, screens, width, share, gaps } = facts(c);
   const r = roles(c);
   const role = (hex: string) => (hex === r?.background.hex ? "  background" : hex === r?.accent?.hex ? "  accent" : hex === r?.foreground.hex ? "  text" : "");
-  const declared = s ? [r?.declaredBackground && `background ${r.declaredBackground}`, !clear(s.dominantColors[1]) && `text ${toHex(s.dominantColors[1]!)}`].filter(Boolean) : [];
+  const declared = s ? [r?.declaredBackground && `background ${r.declaredBackground}`, !clear(declaredColors(s)[1]) && `text ${toHex(declaredColors(s)[1]!)}`].filter(Boolean) : [];
   return [
     purpose === "build"
       ? "Build what I describe at the end in the visual style of the page below. Match its palette, type and proportions. Do not copy its content, logo or images."
@@ -93,7 +95,7 @@ export const prompt = (c: CaptureDetail, purpose: Purpose, extra = "") => {
     "Screenshot: attached separately (the top of the page, 1,280 px wide).",
     "",
     ...(colorsOf(c).length ? ["Palette, by share of the screenshot:", ...colorsOf(c).map((p) => `- ${p.hex}  ${pct(p.share)}${role(p.hex)}`)] : []),
-    ...(declared.length ? [`Declared in the page's CSS: ${declared.join(", ")}.`] : []),
+    ...(declared.length ? [`Behind and in most of the page's text: ${declared.join(", ")}.`] : []),
     "",
     "Type:",
     ...(s?.headingFont.family ? [`- Headings: ${s.headingFont.family}${s.headingFont.weight ? `, weight ${s.headingFont.weight}` : ""}, about ${s.typographyRatio}× the body size`] : []),
@@ -195,7 +197,7 @@ export const record = (c: CaptureDetail) =>
       status: c.status,
       gaps: c.reasons.map((r) => r.code),
       palette: colorsOf(c),
-      declared: c.signals ? { background: c.signals.dominantColors[0], text: c.signals.dominantColors[1] } : null,
+      declared: declaredColors(c.signals).length ? { background: declaredColors(c.signals)[0], text: declaredColors(c.signals)[1] } : null,
       fonts: c.signals ? { heading: c.signals.headingFont, body: c.signals.bodyFont, headingScale: c.signals.typographyRatio } : null,
       page: c.signals ? { height: c.signals.pageHeight, contentWidth: c.signals.mainContentWidth, screenshot: c.screenshot } : null,
       tags: c.tags,

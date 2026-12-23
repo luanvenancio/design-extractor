@@ -1,3 +1,5 @@
+import type { RawSection } from "../logic/sections";
+
 export type SearchResultItem = {
   readonly id: string;
   readonly url: string;
@@ -27,6 +29,9 @@ export type SignalProfile = {
   readonly pageHeight: number;
   readonly mainContentWidth: number | null;
   readonly typographyRatio: number;
+  /** In CSS pixels. Missing on captures read before the visible text was measured: their fonts and colours came from <h1> and <body>. */
+  readonly headingSize?: number | null;
+  readonly bodySize?: number;
   readonly interactiveElements: number;
   readonly dominantColors: readonly string[];
   readonly headingFont: {
@@ -62,6 +67,8 @@ export type SiteSnapshot = {
   readonly text?: string;
   /** Left out of the content hash: a menu that changes does not make a new version. */
   readonly links?: readonly PageLink[];
+  /** The page's blocks, one after another; missing on captures made before they were read. */
+  readonly sections?: readonly RawSection[];
 };
 
 export type ProcessingStage =

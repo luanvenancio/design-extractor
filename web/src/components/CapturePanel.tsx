@@ -19,7 +19,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Textarea } from "@/components/ui/textarea"
 import { CompareDialog, DeleteDialog, VersionList, versionDate } from "@/components/VersionHistory"
-import { cachedDetail, fetchDetail, fetchHistory, hostOf, imageBase, recapture, removeCapture, saveNote, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor } from "@/lib/api"
+import { PAGE_WIDTH, type SectionHit, cachedDetail, fetchDetail, fetchHistory, hostOf, imageBase, recapture, removeCapture, saveNote, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor } from "@/lib/api"
 import { arrive, calm, soften } from "@/lib/open-motion"
 
 const SCREEN = 1080 // the height of the window the capture browser used
@@ -87,13 +87,15 @@ const markAt = (c: { width: number; height: number }, p: PaletteColor) => {
 }
 
 /** The whole page, with a labelled sample where a palette colour was found. */
-function Shot({ item, detail, marks, sheet, onOpen }: { item: Capture; detail: CaptureDetail | null; marks: PaletteColor[]; sheet: RefObject<HTMLDivElement | null>; onOpen?: () => void }) {
+function Shot({ item, detail, marks, sheet, onOpen, section }: { item: Capture; detail: CaptureDetail | null; marks: PaletteColor[]; sheet: RefObject<HTMLDivElement | null>; onOpen?: () => void; section?: SectionHit | undefined }) {
   const shape = detail?.screenshot ?? { width: item.width, height: item.height }
   return (
     <div ref={sheet} onClick={onOpen} className={"relative w-full overflow-hidden bg-card" + (onOpen ? " cursor-zoom-in" : "")} style={{ aspectRatio: `${shape.width} / ${shape.height}` }}>
       {/* the picture the canvas already holds (the browser has it cached) is there from the first frame; the full screenshot replaces it */}
       <img aria-hidden src={`${imageBase(item.id)}?w=480`} alt="" className="absolute inset-x-0 top-0 block w-full" />
       <img key={item.id} src={screenshotUrl(item.id)} alt={`Full-page screenshot of ${hostOf(item.url)}`} decoding="async" className="absolute inset-0 size-full" />
+      {/* the part a search found */}
+      {section && <span aria-hidden className="pointer-events-none absolute inset-x-0 border-2 border-ring" style={{ top: `${((section.top * shape.width) / PAGE_WIDTH / shape.height) * 100}%`, height: `${((section.height * shape.width) / PAGE_WIDTH / shape.height) * 100}%` }} />}
       {marks.map((m) => {
         const at = markAt(shape, m)
         return (
@@ -110,7 +112,7 @@ function Shot({ item, detail, marks, sheet, onOpen }: { item: Capture; detail: C
 }
 
 /** Scrolls the page. A colour pointed at in the palette is brought into view. */
-function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClassName, onOpen, children }: { item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
+function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClassName, onOpen, children, section }: { section?: SectionHit | undefined; item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const colors = detail?.palette?.colors ?? []
@@ -119,6 +121,12 @@ function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClas
     if (shownId.current !== item.id) void scroller.current?.scrollTo({ top: 0 })
     shownId.current = item.id
   }, [item.id])
+  // opened from a search: start at the part that was found
+  useEffect(() => {
+    const s = scroller.current
+    const el = sheet.current
+    if (section && s && el) s.scrollTo({ top: Math.max(0, (section.top * el.offsetWidth) / PAGE_WIDTH - 24) })
+  }, [item.id, section])
   useEffect(() => {
     const m = colors.find((o) => o.hex === hot)
     if (!m || !detail) return
@@ -133,7 +141,7 @@ function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClas
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hot])
-  const shot = <Shot item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
+  const shot = <Shot section={section} item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
   return (
     // focusable, so the page can be scrolled with the keyboard
     <ScrollArea
@@ -480,11 +488,13 @@ export type PanelProps = {
   siteKey?: string
   /** Open another page of the site: select its card and fly to it. */
   onOpenPage?: (id: string) => void
+  /** the part of the page a search found, shown when the panel opens */
+  section?: SectionHit | undefined
   /** Capture these pages of the site. True when the links were taken (not while another paste is being sent). */
   onAddPages?: (urls: string[]) => Promise<boolean>
 }
 
-export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRetry, onRemove, onRemoved, capturing = false, siteKey = "", onOpenPage, onAddPages }: PanelProps) {
+export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRetry, onRemove, onRemoved, capturing = false, siteKey = "", onOpenPage, onAddPages, section }: PanelProps) {
   const [open, setOpen] = useState(false)
   const [hot, setHot] = useState<string | null>(null)
   const aside = useRef<HTMLElement>(null)
@@ -654,7 +664,7 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
         </div>
         {c && !open && (
           <div className="relative shrink-0 border-b">
-            <ShotScroller item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="bg-card" viewportClassName="max-h-[38vh] [&>div]:block!" />
+            <ShotScroller section={c.id === section?.captureId ? section : undefined} item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="bg-card" viewportClassName="max-h-[38vh] [&>div]:block!" />
             <OpenHint onOpen={toggle} />
           </div>
         )}

@@ -17,13 +17,13 @@ const readSnapshot = <A>(blobs: BlobStore, kind: string, domAsset: string) =>
     ),
   );
 
-type Described = { meta: { title: string }; signals: SignalProfile };
+type Described = { meta: { title: string; seoDescription?: string | null }; signals: SignalProfile };
 
 const describe = (blobs: BlobStore, kind: string, domAsset: string) =>
   readSnapshot<Described>(blobs, kind, domAsset).pipe(
     Effect.flatMap((snap) =>
       Effect.try({
-        try: () => synthesizeDesignDescription(snap.signals, snap.meta.title),
+        try: () => synthesizeDesignDescription(snap.signals, snap.meta.title, snap.meta.seoDescription),
         catch: (cause) => new EnrichmentFailed({ kind, cause }),
       }),
     ),
@@ -40,7 +40,7 @@ export const pageTextProducer = (blobs: BlobStore): EnrichmentProducer<{ text: s
 export const designDescriptionProducer = (blobs: BlobStore): EnrichmentProducer<{ text: string }> => ({
   kind: "design_description",
   producer: "rule-based",
-  producerVersion: "v1",
+  producerVersion: "v2",
   compute: (capture) => Effect.map(describe(blobs, "design_description", capture.dom_asset), (text) => ({ text })),
 });
 
@@ -51,7 +51,7 @@ export const textEmbeddingProducer = (
 ): EnrichmentProducer<{ dimensions: number; vector: number[] }> => ({
   kind: "text_embedding",
   producer: model,
-  producerVersion: "v1",
+  producerVersion: "v2",
   compute: (capture) =>
     describe(blobs, "text_embedding", capture.dom_asset).pipe(
       Effect.flatMap(models.embedText),
