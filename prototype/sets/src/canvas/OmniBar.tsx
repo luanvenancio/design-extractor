@@ -512,11 +512,16 @@ export function OmniBar(p: Props) {
 
   const count = status.searching ? "Searching…" : status.count ? `${status.count.toLocaleString("en-US")} ${status.count === 1 ? "match" : "matches"}` : "No matches"
 
+  // a list folding away keeps what it held: leaving can change what the bar would offer (a new set
+  // is no longer being named), and the new rows made it jump to full height on the way out
+  const held = useRef(sections)
+  if (open) held.current = sections
+
   const list = (open || closing) && (
     <div className="omni-drawer" data-closing={!open}>
       <div>
     <CommandList className={LIST_UP} style={{ maxHeight: 372 }}>
-      {sections.map((s) => (
+      {held.current.map((s) => (
         <CommandGroup key={s.key} heading={s.heading} className={s.chips ? CHIPS : ROWS_UP}>
           {s.rows.map((r) => (
             <CommandItem key={r.value} value={r.value} onSelect={r.run} className={s.chips ? CHIP : undefined}>
