@@ -779,22 +779,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // ---------- over the cards ----------
 
   // what is drawn over a card goes where the card is now, in the very frame the canvas draws it
-  const lastZoom = useRef(0)
   const follow = useRef(() => {})
   follow.current = () => {
     const e = engine.current
     if (!e) return
     const { x, y, z } = e.cam
-    // cards move under a still pointer. Not while zooming: the pointer crosses gaps and neighbours, and the button would blink
-    if (z === lastZoom.current) {
-      const under = e.pointer && !viewportRef.current!.classList.contains("panning") ? e.hit(e.pointer[0], e.pointer[1]) : null
-      if (under !== hovered.current) {
-        hovered.current = under
-        setOver(under)
-        placePill()
-      }
-    }
-    lastZoom.current = z
     const px = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio
     viewportRef.current!.querySelectorAll<HTMLElement>("[data-follow]").forEach((el) => {
       const id = el.dataset.follow!
@@ -919,7 +908,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       toast(`Added ${more.length} ${more.length === 1 ? "page" : "pages"} to “${set.name}”`, { action: { label: "Undo", onClick: () => store.put(id, more, false) } })
     },
     toggle: (id, url) => store.put(id, [url], !store.sets.find((x) => x.id === id)?.urls.includes(url)),
-    captureInto: (id, links) => void addLinks(links, undefined, id),
+    captureInto: (id, links) => void addLinks(links, undefined, id).then((taken) => taken || setText((now) => now || links.join(" "))),
     asking,
     cancelNew: () => setAsking(false),
     // a name the person typed is not offered for change; cards already selected start the set

@@ -332,6 +332,65 @@ check(await page.evaluate(() => { const l = document.querySelector("[cmdk-list]"
 check(cut <= 1, `the row Enter takes is in view (${cut} px past the list)`)
 await shot("b10-tall-list")
 
+// ---------- with cards in motion ----------
+await cleanUp()
+const other = PREFIX + "motion"
+made.push((await api("POST", "/sets", { name: other, urls: [captures[0].url] })).id)
+await page.reload({ waitUntil: "load" })
+await page.waitForFunction(() => window.__surface && window.__surface.stats().cards > 0 && window.__surface.stats().pending === 0, null, { timeout: 30000 })
+await settle(1500)
+// a still pointer over a camera in flight: the cards passing under it offer nothing
+await goTo(captures[1].id)
+await page.mouse.move(640, 300)
+await settle(500)
+const flying = await page.evaluate(() => new Promise((done) => {
+  const s = window.__surface
+  let frames = 0, offered = 0
+  s.flyTo(s.targetOf([...document.querySelectorAll("[data-node]")].at(-1).dataset.node), 1)
+  const look = () => {
+    // the first frames still hold the button that was there before the flight
+    if (s.fly && ++frames > 12) offered += document.querySelectorAll(".card-add:not([data-leaving])").length
+    if (s.fly) requestAnimationFrame(look)
+    else done({ frames, offered })
+  }
+  requestAnimationFrame(look)
+}))
+check(flying.frames > 12 && flying.offered === 0, `no button on cards flying past ${JSON.stringify(flying)}`)
+// while a new arrangement is dealt in, what goes over the cards waits for them
+await page.keyboard.press("f")
+await settle(1500)
+await page.evaluate(() => {
+  window.__dealt = { frames: 0, seen: 0 }
+  const look = () => {
+    if (window.__surface.next) {
+      window.__dealt.frames++
+      if (getComputedStyle(document.querySelector(".cv-over")).opacity !== "0") window.__dealt.seen++
+    }
+    requestAnimationFrame(look)
+  }
+  look()
+})
+await page.keyboard.press("/")
+await field.fill("documentation")
+await page.locator(".omni-focus [cmdk-item][data-value='search']").click()
+await page.waitForFunction(() => !document.querySelector("[data-busy=true]"), null, { timeout: 30000 })
+await settle(2200)
+const dealt = await page.evaluate(() => window.__dealt)
+check(dealt.frames > 0 && dealt.seen === 0, `nothing over the cards while they are dealt ${JSON.stringify(dealt)}`)
+await page.keyboard.press("Escape")
+await settle(1500)
+// a link the server does not take, sent into a set, is still in the bar
+await page.route("**/api/captures", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 400, json: { error: "no", rejected: ["https://refused.example"] } }) : route.continue()))
+const refused = problems.length
+await page.keyboard.press("/")
+await field.fill("https://refused.example")
+await row(other).click()
+await settle(1500)
+check((await field.inputValue()) === "https://refused.example", "a refused link sent into a set stays in the bar")
+// the refusal itself is the point, not a problem
+for (let i = problems.length - 1; i >= refused; i--) if (/400/.test(problems[i])) problems.splice(i, 1)
+await page.unroute("**/api/captures")
+
 await cleanUp()
 console.log("problems:", problems.length ? problems : "none")
 await browser.close()

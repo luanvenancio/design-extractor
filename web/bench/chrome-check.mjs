@@ -1,5 +1,5 @@
 // The canvas chrome: no top bar, the label and count in the corner, Sets beside the
-// zoom, a "?" for the shortcuts, and a first-time hint that goes away once used.
+// zoom and a "?" for the shortcuts.
 // usage: node web/bench/chrome-check.mjs <folder for the screenshots> [base url]
 import { chromium } from "playwright"
 import path from "path"
@@ -29,9 +29,6 @@ const placeholder = await page.locator("[data-slot=command-input]").getAttribute
 const apiCount = (await (await fetch(base + "/api/captures")).json()).data.length
 ok("the dock carries the count", (placeholder ?? "").includes(apiCount.toLocaleString("en-US")), placeholder)
 
-const hint = page.getByText("to capture it, or press")
-ok("first-time hint is shown", (await hint.count()) === 1)
-
 // the Sets button
 const sets = page.getByRole("button", { name: "Sets", exact: true })
 ok("Sets is a button in the top right", (await sets.boundingBox())?.x > 1200)
@@ -56,21 +53,6 @@ await settle(500)
 ok("the ? key opens it", (await page.getByText("Fit everything").count()) === 1)
 await page.keyboard.press("Escape")
 await settle(400)
-
-// the hint goes once a search is run
-await page.keyboard.press("/")
-await page.locator("[data-slot=command-input]").fill("notion")
-await page.keyboard.press("Enter")
-await page.waitForFunction(() => !document.querySelector("[data-busy=true]"), null, { timeout: 15000 })
-await settle(1500)
-ok("the hint is gone after a search", (await hint.count()) === 0)
-await page.keyboard.press("Escape")
-await settle(1500)
-await page.reload({ waitUntil: "load" })
-await page.waitForFunction(() => window.__surface && window.__surface.stats().cards > 0, null, { timeout: 30000 })
-await settle(1500)
-ok("and stays gone after a reload", (await hint.count()) === 0)
-await page.screenshot({ path: path.join(out, "c5-after.png") })
 
 // the details panel still fits beside the corner controls
 const id = (await (await fetch(base + "/api/captures")).json()).data.find((x) => x.kind === "capture" && x.status === "complete").id
