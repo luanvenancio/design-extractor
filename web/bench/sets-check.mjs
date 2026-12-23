@@ -22,8 +22,13 @@ const cleanUp = async () => {
 await cleanUp()
 made.push((await api("POST", "/sets", { name: PREFIX + "atlas", urls: captures.slice(0, 6).map((c) => c.url) })).id)
 
+// a page of our own to capture
+const site = Bun.serve({
+  port: 0,
+  fetch: (req) => new Response(`<!doctype html><title>${PREFIX}page</title><body style="margin:0;font-family:Georgia"><h1>${PREFIX}${new URL(req.url).pathname}</h1>${"<p>A paragraph of ordinary words, to make a page worth keeping.</p>".repeat(40)}</body>`, { headers: { "content-type": "text/html" } }),
+})
 const browser = await chromium.launch({ channel: "msedge", headless: true, args: ["--enable-gpu", "--ignore-gpu-blocklist", "--use-angle=d3d11"] })
-const page = await (await browser.newContext({ viewport: { width: 1280, height: 650 }, deviceScaleFactor: 1.5 })).newPage()
+const page = await (await browser.newContext({ viewport: { width: 1280, height: 650 }, deviceScaleFactor: 1.5, permissions: ["clipboard-read", "clipboard-write"] })).newPage()
 const problems = []
 page.on("console", (m) => m.type() === "error" && problems.push(m.text()))
 page.on("pageerror", (e) => problems.push(String(e)))
@@ -193,6 +198,123 @@ await settle(1500)
 await shot("a8-panel")
 check((await page.locator("[data-panel-sets]", { hasText: atlas }).count()) === 1, "the details name the set")
 await page.keyboard.press("Escape")
+
+// ---------- the search and add bar ----------
+await cleanUp()
+await page.reload({ waitUntil: "load" })
+await page.waitForFunction(() => window.__surface && window.__surface.stats().cards > 0 && window.__surface.stats().pending === 0, null, { timeout: 30000 })
+await settle(1500)
+const field = page.locator("[data-slot=command-input]").first()
+const focused = () => page.evaluate(() => document.activeElement?.matches("[data-slot=command-input]"))
+const cam = () => page.evaluate(() => JSON.stringify([window.__surface.cam.x, window.__surface.cam.y, window.__surface.cam.z].map((v) => Math.round(v * 100))))
+const chip = () => page.locator("[data-set-chip]")
+const row = (text) => page.locator(".omni-focus [cmdk-item]", { hasText: text }).first()
+
+const still = await cam()
+await menu()
+await page.getByRole("button", { name: "New set" }).click()
+await settle(600)
+check(await focused(), "New set puts the cursor in the field")
+const bar = PREFIX + "bar"
+await field.fill(bar)
+await settle(400)
+await shot("b1-naming")
+await page.keyboard.press("Enter")
+await settle(800)
+check((await stored(bar))?.urls.length === 0, "the new set is stored empty")
+check((await cam()) === still, "the view does not move")
+check(await focused(), "focus stays in the field")
+check((await chip().count()) === 1, "the set is chosen")
+await shot("b2-empty-set")
+await page.keyboard.press("Enter")
+await settle(600)
+check((await stored(bar)).urls.length === 0, "Enter on the empty field adds nothing")
+
+await field.fill("notion")
+await settle(600)
+await shot("b3-add-list")
+await page.locator(".omni-focus [cmdk-item][data-value^='addto-']").first().click()
+await settle(800)
+check((await stored(bar)).urls.length === 1, "a page is added from the list")
+check(await focused(), "and the field stays for the next one")
+await field.fill("")
+await settle(500)
+await shot("b4-suggestions")
+
+// searching with a set chosen: the set above what is not in it
+await field.fill("documentation")
+await page.locator(".omni-focus [cmdk-item][data-value='search']").click()
+await page.waitForFunction(() => !document.querySelector("[data-busy=true]"), null, { timeout: 30000 })
+await settle(2200)
+check((await page.locator(".cv-label strong", { hasText: "Not in the set" }).count()) === 1, "what is not in the set sits under it")
+await shot("b5-split")
+const match = await page.evaluate(() => {
+  const s = window.__surface
+  for (const el of document.querySelectorAll(".card-add .ca-act[data-state=add]")) {
+    const b = el.getBoundingClientRect()
+    const card = el.closest(".card-add").getBoundingClientRect()
+    if (b.top > 60 && b.bottom < window.innerHeight - 80) return { x: card.left + card.width / 2, y: card.top + card.height / 3 }
+  }
+  return null
+})
+check(!!match, "a match offers Add")
+if (match) await page.mouse.click(match.x, match.y)
+await settle(1000)
+check((await stored(bar)).urls.length === 2, "a click on a match adds it")
+await page.getByRole("button", { name: `Leave ${bar}` }).click()
+await settle(1500)
+check((await chip().count()) === 0, "the chip leaves the set")
+
+// keep search results as a set
+await page.keyboard.press("/")
+await field.fill("documentation")
+await page.locator(".omni-focus [cmdk-item][data-value='search']").click()
+await page.waitForFunction(() => !document.querySelector("[data-busy=true]"), null, { timeout: 30000 })
+await settle(2200)
+await shot("b6-keep-button")
+await page.getByRole("button", { name: "Keep", exact: true }).click()
+await settle(700)
+await shot("b7-keep-rows")
+const known = (await api("GET", "/sets")).data.map((s) => s.id)
+await row("Save as a new set").click()
+await settle(2000)
+const kept = (await api("GET", "/sets")).data.find((s) => !known.includes(s.id))
+check(!!kept && kept.urls.length > 1, "the results are kept as a set")
+if (kept) made.push(kept.id)
+const name = page.getByRole("textbox", { name: "Name of the new set" })
+check((await name.count()) === 1, "its name is offered for change")
+await shot("b8-kept")
+await name.fill(PREFIX + "kept")
+await page.keyboard.press("Enter")
+await settle(800)
+check(!!(await stored(PREFIX + "kept")), "the new name is stored")
+await page.getByRole("button", { name: `Leave ${PREFIX}kept` }).click()
+await settle(1500)
+
+// a link pasted into a set joins it once it is captured
+const paste = PREFIX + "paste"
+made.push((await api("POST", "/sets", { name: paste })).id)
+await page.reload({ waitUntil: "load" })
+await page.waitForFunction(() => window.__surface && window.__surface.stats().cards > 0 && window.__surface.stats().pending === 0, null, { timeout: 30000 })
+await settle(1500)
+await page.keyboard.press("/")
+await field.fill(paste)
+await row(paste).click()
+await settle(1500)
+const link = `${site.url.href}p${Date.now()}`
+await page.evaluate((u) => navigator.clipboard.writeText(u), link)
+await page.mouse.move(600, 300)
+await page.keyboard.press("Control+V")
+await page.waitForSelector("[data-node^='job:']", { state: "attached", timeout: 10000 })
+await page.waitForFunction(() => !document.querySelector("[data-node^='job:']"), null, { timeout: 90000 })
+await settle(2000)
+const joined = (await stored(paste)).urls
+check(joined.length === 1 && joined[0].endsWith(new URL(link).pathname), `the captured page joined the set ${JSON.stringify(joined)}`)
+check((await chip().textContent())?.includes("1"), "and the chip counts it")
+await shot("b9-pasted")
+// the page captured for this check does not stay in the library
+for (const c of (await api("GET", "/captures")).data) if (c.url?.startsWith(site.url.href.replace(/\/$/, ""))) await api("DELETE", `/captures/${c.id}`)
+site.stop(true)
 
 await cleanUp()
 console.log("problems:", problems.length ? problems : "none")
