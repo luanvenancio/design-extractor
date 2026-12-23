@@ -91,8 +91,9 @@ export const COLOR_ALIASES: Readonly<Record<string, string>> = {
 
 export type ColorTerm = { readonly kind: "name"; readonly name: string } | { readonly kind: "hex"; readonly hex: string };
 
-/** A hex colour matches a palette colour closer than this (CIE76 delta-E; about 2.3 is just noticeable). */
-const HEX_MAX_DELTA_E = 18;
+/** A hex colour matches a palette colour closer than this (CIE76 delta-E; about 2.3 is just noticeable).
+ * A person picks a hex by eye or from another site, so "near" is meant: at 18 a common blue (#3b82f6) found nothing. */
+const HEX_MAX_DELTA_E = 30;
 const HEX_MIN_SHARE = 0.004;
 
 /**

@@ -1,5 +1,13 @@
 /* The search-and-add dock, at the bottom centre of the canvas. */
 
+/* The app's two curves and the timing of anything that rises out of the bar (search and import). */
+:root {
+  --motion-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --drawer-in: 180ms;
+  --drawer-out: 140ms;
+}
+
 @property --omni-angle {
   syntax: "<angle>";
   initial-value: 0deg;
@@ -109,19 +117,190 @@
   }
 }
 
-/* searching: the same light keeps travelling the edge until the results arrive */
-.omni-focus[data-busy="true"]::before {
-  opacity: 1;
-  animation: omni-turn 1.5s linear infinite;
+/* searching: a comet circles the edge, at one speed, until the results arrive */
+.omni-comet {
+  position: absolute;
+  inset: -1px;
+  z-index: 1;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  overflow: visible;
+  pointer-events: none;
 }
 
-@keyframes omni-turn {
+.omni-comet rect {
+  x: 0.75px;
+  y: 0.75px;
+  width: calc(100% - 1.5px);
+  height: calc(100% - 1.5px);
+  rx: 14px;
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.5px;
+  stroke-opacity: 0.055;
+  animation: omni-comet 2.2s linear infinite;
+}
+
+@keyframes omni-comet {
   to {
-    --omni-angle: 360deg;
+    stroke-dashoffset: -100;
   }
 }
 
+/* ---------- between the states ----------
+   One object, one curve: the bar widens while the list rises out of the field, and folds back
+   faster. Only after a pointer (data-motion); keys and typing change the bar at once. */
+.omni-drawer {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+/* anchored to the field, so the rows nearest it are the first to show */
+.omni-drawer > div {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+}
+
+/* At its final width from the first frame, and only revealed as the bar widens: rows that
+   re-wrapped on the way made the list jump. */
+.omni-drawer > div {
+  align-items: center;
+}
+
+.omni-drawer > div > * {
+  flex-shrink: 0;
+  width: var(--omni-list, 100%);
+}
+
+.omni-drawer[data-closing="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-ui][data-motion="true"] {
+  transition: width var(--drawer-in) var(--motion-drawer);
+}
+
+[data-ui][data-motion="true"] .omni-drawer {
+  transition:
+    grid-template-rows var(--drawer-in) var(--motion-drawer),
+    opacity 120ms ease-out;
+}
+
+[data-ui][data-motion="true"] .omni-drawer[data-closing="true"] {
+  transition-duration: var(--drawer-out), 100ms;
+}
+
+/* a word becoming a chip, a count arriving, a note or an import appearing: each marks a change
+   of state, takes no time from the typing and leaves the field usable throughout */
+.omni-chip {
+  transition:
+    opacity 125ms ease-out,
+    scale 125ms var(--motion-out);
+}
+
+.omni-swap {
+  transition: opacity 150ms ease-out;
+}
+
+/* a search with nothing to show rises out of the field exactly as the list does */
+.omni-note {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows var(--drawer-in) var(--motion-drawer),
+    opacity 120ms ease-out;
+}
+
+.omni-note > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.import {
+  transition:
+    opacity 180ms ease-out,
+    translate 180ms var(--motion-out);
+}
+
+@starting-style {
+  [data-ui][data-motion="true"] .omni-drawer {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .omni-chip {
+    opacity: 0;
+    scale: 0.95;
+  }
+
+  .omni-swap {
+    opacity: 0;
+  }
+
+  .omni-note {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+
+  .import {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+
+/* the open bar covers the first-run line under the canvas, which must not be read through it */
+body:has([data-slot="command-input"]:focus) .cv-hint {
+  visibility: hidden;
+}
+
+/* a press is felt: everything in the bar that can be clicked gives a little while held */
+.omni-press {
+  transition:
+    scale 120ms var(--motion-out),
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.omni-press:active {
+  scale: 0.97;
+  translate: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  /* a still, faint outline: "Searching…" in the field says the rest */
+  .omni-comet rect {
+    animation: none;
+    stroke-dasharray: none;
+    stroke-opacity: 0.05;
+  }
+
+  .omni-press:active {
+    scale: 1;
+  }
+
+  [data-ui][data-motion="true"] {
+    transition: none;
+  }
+
+  [data-ui][data-motion="true"] .omni-drawer {
+    transition: opacity 120ms ease-out;
+  }
+
+  .omni-note {
+    transition: opacity 120ms ease-out;
+  }
+
+  .omni-chip,
+  .import {
+    scale: 1 !important;
+    translate: none !important;
+  }
+
   .omni-focus,
   .omni-focus::before,
   .omni-field {

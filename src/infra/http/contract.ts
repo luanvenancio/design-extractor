@@ -46,6 +46,7 @@ class Captures extends HttpApiGroup.make("captures")
     HttpApiEndpoint.get("list", "/captures", { query: { all: optional, ids: optional }, success: out }),
     HttpApiEndpoint.post("create", "/captures", { payload: CaptureBody, success: out }),
     HttpApiEndpoint.get("search", "/search", { query: { q: optional, type: optional, status: optional, limit: optional }, success: out }),
+    HttpApiEndpoint.get("facets", "/facets", { success: out }),
     HttpApiEndpoint.get("sections", "/sections", { query: { q: optional, limit: optional }, success: out }),
     HttpApiEndpoint.get("section", "/captures/:id/sections/:n", { params: { ...id, n: Schema.String }, success: out }),
     HttpApiEndpoint.get("detail", "/captures/:id", { params: id, success: out }),
