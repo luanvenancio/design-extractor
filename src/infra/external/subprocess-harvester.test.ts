@@ -13,7 +13,7 @@ afterEach(async () => {
   for (const scope of open.splice(0)) await Effect.runPromise(Scope.close(scope, Exit.void));
 });
 
-const setup = async (deadlineMs?: number, layer = quiet) => {
+const setup = async (deadlineMs?: number, layer = quiet, linksDeadlineMs?: number) => {
   const workDir = mkdtempSync(path.join(tmpdir(), "runner-"));
   const scope = Scope.makeUnsafe();
   open.push(scope);
@@ -22,6 +22,7 @@ const setup = async (deadlineMs?: number, layer = quiet) => {
       workDir,
       command: ["node", path.join(import.meta.dir, "fixtures", "fake-runner.mjs")],
       ...(deadlineMs === undefined ? {} : { deadlineMs }),
+      ...(linksDeadlineMs === undefined ? {} : { linksDeadlineMs }),
     }).pipe(Scope.provide(scope), Effect.provide(BunServices.layer), Effect.provide(layer)),
   );
   const capture = (url: string) => Effect.runPromise(harvester.capture(url).pipe(Effect.provide(quiet)));
@@ -70,6 +71,34 @@ describe("subprocess harvester", () => {
     await until(() => started);
     await Effect.runPromise(Fiber.interrupt(fiber));
     await until(() => readdirSync(t.workDir).some((name) => name.startsWith("cancelled-")));
+  });
+
+  it("reads a page's menu links", async () => {
+    const t = await setup();
+    expect(await Effect.runPromise(t.harvester.links("https://ok.example"))).toEqual([{ href: "https://ok.example/about", text: "About" }]);
+  });
+
+  it("reads the links again in a new runner after a crash", async () => {
+    const t = await setup();
+    expect(await Effect.runPromise(t.harvester.links("https://crash-once.example"))).toEqual([{ href: "https://crash-once.example/about", text: "About" }]);
+  });
+
+  it("gives up reading links after 3 tries", async () => {
+    const t = await setup();
+    const error = await Effect.runPromise(Effect.flip(t.harvester.links("https://crash.example")));
+    expect([error._tag, error.url]).toEqual(["RunnerFailed", "https://crash.example"]);
+  });
+
+  it("gives a links visit its own, shorter deadline, tried once", async () => {
+    // far under the capture deadline, so the answer must come from the links deadline
+    const t = await setup(60_000, quiet, 200);
+    const started = performance.now();
+    const error = await Effect.runPromise(Effect.flip(t.harvester.links("https://hang.example")));
+    expect(error._tag).toBe("RunnerFailed");
+    expect(error.detail).toContain("200 ms");
+    // a page that hangs a runner is not tried in two more: that would outlast the request
+    expect(readdirSync(t.workDir).filter((name) => name.startsWith("hung-"))).toHaveLength(1);
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 
   it("closes the runner with its scope", async () => {

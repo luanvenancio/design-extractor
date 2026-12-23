@@ -41,6 +41,12 @@ describe("capture job store", () => {
     expect(run(store.claim(1))).toBeNull();
   });
 
+  it("counts a site's subdomains against the same limit", () => {
+    for (const u of ["https://acme.dev", "https://docs.acme.dev"]) run(store.add(u));
+    expect(run(store.claim(1))!.url).toBe("https://acme.dev");
+    expect(run(store.claim(1))).toBeNull();
+  });
+
   it("resumes after one unclean stop and fails after two", () => {
     run(store.add("https://a.example"));
     run(store.claim(1));

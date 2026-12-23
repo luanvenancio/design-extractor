@@ -4,7 +4,9 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Cause, Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { Env } from "@config/env";
 import type { IHarvester } from "@core/domain/ports";
+import type { PageLink } from "@core/domain/types";
 import type { AiError } from "@core/errors/domain";
+import type { HarvestError } from "@core/errors/harvest";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, Search, makeSearch } from "@app/usecases/search-library.usecase";
@@ -40,6 +42,8 @@ export interface Library {
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearch>;
   readonly derivedDir: string;
+  /** The menu links of a page, from a visit of its own outside the queue. Interrupting it cancels the visit. */
+  readonly findLinks: (url: string) => Effect.Effect<PageLink[], HarvestError>;
   /** Where logs, spans and metrics go; provide it to whatever runs outside the runtime. */
   readonly observability: Layer.Layer<never>;
   readonly shutdown: () => Promise<void>;
@@ -158,14 +162,15 @@ export const createLibrary = (
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(queueLayer, searchLayer).pipe(
       Layer.provide(modelsLayer),
-      Layer.provide(harvesterLayer),
+      // merged, not only provided: the visits that read a page's menu use it outside the queue
+      Layer.provideMerge(harvesterLayer),
       Layer.provideMerge(databaseLayer),
       Layer.provide(observability),
     ),
   );
-  const services = runtime.runSync(
+  const { harvester, ...services } = runtime.runSync(
     Effect.gen(function* () {
-      return { db: yield* Database, queue: yield* CaptureQueueService, search: yield* Search };
+      return { db: yield* Database, queue: yield* CaptureQueueService, search: yield* Search, harvester: yield* Harvester };
     }),
   );
 
@@ -174,6 +179,7 @@ export const createLibrary = (
     blobs,
     failures: createFailureRepository(services.db),
     derivedDir,
+    findLinks: (url) => harvester.links(url),
     observability,
     shutdown: () => runtime.dispose(),
   };

@@ -20,6 +20,12 @@ export type Capture = {
   scale: number
   /** how many captures this address has; the card shows the newest */
   versions: number
+  /** what the pages of one site are grouped by */
+  site: string
+  /** how many addresses of the site are stored, this one included */
+  pages: number
+  /** when this address was captured for the first time */
+  firstCapturedAt: number
   /** not the newest of its address: only a search brings these to the canvas */
   older?: true
 }
@@ -28,6 +34,7 @@ export type Failure = {
   kind: "failure"
   id: string
   url: string
+  site: string
   attemptedAt: number
   errorType: string
   reason: string
@@ -111,6 +118,27 @@ export const recapture = async (id: string) => {
   if (!res.ok) throw new Error(await failText(res))
 }
 
+// ---------- the other pages of a site ----------
+
+/** A site's saved pages (this one left out) and the pages its menu links to that could be captured. `"unread"`: its menu was never read. */
+export type SitePages = { links: "read" | "unread"; saved: { id: string; url: string; title: string }[]; candidates: { url: string; label: string }[] }
+
+export const fetchSitePages = async (id: string): Promise<SitePages> => {
+  const res = await fetch(`/api/captures/${id}/pages`)
+  if (!res.ok) throw new Error(await failText(res))
+  return (await res.json()) as SitePages
+}
+/** Visits the page once to read its menu ("Find pages"); saves no capture. */
+export const findSitePages = async (id: string): Promise<SitePages> => {
+  const failed = "Could not read the site's menu"
+  // the visit can be long; a dropped connection says no more than the library's own refusal would
+  const res = await fetch(`/api/captures/${id}/pages`, { method: "POST" }).catch(() => {
+    throw new Error(failed)
+  })
+  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || failed)
+  return (await res.json()) as SitePages
+}
+
 // ---------- history of an address ----------
 
 export type VersionChanges = {
@@ -162,7 +190,7 @@ export const removeFailure = async (id: string) => {
 
 export type JobState = "queued" | "running" | "done" | "failed" | "unchanged" | "cancelled"
 /** A capture being made. `done` and `failed` stay until the card has played its last moment. */
-export type Job = { id: string; url: string; state: JobState; captureId?: string; failureId?: string; capturedAt?: number }
+export type Job = { id: string; url: string; site: string; state: JobState; captureId?: string; failureId?: string; capturedAt?: number }
 
 export type ProgressMsg =
   | { type: "progress"; jobId: string; stage: "loading" | "extracting" | "screenshot" | "saving" | "reading" }
@@ -170,7 +198,7 @@ export type ProgressMsg =
   | { type: "progress"; jobId: string; stage: "scrolling"; y: number; pageHeight: number }
   | { type: "frame"; jobId: string; stage: "frame"; data: string }
 
-type JobMsg = { type: "job"; jobId: string; url: string; state: JobState; captureId?: string; failureId?: string; capturedAt?: number }
+type JobMsg = { type: "job"; jobId: string; url: string; site: string; state: JobState; captureId?: string; failureId?: string; capturedAt?: number }
 
 /** Widths the server makes card pictures at. Keep in step with CARD_WIDTHS in src/infra/image/screenshot.ts. */
 export const CARD_SIZES = [120, 240, 480, 960, 1280]
@@ -270,12 +298,12 @@ export function useLibrary() {
     // What it was doing is in the list, as a capture or as an "interrupted" failure.
     const syncJobs = () =>
       fetch("/api/jobs")
-        .then((r) => r.json() as Promise<{ data: { jobId: string; url: string; state: JobState }[] }>)
+        .then((r) => r.json() as Promise<{ data: { jobId: string; url: string; site: string; state: JobState }[] }>)
         .then(({ data }) => {
           if (!alive) return
           const known = new Set(data.map((j) => j.jobId))
           setJobs((all) => all.filter((j) => j.state === "done" || j.state === "failed" || known.has(j.id)))
-          data.forEach((j) => upsert({ id: j.jobId, url: j.url, state: j.state }))
+          data.forEach((j) => upsert({ id: j.jobId, url: j.url, site: j.site, state: j.state }))
           void refresh()
         })
         .catch(() => {})
@@ -291,7 +319,7 @@ export function useLibrary() {
           setJobs((all) => all.filter((j) => j.id !== msg.jobId))
           return soon()
         }
-        upsert({ id: msg.jobId, url: msg.url, state: msg.state, ...(msg.captureId ? { captureId: msg.captureId } : {}), ...(msg.failureId ? { failureId: msg.failureId } : {}), ...(msg.capturedAt ? { capturedAt: msg.capturedAt } : {}) })
+        upsert({ id: msg.jobId, url: msg.url, site: msg.site, state: msg.state, ...(msg.captureId ? { captureId: msg.captureId } : {}), ...(msg.failureId ? { failureId: msg.failureId } : {}), ...(msg.capturedAt ? { capturedAt: msg.capturedAt } : {}) })
         if (msg.state === "done" || msg.state === "failed") soon()
       }
       socket.onopen = () => {

@@ -62,6 +62,8 @@ flowchart TB
 - `bun run jobs [status|pause|resume|cancel [id]|limit <pages>|site-limit <n>]`, or `GET`/`PATCH /api/queue` and `DELETE /api/jobs[/:id]`.
 - A capture runner that crashes or goes silent is replaced and the capture tried again, 3 times in all.
 - A job is done once the capture is saved. Model results follow, one at a time.
+- Same site means the same registrable domain of the stored (normalised, after redirects) address: `docs.acme.dev` and `acme.dev` are one site, tenants of shared hosts (`a.github.io`, `*.vercel.app`) are not, and IP addresses and `localhost` go by host and port (`siteKey` in `src/core/logic/site.ts`, with `tldts`). The per-site limit uses the same rule.
+- Each visit reads the links in the page's header, navigation and footer and keeps them in `site_links`, one row per capture (no row: never read; captures from before it get one from "Find pages", `POST /api/captures/:id/pages`). `GET /api/captures/:id/pages` offers from them the same-site pages not saved, queued or seen (`seen_addresses`), filtered and ordered by `pageCandidates` in `src/core/logic/site-pages.ts`. They are derived data: `captures` is unchanged.
 
 ## Languages
 

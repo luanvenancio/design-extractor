@@ -85,6 +85,8 @@ type Card = {
   flag: string
   /** The count of versions of the address, drawn at the picture's top right; empty for a single version. */
   badge: string
+  /** the badge as drawn, so a changed count swaps only it */
+  badgeSprite: Sprite | null
   /** title and address, cut to fit once */
   fitted: [string, string] | null
   tbox: Container | null
@@ -201,7 +203,18 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.dirty = true
+  }
+
+  /** A site gained or lost a page: swap the badge alone, keeping the picture and the text. */
+  setBadge(id: string, badge: string) {
+    const c = this.cards.get(id)
+    if (!c || c.badge === badge) return
+    c.badge = badge
+    c.badgeSprite?.destroy()
+    c.badgeSprite = null
+    if (c.tbox && badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(badge, true)))
     this.dirty = true
   }
 
@@ -469,6 +482,7 @@ export class GpuPictures {
       c.text = c.textNext = null
       c.tbox?.destroy({ children: true })
       c.tbox = null
+      c.badgeSprite = null
       this.dirty = true
       return
     }
@@ -533,7 +547,7 @@ export class GpuPictures {
       c.tbox.position.copyFrom(c.box.position)
       this.textLayer.addChild(c.tbox)
       if (c.flag) c.tbox.addChild(this.flagSprite(c.flag))
-      if (c.badge) c.tbox.addChild(this.flagSprite(c.badge, true))
+      if (c.badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(c.badge, true)))
     }
     const layer = this.layerFrom(bitmap, scale, now)
     c.tbox.addChild(layer.sprite)
@@ -562,13 +576,16 @@ export class GpuPictures {
     }
   }
 
-  // "Partial" and "Blocked": one texture per word, shared by every card that carries it.
+  // "Partial", "Blocked" and "N pages": one texture per word and side, shared by every card that
+  // carries it. The one on the right also has the icon of two overlapping squares.
   private flagSprite(label: string, right = false) {
-    let f = this.flags.get(label)
+    const key = `${right ? "right" : "left"} ${label}`
+    let f = this.flags.get(key)
     if (!f) {
       const probe = new OffscreenCanvas(1, 1).getContext("2d", SOFTWARE)!
       probe.font = FLAG_FONT
-      const w = Math.ceil(probe.measureText(label).width) + 14
+      const icon = right ? 15 : 0
+      const w = Math.ceil(probe.measureText(label).width) + 14 + icon
       const h = 20.5
       const cv = new OffscreenCanvas(Math.ceil(w * FLAG_SCALE), Math.ceil(h * FLAG_SCALE))
       const ctx = cv.getContext("2d", SOFTWARE)!
@@ -580,9 +597,23 @@ export class GpuPictures {
       ctx.font = FLAG_FONT
       ctx.fillStyle = this.ink.text
       ctx.textBaseline = "alphabetic"
-      ctx.fillText(label, 7, 14.3)
+      ctx.fillText(label, 7 + icon, 14.3)
+      if (right) {
+        // 11 px: the front square, and the two edges of the one behind it that show
+        ctx.strokeStyle = this.ink.text
+        ctx.lineWidth = 1.2
+        ctx.lineJoin = "round"
+        ctx.lineCap = "round"
+        ctx.beginPath()
+        ctx.roundRect(7.6, 8.1, 7, 7, 1.5)
+        ctx.moveTo(10.4, 5.4)
+        ctx.lineTo(16, 5.4)
+        ctx.quadraticCurveTo(17.4, 5.4, 17.4, 6.8)
+        ctx.lineTo(17.4, 12.4)
+        ctx.stroke()
+      }
       const source = new ImageSource({ resource: cv.transferToImageBitmap(), autoGenerateMipmaps: true, scaleMode: "linear", mipmapFilter: "linear", alphaMode: "premultiplied-alpha" })
-      this.flags.set(label, (f = { texture: new Texture({ source }), w, h }))
+      this.flags.set(key, (f = { texture: new Texture({ source }), w, h }))
     }
     const sprite = new Sprite(f.texture)
     sprite.position.set(right ? CARD_W - 8 - f.w : 8, 8)

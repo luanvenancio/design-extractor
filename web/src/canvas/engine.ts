@@ -16,8 +16,9 @@
 //  - camera flights that any input cancels
 
 import { GpuPictures } from "./gpu"
+import type { Rect } from "./layout"
 
-export type Rect = { x: number; y: number; w: number; h: number }
+export type { Rect }
 
 type Node = {
   el: HTMLElement
@@ -268,7 +269,12 @@ export class Surface {
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
     this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score"))
     this.counterScale()
-    for (const n of this.nodes.values()) if (n.pic) n.keep = !!n.first || !!n.el.querySelector(".card-score")
+    for (const [id, n] of this.nodes) {
+      if (!n.pic) continue
+      n.keep = !!n.first || !!n.el.querySelector(".card-score")
+      // the card stays mounted when its site gains or loses a page: only the badge is redrawn
+      this.gpu.setBadge(id, n.el.querySelector(".card-pages")?.textContent ?? "")
+    }
     this.cull()
     // after the caller has placed the camera, so new cards ask for the right size straight away
     clearTimeout(this.detailTimer)
@@ -525,7 +531,7 @@ export class Surface {
     if (first) host.append(first)
     // the card's words are read once and drawn on the canvas; its element is not shown
     const words = (sel: string) => n.el.querySelector(sel)?.textContent ?? ""
-    this.gpu.add(id, { base: pic.base, sizes: pic.sizes, ratio: pic.ratio, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: "" })
+    this.gpu.add(id, { base: pic.base, sizes: pic.sizes, ratio: pic.ratio, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: words(".card-pages") })
     n.first = first
     n.keep = !!first
     return (n.pic = pic)
