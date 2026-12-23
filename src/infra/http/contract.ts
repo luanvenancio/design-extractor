@@ -18,6 +18,8 @@ export const StatusParam = Schema.Literals(STATUS_FILTERS);
 
 export const CaptureBody = Schema.Struct({
   urls: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_LINKS_PER_REQUEST)),
+  /** The set each saved page joins. */
+  set: Schema.optionalKey(Schema.String),
 });
 
 const Limit1to8 = Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 8 }));
@@ -31,6 +33,21 @@ export const QueueBody = Schema.Struct({
 /** Trimmed by the handler before the length is checked. */
 export const NoteBody = Schema.Struct({ note: Schema.String });
 export const MAX_NOTE_LENGTH = 2000;
+
+/** Names are trimmed by the handler before their length is checked. */
+export const MAX_SET_NAME = 120;
+export const MAX_SET_ADDRESSES = 2000;
+const Addresses = Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_SET_ADDRESSES));
+/** `id` and `createdAt` are given to bring a deleted set back, or to name one before the answer arrives. */
+export const SetBody = Schema.Struct({
+  name: Schema.String,
+  urls: Schema.optionalKey(Addresses),
+  id: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))),
+  createdAt: Schema.optionalKey(Schema.Number),
+});
+export const SetPatch = Schema.Struct({ name: Schema.optionalKey(Schema.String), archived: Schema.optionalKey(Schema.Boolean) });
+/** Changes, never the whole list, so a second open tab cannot overwrite them. */
+export const SetPagesBody = Schema.Struct({ add: Schema.optionalKey(Addresses), remove: Schema.optionalKey(Addresses) });
 
 /** A request whose shape the router itself cannot read (a repeated query key, say). */
 export class RequestShape extends HttpApiMiddleware.Service<RequestShape>()("design-extractor/RequestShape", {
@@ -75,4 +92,14 @@ class Jobs extends HttpApiGroup.make("jobs")
   )
   .middleware(RequestShape) {}
 
-export class Api extends HttpApi.make("design-extractor").add(Captures, Jobs).prefix("/api") {}
+class Sets extends HttpApiGroup.make("sets")
+  .add(
+    HttpApiEndpoint.get("listSets", "/sets", { success: out }),
+    HttpApiEndpoint.post("createSet", "/sets", { payload: SetBody, success: out }),
+    HttpApiEndpoint.patch("updateSet", "/sets/:id", { params: id, payload: SetPatch, success: out }),
+    HttpApiEndpoint.delete("deleteSet", "/sets/:id", { params: id, success: out }),
+    HttpApiEndpoint.put("setPages", "/sets/:id/pages", { params: id, payload: SetPagesBody, success: out }),
+  )
+  .middleware(RequestShape) {}
+
+export class Api extends HttpApi.make("design-extractor").add(Captures, Jobs, Sets).prefix("/api") {}

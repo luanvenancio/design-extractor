@@ -1,4 +1,4 @@
-/** The page-type groups, in the order the canvas shows them when grouped. */
+/** The kinds of card, and what each is called. */
 export const GROUPS: { key: string; label: string }[] = [
   { key: "capturing", label: "Capturing" },
   { key: "saas", label: "SaaS landing" },
