@@ -23,6 +23,7 @@ import { GROUPS } from "@/lib/groups"
 import { CARDS_UP_TO, useImport } from "@/lib/use-import"
 import { filterOptions, hasFilter, looksLikeUrl, parseLinks, queryLabel, samePage, type Filter } from "@/lib/omni"
 import { showTip } from "@/lib/tips"
+import { idle, isActive, isSearching, isSlow, searchReducer, shown, type SearchEvent, type SearchState } from "@/lib/search-machine"
 
 /** A capture being made, as a node on the canvas. Its id is `job:` + the job's. */
 type JobNode = { kind: "job"; id: string; job: Job }
@@ -30,6 +31,16 @@ type Node = Item | JobNode
 type Results = { q: string; hits: { id: string; score: number | null }[]; filter: Filter; /** by capture id: the part its card shows */ sections?: Map<string, SectionHit>; /** set when the group is "more like" a capture, not a search */ label?: string }
 /** Where a link the person added should land: before this card, in this column. */
 type Slot = { before: string | null; col?: number | undefined }
+
+/** What listeners set up once call: the latest version of each. */
+type Live = {
+  select: (id: string | null) => void
+  step: (dir: 1 | -1) => void
+  clearSearch: () => void
+  addLinks: (links: string[], at?: { x: number; y: number }) => Promise<boolean>
+  selected: string | null
+  searchActive: boolean
+}
 
 const jobNodeId = (jobId: string) => `job:${jobId}`
 // grouped, a capture in progress waits in its own group: its page type is not known yet
@@ -82,7 +93,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // written straight to the DOM: as React state it re-rendered every card on every zoom frame
   const zoomLabel = useRef<HTMLButtonElement>(null)
   const layoutRef = useRef<Layout | null>(null)
-  const live = useRef({ select: (_id: string | null) => {}, step: (_dir: 1 | -1) => {}, clearSearch: () => {}, addLinks: async (_links: string[], _at?: { x: number; y: number }) => false, selected: null as string | null, searchActive: false })
+  const live = useRef<Live>({ select: () => {}, step: () => {}, clearSearch: () => {}, addLinks: async () => false, selected: null, searchActive: false })
   const revealTimer = useRef(0)
   // a capture of an address that is already on the canvas plays on top of its card: job id -> that card
   const overs = useRef(new Map<string, Capture>())
@@ -138,15 +149,22 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   useEffect(() => {
     fetchFacets().then(setFacets, () => {})
   }, [items.length])
-  const [results, setResults] = useState<Results | null>(null)
-  const [searching, setSearching] = useState(false)
-  const [slowNote, setSlowNote] = useState(false)
+  const [search, setSearch] = useState<SearchState<Results>>(idle)
+  // the ref is ahead of the render: a request needs its number, and its answer needs to know it is late
+  const searchNow = useRef(search)
+  const send = (event: SearchEvent<Results>) => {
+    const before = searchNow.current
+    const after = searchReducer(before, event)
+    if (after !== before) setSearch((searchNow.current = after))
+    return { late: after === before, seq: after.seq }
+  }
+  const results = shown(search)
+  const searching = isSearching(search)
   // Older versions a search found: captures that are not the newest of their address, so not in `items`.
   // They live only in the results group, and are dropped when the search is cleared.
   const [extra, setExtra] = useState<Capture[]>([])
   const itemsRef = useRef(items)
   itemsRef.current = items
-  const searchSeq = useRef(0)
   const searchTimer = useRef(0)
   const camBefore = useRef<ReturnType<Surface["snapshot"]> | null>(null)
   const flyToResults = useRef(false)
@@ -302,7 +320,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const s = new Surface(viewportRef.current!, worldRef.current!)
     engine.current = s
     // for the benchmarks and for inspection; nothing in the app reads it
-    ;(window as unknown as { __surface?: Surface }).__surface = s
+    Object.assign(window, { __surface: s })
     s.onNodeClick = (id) => live.current.select(id)
     s.onCamera = () => {
       const label = `${Math.round(s.cam.z * 100)}%`
@@ -384,13 +402,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   const clearSearch = () => {
     window.clearTimeout(searchTimer.current)
-    searchSeq.current++
+    send({ type: "clear" })
     setText("")
     setFilter({})
-    setResults(null)
     setExtra([])
-    setSearching(false)
-    setSlowNote(false)
     if (camBefore.current) engine.current?.restore(camBefore.current)
     camBefore.current = null
   }
@@ -403,12 +418,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setFilter(f)
     camBefore.current ??= engine.current?.snapshot() ?? null
     ;(document.activeElement as HTMLElement | null)?.blur()
-    const mine = ++searchSeq.current
-    setSearching(true)
-    setSlowNote(false)
-    setResults(null)
+    const { seq } = send({ type: "search" })
     // words may wait for a language model to load on the first search; a filter on its own does not
-    if (q.trim()) searchTimer.current = window.setTimeout(() => mine === searchSeq.current && setSlowNote(true), 2500)
+    if (q.trim()) searchTimer.current = window.setTimeout(() => send({ type: "slow", seq }), 2500)
     findHits(q.trim(), f).then(
       async (siteHits) => {
         // a site with a part that answers the words comes first and shows that part; without one it is as before
@@ -423,19 +435,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         // a hit can be an older version of an address: its card comes with the results
         const known = new Set(itemsRef.current.map((it) => it.id))
         const older = await fetchCapturesById(hits.map((h) => h.id).filter((id) => !known.has(id))).catch(() => [])
-        if (mine !== searchSeq.current) return
+        if (send({ type: "found", seq, results: { q: q.trim(), hits, filter: f, sections } }).late) return
         window.clearTimeout(searchTimer.current)
         flyToResults.current = hits.length > 0
         setExtra(older)
-        setResults({ q: q.trim(), hits, filter: f, sections })
-        setSearching(false)
-        setSlowNote(false)
       },
       () => {
-        if (mine !== searchSeq.current) return
-        window.clearTimeout(searchTimer.current)
-        setSearching(false)
-        setSlowNote(false)
+        if (send({ type: "failed", seq }).late) return
         toast("The search did not work. Is the server running?")
         clearSearch()
       }
@@ -461,20 +467,24 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setText("")
     setFilter({})
     const before = camBefore.current ?? engine.current?.snapshot() ?? null
-    const mine = ++searchSeq.current
+    const { seq } = send({ type: "similar" })
+    // nothing to show for it: if no search was on screen either, its camera is not one to go back to
+    const nothing = (say: string) => {
+      if (send({ type: "similarNothing", seq }).late) return
+      if (searchNow.current.at === "idle") camBefore.current = null
+      toast(say)
+    }
     fetchSimilar(id).then(
       async (hits) => {
         const known = new Set(itemsRef.current.map((it) => it.id))
         const older = await fetchCapturesById(hits.map((h) => h.id).filter((i) => !known.has(i))).catch(() => [])
-        if (mine !== searchSeq.current) return
-        if (!hits.length) return void toast(`Nothing saved looks like ${name}`)
+        if (!hits.length) return nothing(`Nothing saved looks like ${name}`)
+        if (send({ type: "similarFound", seq, results: { q: "", hits, filter: {}, label: `Like ${name}` } }).late) return
         camBefore.current = before
         flyToResults.current = true
-        setSearching(false)
         setExtra(older)
-        setResults({ q: "", hits, filter: {}, label: `Like ${name}` })
       },
-      () => toast("Could not look for similar sites. Is the server running?")
+      () => nothing("Could not look for similar sites. Is the server running?")
     )
   }
 
@@ -553,7 +563,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       if (t) engine.current!.flyTo(t)
     })
   }
-  live.current = { select, step, clearSearch, addLinks, selected, searchActive: !!results || searching }
+  live.current = { select, step, clearSearch, addLinks, selected, searchActive: isActive(search) }
   const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
   // the panel reads the site's other pages again when its saved captures or open jobs change;
   // every job, a large import's included, which has no cards but still takes the addresses it holds
@@ -659,7 +669,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
           text={text}
           filter={filter}
-          status={{ searching, active: !!results || searching, q: searching ? text.trim() : (results?.q ?? ""), count: resultIds.length, slow: slowNote }}
+          status={{ searching, active: isActive(search), q: searching ? text.trim() : (results?.q ?? ""), count: resultIds.length, slow: isSlow(search) }}
           jump={jumpItems}
           options={filterOptions(items)}
           grouped={grouped}
@@ -674,8 +684,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           onJump={jumpTo}
           onCommand={(key) => {
             const s = engine.current
-            if (key === "fit") layoutRef.current && s?.flyTo(layoutRef.current.bounds)
-            else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
+            if (key === "fit") {
+              if (layoutRef.current) s?.flyTo(layoutRef.current.bounds)
+            } else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
             else if (key === "group") setGrouped((g) => !g)
             else if (key === "clear") clearSearch()
           }}

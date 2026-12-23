@@ -9,9 +9,11 @@
     "import": "bun src/cli/import-bookmarks.ts",
     "backup": "bun src/cli/backup.ts",
     "jobs": "bun src/cli/jobs.ts",
-    "test": "bun test"
+    "test": "bun test",
+    "test:mutation": "stryker run"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "^10.2.0",
     "@types/bun": "1.3.5",
     "@typescript-eslint/eslint-plugin": "^8.59.0"
   },
