@@ -316,6 +316,22 @@ await shot("b9-pasted")
 for (const c of (await api("GET", "/captures")).data) if (c.url?.startsWith(site.url.href.replace(/\/$/, ""))) await api("DELETE", `/captures/${c.id}`)
 site.stop(true)
 
+// the list opens on the row nearest the field, however much it holds above
+// enough sets to take the list past its height
+for (let i = 0; i < 8; i++) made.push((await api("POST", "/sets", { name: `${PREFIX}a set with a long name, number ${i}`, urls: [captures[0].url] })).id)
+await page.reload({ waitUntil: "load" })
+await page.waitForFunction(() => window.__surface && window.__surface.stats().cards > 0, null, { timeout: 30000 })
+await settle(1500)
+await page.keyboard.press("/")
+await settle(900)
+const cut = await page.evaluate(() => {
+  const list = document.querySelector("[cmdk-list]"), row = list.querySelector("[cmdk-item][data-selected=true]")
+  return Math.round(row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom)
+})
+check(await page.evaluate(() => { const l = document.querySelector("[cmdk-list]"); return l.scrollHeight > l.clientHeight }), "the list is longer than it shows")
+check(cut <= 1, `the row Enter takes is in view (${cut} px past the list)`)
+await shot("b10-tall-list")
+
 await cleanUp()
 console.log("problems:", problems.length ? problems : "none")
 await browser.close()
