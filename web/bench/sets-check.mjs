@@ -96,6 +96,104 @@ await settle(800)
 check((await stored(PREFIX + "renamed"))?.archived === false, "Restore is stored")
 await shot("s8-restored")
 
+// ---------- adding from a card ----------
+const atlas = PREFIX + "atlas2"
+made.push((await api("POST", "/sets", { name: atlas, urls: [captures[0].url] })).id)
+await page.reload({ waitUntil: "load" })
+await page.waitForFunction(() => window.__surface && window.__surface.stats().cards > 0 && window.__surface.stats().pending === 0, null, { timeout: 30000 })
+await settle(1500)
+const [one, two] = [captures[1], captures[2]]
+// the middle of a card's picture, on the screen, after flying to it
+const goTo = async (id, zoom = 1) => {
+  await page.evaluate(([i, z]) => window.__surface.flyTo(window.__surface.targetOf(i), z), [id, zoom])
+  await settle(1500)
+}
+const middle = (id) => page.evaluate((i) => { const s = window.__surface, t = s.targetOf(i); return { x: (t.x + t.w / 2) * s.cam.z + s.cam.x, y: (t.y + 60) * s.cam.z + s.cam.y } }, id)
+const hover = async (id) => {
+  const p = await middle(id)
+  await page.mouse.move(p.x - 3, p.y)
+  await page.mouse.move(p.x, p.y)
+  await settle(500)
+}
+const has = async (url) => (await stored(atlas)).urls.includes(url)
+
+await goTo(one.id)
+await hover(one.id)
+await shot("a1-add-pill")
+await page.locator(".card-add .ca-act").click()
+await page.locator("[data-set-picker]").waitFor()
+await settle(600)
+await shot("a2-picker")
+await page.locator("[data-set-picker] [cmdk-item]", { hasText: atlas }).click()
+await page.keyboard.press("Escape")
+await settle(800)
+check(await has(one.url), "a card's Add puts the page in the picked set")
+
+await goTo(two.id)
+await hover(two.id)
+await page.locator(`.card-add[data-follow="${two.id}"] .ca-act`).click()
+await settle(600)
+check(await has(two.url), "with a set chosen, one press adds")
+await shot("a3-added")
+await page.mouse.move(40, 300)
+await settle(400)
+await hover(two.id)
+await shot("a4-remove-on-hover")
+await page.locator(`.card-add[data-follow="${two.id}"] .ca-act`).hover()
+await settle(400)
+await shot("a5-remove")
+await page.locator(`.card-add[data-follow="${two.id}"] .ca-act`).click()
+await settle(600)
+check(!(await has(two.url)), "Remove takes it out")
+await page.getByRole("button", { name: "Undo" }).first().click()
+await settle(600)
+check(await has(two.url), "Undo puts it back")
+
+// the bar stays on its card while the canvas zooms under it
+await hover(two.id)
+await page.keyboard.down("Control")
+for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -10)
+await page.keyboard.up("Control")
+await settle(1200)
+const off = await page.evaluate((id) => {
+  const s = window.__surface, t = s.targetOf(id), el = document.querySelector(`.card-add[data-follow="${id}"]`)
+  if (!el) return null
+  const b = el.getBoundingClientRect(), c = document.querySelector(".cv").getBoundingClientRect()
+  return { x: Math.abs(b.left - c.left - (t.x * s.cam.z + s.cam.x)), y: Math.abs(b.top - c.top - (t.y * s.cam.z + s.cam.y)), zoom: s.cam.z, scale: window.visualViewport.scale }
+}, two.id)
+check(!!off && off.x <= 2 && off.y <= 2 && off.zoom > 1.2 && off.scale === 1, `Ctrl+wheel over the bar zooms the canvas and the bar stays on its card ${JSON.stringify(off)}`)
+await shot("a6-zoomed")
+
+// selection: Shift+click two cards, then the picker
+await page.keyboard.press("f")
+await settle(1800)
+await page.keyboard.down("Shift")
+for (const c of [captures[3], captures[4]]) {
+  const p = await middle(c.id)
+  await page.mouse.click(p.x, p.y)
+}
+await page.keyboard.up("Shift")
+await settle(500)
+await shot("a7-selected")
+check((await page.getByText("2 selected").count()) === 1, "Shift+click selects")
+await page.keyboard.press("s")
+await page.locator("[data-set-picker] [cmdk-item]", { hasText: atlas }).click()
+await page.keyboard.press("Escape")
+await settle(600)
+check((await has(captures[3].url)) && (await has(captures[4].url)), "S adds the selection")
+await page.keyboard.press("Escape")
+await settle(400)
+check((await page.getByText("2 selected").count()) === 0, "Escape clears the selection")
+
+// the details panel lists the sets of its capture
+await goTo(two.id)
+const at = await middle(two.id)
+await page.mouse.click(at.x, at.y)
+await settle(1500)
+await shot("a8-panel")
+check((await page.locator("[data-panel-sets]", { hasText: atlas }).count()) === 1, "the details name the set")
+await page.keyboard.press("Escape")
+
 await cleanUp()
 console.log("problems:", problems.length ? problems : "none")
 await browser.close()

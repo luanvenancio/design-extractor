@@ -9,3 +9,50 @@
 .set-title-actions { display: inline-flex; align-items: center; align-self: center; gap: 6px; margin-left: auto; padding-left: 12px; pointer-events: auto; }
 /* as wide as the group on screen; never narrower than what it holds */
 .set-wide > div { width: calc(100% / clamp(1, calc(0.85 / var(--z, 1)), 9)); min-width: max-content; }
+.set-lasso { position: absolute; pointer-events: none; border: 1px solid var(--ring); background: rgba(122, 162, 224, 0.1); z-index: 20; }
+/* Add, added and remove on a card. The frame is in screen pixels, placed by the canvas every frame. */
+.card-add { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; container-type: inline-size; }
+/* out to the picture's edge: a gap, even of a pixel, reads as a white border on a light page */
+.ca-shade { position: absolute; inset: 0; translate: 0 calc(-1 * var(--lift, 0px)); border-radius: inherit; background: linear-gradient(to top, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.32) 20px, rgba(0, 0, 0, 0.12) 40px, transparent 60px); animation: ca-fade 160ms ease-out; }
+.ca-row { position: absolute; inset: auto 8px calc(8px + var(--lift, 0px)) 8px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+/* each control grows from the corner it sits in: in fast, out faster */
+.ca-row button { animation: ca-rise 180ms cubic-bezier(0.23, 1, 0.32, 1) backwards; transform-origin: 100% 100%; }
+.ca-row .ca-set { transform-origin: 0 100%; }
+.card-add > div { transition: opacity 110ms ease-out; }
+.card-add[data-leaving] > div { opacity: 0; }
+.card-add[data-leaving] button { pointer-events: none; }
+@keyframes ca-fade { from { opacity: 0; } }
+@keyframes ca-rise { from { opacity: 0; scale: 0.92; translate: 0 5px; } }
+/* the answer takes the question's place; "Remove" waits under "Added" for the pointer */
+.ca-act { display: grid !important; }
+.ca-face { grid-area: 1 / 1; display: flex; align-items: center; justify-content: center; gap: 4px; transition: opacity 120ms ease-out, filter 120ms ease-out; animation: ca-face 200ms cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes ca-face { from { opacity: 0; scale: 0.8; filter: blur(2px); } }
+.ca-face.ca-undo { animation: none; opacity: 0; filter: blur(2px); }
+.ca-act[data-state="added"]:not([data-fresh]):hover .ca-face { opacity: 0; filter: blur(2px); }
+.ca-act[data-state="added"]:not([data-fresh]):hover .ca-face.ca-undo { opacity: 1; filter: none; }
+.ca-row button { display: flex; align-items: center; gap: 4px; height: 26px; border: 0; white-space: nowrap; cursor: pointer; font-size: 11px; font-weight: 600; pointer-events: auto; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1), background-color 120ms ease-out; }
+.ca-row button:active { transform: scale(0.95); transition-duration: 80ms; }
+.ca-row svg { width: 13px; height: 13px; flex: none; }
+.ca-set { flex: 1; min-width: 0; padding: 0 4px; border-radius: 6px; background: transparent; color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+.ca-set span { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.ca-set:hover { background: rgba(255, 255, 255, 0.16); }
+.ca-act { flex: none; padding: 0 10px 0 8px; border-radius: 999px; background: #fff; color: #111; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+.ca-act:hover { background: #e4e4e4; }
+.ca-act[data-bare="true"] { width: 26px; padding: 0; justify-content: center; }
+/* already in: quiet, so only what can still be done stands out */
+.ca-act[data-state="added"] { background: rgba(20, 20, 20, 0.82); color: #fff; }
+.ca-act[data-state="added"] svg { color: var(--ring); }
+@media (prefers-reduced-motion: reduce) { .ca-shade, .ca-row button, .ca-face { animation: none; } .ca-row button, .ca-face, .card-add > div { transition: none; } }
+/* the set's name: its hover is as wide as the name and its chevron, not the whole row */
+.ca-row .ca-set { flex: 0 1 auto; margin-right: auto; padding: 0 6px; }
+/* what fits, by the width the card has on screen right now */
+@container (max-width: 170px) {
+  .ca-row .ca-set { flex: none; width: 26px; justify-content: center; padding: 0; border-radius: 999px; background: rgba(20, 20, 20, 0.82); text-shadow: none; }
+  .ca-set span { display: none; }
+}
+@container (max-width: 112px) { .ca-row .ca-set { display: none; } }
+@container (max-width: 96px) {
+  .ca-row .ca-act { width: 26px; padding: 0; justify-content: center; }
+  .ca-face > span { display: none; }
+}
+@container (max-width: 40px) { .ca-row, .ca-shade { display: none; } }
