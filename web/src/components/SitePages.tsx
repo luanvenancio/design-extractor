@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { Grouped, Pictures, useVariant } from "@/variants/site-pages"
 import { fetchSitePages, findSitePages, type Capture, type SitePages as Pages } from "@/lib/api"
 
 const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -32,6 +33,7 @@ export function SitePages({ item, refreshKey, onOpen, onAdd, wrap }: { item: Cap
   const root = useRef<HTMLDivElement>(null)
   const opening = useRef<string | null>(null)
   const itemId = useRef(item.id)
+  const { variant, picker } = useVariant()
 
   useEffect(() => {
     itemId.current = item.id
@@ -104,10 +106,15 @@ export function SitePages({ item, refreshKey, onOpen, onAdd, wrap }: { item: Cap
     onOpen(id)
   }
   const n = ticked.size
+  const setMany = (urls: string[], on: boolean) => setTicked((t) => new Set(on ? [...t, ...urls] : [...t].filter((u) => !urls.includes(u))))
+  const Body = variant === "grouped" ? Grouped : variant === "pictures" ? Pictures : null
 
   return wrap(
     <div ref={root} aria-busy={stale || undefined} inert={stale} className="flex flex-col gap-3">
-      {shown.saved.length > 0 && (
+      {picker}
+      {Body && <Body shown={shown} from={from} ticked={ticked} toggle={toggle} setMany={setMany} open={open} capture={() => void capture()} onAdd={onAdd} pathOf={pathOf} />}
+
+      {!Body && shown.saved.length > 0 && (
         <ul className="-mx-1 flex flex-col">
           {shown.saved.map((p) => (
             <li key={p.id}>
@@ -129,7 +136,7 @@ export function SitePages({ item, refreshKey, onOpen, onAdd, wrap }: { item: Cap
         </div>
       )}
 
-      {shown.links === "read" && shown.candidates.length > 0 && (
+      {!Body && shown.links === "read" && shown.candidates.length > 0 && (
         <div>
           <ul className="-mx-1 flex flex-col">
             {shown.candidates.map((c) => (
