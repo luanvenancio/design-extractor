@@ -24,8 +24,11 @@
 // What stays in DOM, above this canvas: cards that are being captured, failed cards, added
 // images and videos, group labels and match scores. The Surface keeps the two in step.
 import { Container, Graphics, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
+import { toast } from "sonner"
 
 const FADE_MS = 140
+/** A picture that did not load is asked for again after 1, 2, 4, 8 and 16 seconds, then left alone. */
+const PICTURE_TRIES = 5
 // Handing a picture's pixels to the GPU costs about 5 ms per million (measured), taken from
 // the time the GPU has for drawing frames. So uploads are metered by the clock, not by the
 // frame: this many pixels per second, whatever the frame rate, a strip at a time.
@@ -77,6 +80,8 @@ type Card = {
   /** the picture for the current zoom, and the one fading in over it */
   detail: Layer | null
   next: Layer | null
+  /** the pictures of what the card showed before, kept until the new one covers them */
+  stale: Layer[]
   want: number
   /** widths being fetched: width → request */
   loads: Map<number, number>
@@ -122,6 +127,8 @@ export class GpuPictures {
   private cards = new Map<string, Card>()
   private worker = new Worker(new URL("./picture-worker.ts", import.meta.url), { type: "module" })
   private requests = new Map<number, { id: string; size: number }>()
+  /** failed loads in a row, by card */
+  private failed = new Map<string, number>()
   private arrived: Arrival[] = []
   private uploadAllowance = UPLOAD_BURST
   private textAllowance = TEXT_BURST_MS
@@ -159,6 +166,16 @@ export class GpuPictures {
   }
 
   private async init() {
+    try {
+      await this.start()
+    } catch (e) {
+      console.error(e)
+      // without this the canvas is just empty: the cards' elements are hidden, waiting to be drawn
+      toast("This browser could not draw the canvas. Turn on hardware acceleration (WebGL) and reload.", { id: "no-webgl", duration: Infinity })
+    }
+  }
+
+  private async start() {
     sharpenSampling()
     const renderer = await autoDetectRenderer({
       preference: "webgl",
@@ -173,10 +190,17 @@ export class GpuPictures {
       gcActive: false,
     })
     if (this.dead) return renderer.destroy(true)
+    // PixiJS falls back to a 2D renderer, which cannot take the uploads this canvas makes
+    if (!("gl" in renderer)) {
+      renderer.destroy(true)
+      throw new Error("No WebGL")
+    }
     this.renderer = renderer
     const canvas = renderer.canvas as HTMLCanvasElement
     canvas.className = "cv-gpu"
     this.viewport.prepend(canvas)
+    // after PixiJS's own listener, and a turn later, so its context is ready again
+    canvas.addEventListener("webglcontextrestored", () => setTimeout(() => !this.dead && this.restore()))
     this.dirty = true
     this.wake()
   }
@@ -203,8 +227,38 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
+  }
+
+  /** The card now shows something else: the old picture stays until the new one has faded in over it. */
+  update(id: string, info: CardInfo) {
+    const c = this.cards.get(id)
+    if (!c) return
+    if (info.base !== c.base) {
+      for (const key of c.loads.values()) this.cancel(key)
+      c.loads.clear()
+      c.stale.push(...[c.bottom, c.detail, c.next].filter((l): l is Layer => !!l))
+      c.bottom = c.detail = c.next = null
+      c.want = 0
+      this.fading.delete(id)
+    }
+    Object.assign(c, { base: info.base, sizes: info.sizes, ratio: info.ratio, title: info.title, sub: info.sub, flag: info.flag })
+    for (const l of [...c.stale, c.bottom, c.detail, c.next]) l?.sprite.setSize(c.w, c.w * c.ratio)
+    // the words are drawn again when the Surface next asks for them
+    this.dropText(c)
+    c.fitted = null
+    this.dirty = true
+  }
+
+  private dropText(c: Card) {
+    this.drop(c.text)
+    this.drop(c.textNext)
+    c.text = c.textNext = null
+    c.tbox?.destroy({ children: true })
+    c.tbox = null
+    c.badgeSprite = null
+    c.textWant = 0
   }
 
   /** A site gained or lost a page: swap the badge alone, keeping the picture and the text. */
@@ -222,10 +276,11 @@ export class GpuPictures {
     const c = this.cards.get(id)
     if (!c) return
     for (const key of c.loads.values()) this.cancel(key)
-    for (const l of [c.bottom, c.detail, c.next, c.text, c.textNext]) this.drop(l)
+    for (const l of [c.bottom, c.detail, c.next, c.text, c.textNext, ...c.stale]) this.drop(l)
     c.box.destroy()
     c.tbox?.destroy({ children: true })
     this.cards.delete(id)
+    this.failed.delete(id)
     this.fading.delete(id)
     this.dirty = true
   }
@@ -333,9 +388,39 @@ export class GpuPictures {
     if (!req || !c || !m.strips) {
       m.strips?.forEach((b) => b.close())
       if (req && c && c.loads.get(req.size) === m.key) c.loads.delete(req.size)
+      if (req && c && m.error) this.retry(req.id, c)
       return
     }
+    this.failed.delete(req.id)
     this.arrived.push({ id: req.id, size: req.size, key: m.key, width: m.width!, height: m.height!, strips: m.strips, done: 0, y: 0, source: null })
+    this.wake()
+  }
+
+  private retry(id: string, c: Card) {
+    const tries = (this.failed.get(id) ?? 0) + 1
+    this.failed.set(id, tries)
+    if (tries > PICTURE_TRIES) return
+    setTimeout(() => !this.dead && this.cards.get(id) === c && this.want(id, c.want), 1000 * 2 ** (tries - 1))
+  }
+
+  // A lost graphics context takes every texture with it, and one uploaded in strips has nothing
+  // to be made again from. So everything is let go and asked for as if the cards were new.
+  private restore() {
+    this.arrived.splice(0).forEach((a) => this.abandon(a))
+    for (const [id, c] of this.cards) {
+      for (const key of c.loads.values()) this.cancel(key)
+      c.loads.clear()
+      for (const l of [c.bottom, c.detail, c.next, ...c.stale.splice(0)]) this.drop(l)
+      c.bottom = c.detail = c.next = null
+      this.fading.delete(id)
+      const words = c.textWant
+      this.dropText(c)
+      c.textQueued = false
+      this.want(id, c.want || c.sizes[0])
+      if (words) this.text(id, words)
+    }
+    this.textQueue = [...new Set(this.textQueue)]
+    this.dirty = true
     this.wake()
   }
 
@@ -410,7 +495,7 @@ export class GpuPictures {
       layer.sprite.setSize(c.w, c.w * c.ratio)
       if (isBottom) {
         c.bottom = layer
-        c.box.addChildAt(layer.sprite, 0)
+        c.box.addChildAt(layer.sprite, c.stale.length)
         // under a picture that is already there, it has nothing to fade in from
         if (c.detail || this.still) layer.from = 0
       } else if (a.size > top) {
@@ -442,6 +527,7 @@ export class GpuPictures {
 
   // A card has stopped changing: promote what faded in, let go of what it covered.
   private settle(id: string, c: Card) {
+    if ([c.bottom, c.detail, c.next].some((l) => l && l.from === 0)) c.stale.splice(0).forEach((l) => this.drop(l))
     if (c.next && c.next.from === 0) {
       this.drop(c.detail)
       c.detail = c.next
@@ -477,12 +563,7 @@ export class GpuPictures {
     if (!c || c.textWant === scale) return
     c.textWant = scale
     if (!scale) {
-      this.drop(c.text)
-      this.drop(c.textNext)
-      c.text = c.textNext = null
-      c.tbox?.destroy({ children: true })
-      c.tbox = null
-      c.badgeSprite = null
+      this.dropText(c)
       this.dirty = true
       return
     }

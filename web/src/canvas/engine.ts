@@ -9,13 +9,15 @@
 // renderer was compared against this one and dropped: it topped out well under the refresh
 // rate of a fast display at a few hundred cards.)
 //
+// With "reduce motion" set, everything goes straight to where it is headed.
+//
 // The "native" feel lives here:
 //  - springs for every node, interruptible at any moment (retargeting keeps velocity)
 //  - momentum when a pan is released
 //  - zoom eased toward a target and anchored to the pointer
 //  - camera flights that any input cancels
 
-import { GpuPictures } from "./gpu"
+import { GpuPictures, type CardInfo } from "./gpu"
 import type { Rect } from "./layout"
 
 export type { Rect }
@@ -40,7 +42,7 @@ type Node = {
 // A card's picture, owned by the surface. The card only declares where its image lives and
 // which widths exist; the surface decides which width is on screen. (In a GPU renderer this
 // is the texture and its mip level.)
-type Picture = { host: HTMLElement; base: string; sizes: number[]; ratio: number; want: number; text: number }
+type Picture = { host: HTMLElement; base: string; sizes: number[]; ratio: number; want: number; text: number; /** what the card says and shows, to notice a change */ key: string }
 
 // GPU only. A larger picture is asked for when the one on screen still has this much to
 // spare, so it is there before the difference could be seen.
@@ -52,6 +54,10 @@ const TEXT_SCALES = [1, 1.25, 1.6, 2, 2.5, 3.2, 4, 4.5]
 const TEXT_HEADROOM = 1.1
 
 const CULL_PER_FRAME = 6
+/** How fast a camera flight closes on its target, per second. */
+const FLY_RATE = 6.5
+/** Stepping with the arrow keys is repeated, so its pan gets there much sooner. */
+export const STEP_RATE = 18
 const INERTIA_DECAY = 4.4
 const STIFFNESS = 210
 const DAMPING = 27 // just under critical: settles fast with a hint of life
@@ -82,7 +88,8 @@ export class Surface {
   private spawns = new Map<string, { x: number; y: number }>()
   private raf = 0
   private last = 0
-  private fly: { cx: number; cy: number; lz: number } | null = null
+  private fly: { cx: number; cy: number; lz: number; rate?: number } | null = null
+  private readonly reduced = matchMedia("(prefers-reduced-motion: reduce)")
   private zoom: { target: number; sx: number; sy: number } | null = null
   private inertia: { vx: number; vy: number } | null = null
   private drag: { sx: number; sy: number; cx: number; cy: number; moved: boolean; id: number; lx: number; ly: number; lt: number; vx: number; vy: number } | null = null
@@ -193,7 +200,7 @@ export class Surface {
         if (id) this.onNodeClick?.(id)
       }
       if (!d?.moved) return
-      if (performance.now() - d.lt < 60 && Math.hypot(d.vx, d.vy) > 120) {
+      if (performance.now() - d.lt < 60 && Math.hypot(d.vx, d.vy) > 120 && !this.reduced.matches) {
         this.inertia = { vx: d.vx, vy: d.vy }
         this.wake()
       }
@@ -266,6 +273,7 @@ export class Surface {
   sync(els: Map<string, HTMLElement>) {
     for (const [id, n] of this.nodes) if (els.get(id) !== n.el) this.forget(id)
     for (const [id, el] of els) this.attach(id, el)
+    for (const [id, n] of this.nodes) this.refresh(id, n)
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
     this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score"))
     this.counterScale()
@@ -405,14 +413,14 @@ export class Surface {
   }
 
   /** Pan just enough to bring a node into view. Returns false if it already was. */
-  reveal(id: string) {
+  reveal(id: string, rate?: number) {
     const t = this.targets.get(id)
     if (!t) return false
     const mx = (t.x + t.w / 2) * this.cam.z + this.cam.x
     const my = (t.y + t.h / 2) * this.cam.z + this.cam.y
     if (mx > 70 && my > 90 && mx < this.vw - 70 && my < this.vh - 70) return false
     this.inertia = null
-    this.fly = { cx: t.x + t.w / 2, cy: t.y + t.h / 2, lz: Math.log(this.cam.z) }
+    this.fly = { cx: t.x + t.w / 2, cy: t.y + t.h / 2, lz: Math.log(this.cam.z), ...(rate ? { rate } : {}) }
     this.wake()
     return true
   }
@@ -525,16 +533,36 @@ export class Surface {
     if (n.pic !== undefined) return n.pic
     const host = n.el.querySelector<HTMLElement>("[data-base]")
     if (!host) return (n.pic = null)
-    const pic: Picture = { host, base: host.dataset.base!, sizes: host.dataset.sizes!.split(",").map(Number), ratio: Number(host.dataset.ratio) || 1, want: 0, text: 0 }
+    const { info, key } = this.read(n, host)
+    const pic: Picture = { host, base: info.base, sizes: info.sizes, ratio: info.ratio, want: 0, text: 0, key }
     // a picture the page already holds (the capture that just finished here): no empty moment
     const first = host.dataset.first ? this.newImage(host.dataset.first) : null
     if (first) host.append(first)
-    // the card's words are read once and drawn on the canvas; its element is not shown
-    const words = (sel: string) => n.el.querySelector(sel)?.textContent ?? ""
-    this.gpu.add(id, { base: pic.base, sizes: pic.sizes, ratio: pic.ratio, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: words(".card-pages") })
+    this.gpu.add(id, info)
     n.first = first
     n.keep = !!first
     return (n.pic = pic)
+  }
+
+  // The card's words are read from its element and drawn on the canvas; the element is not shown.
+  private read(n: Node, host: HTMLElement) {
+    const words = (sel: string) => n.el.querySelector(sel)?.textContent ?? ""
+    const info: CardInfo = { base: host.dataset.base!, sizes: host.dataset.sizes!.split(",").map(Number), ratio: Number(host.dataset.ratio) || 1, title: words(".card-title"), sub: words(".card-sub"), flag: words(".card-flag"), badge: words(".card-pages") }
+    return { info, key: JSON.stringify([info.base, info.ratio, info.title, info.sub, info.flag]) }
+  }
+
+  // A search can change what a card shows (the part it found, the date of an older version).
+  private refresh(id: string, n: Node) {
+    const pic = n.pic
+    if (!pic) return
+    const { info, key } = this.read(n, pic.host)
+    if (key === pic.key) return
+    if (info.base !== pic.base) {
+      n.first?.remove()
+      n.first = null
+    }
+    n.pic = { host: pic.host, base: info.base, sizes: info.sizes, ratio: info.ratio, want: 0, text: 0, key }
+    this.gpu.update(id, info)
   }
 
   private newImage(src: string) {
@@ -665,10 +693,11 @@ export class Surface {
     let camMoved = false
     const vw = this.vw
     const vh = this.vh
+    const still = this.reduced.matches
 
     if (this.zoom) {
       const { target, sx, sy } = this.zoom
-      const z2 = Math.abs(target - this.cam.z) < 0.0008 * target ? target : this.cam.z + (target - this.cam.z) * (1 - Math.exp(-dt * 18))
+      const z2 = still || Math.abs(target - this.cam.z) < 0.0008 * target ? target : this.cam.z + (target - this.cam.z) * (1 - Math.exp(-dt * 18))
       this.cam.x = sx - (sx - this.cam.x) * (z2 / this.cam.z)
       this.cam.y = sy - (sy - this.cam.y) * (z2 / this.cam.z)
       this.cam.z = z2
@@ -691,7 +720,7 @@ export class Surface {
       let cx = (vw / 2 - this.cam.x) / z
       let cy = (vh / 2 - this.cam.y) / z
       let lz = Math.log(z)
-      const a = 1 - Math.exp(-dt * 6.5)
+      const a = still ? 1 : 1 - Math.exp(-dt * (f.rate ?? FLY_RATE))
       cx += (f.cx - cx) * a
       cy += (f.cy - cy) * a
       lz += (f.lz - lz) * a
@@ -718,7 +747,7 @@ export class Surface {
       n.vy += (STIFFNESS * dy - DAMPING * n.vy) * dt
       n.x += n.vx * dt
       n.y += n.vy * dt
-      if (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25 && Math.abs(n.vx) < 4 && Math.abs(n.vy) < 4) {
+      if (still || (Math.abs(dx) < 0.25 && Math.abs(dy) < 0.25 && Math.abs(n.vx) < 4 && Math.abs(n.vy) < 4)) {
         n.x = t.x
         n.y = t.y
         n.vx = n.vy = 0
