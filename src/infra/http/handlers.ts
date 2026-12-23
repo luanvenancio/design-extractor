@@ -11,7 +11,7 @@ import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
 import { saveLinks } from "@infra/sqlite/site-links";
-import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
+import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSearchFacets, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
   Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, NoteBody, PageTypeParam, QueueBody, RequestShape, StatusParam,
 } from "./contract";
@@ -116,6 +116,7 @@ const captureHandlers = (library: Library) =>
           return json({ meta: { count: hits.length, time_ms: +(performance.now() - started).toFixed(1), interpreted }, data: hits });
         }),
         ))
+      .handle("facets", () => orFail500(Effect.map(getSearchFacets(library.db), (facets) => json(facets))))
       .handle("detail", ({ params }) =>
         orFail500(
           Effect.gen(function* () {
