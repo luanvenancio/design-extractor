@@ -45,3 +45,6 @@ data-*/
 .fallow/
 .claude/
 prototype/
+
+# mutation testing sandbox
+.stryker-tmp/

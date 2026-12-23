@@ -7,18 +7,19 @@ import { History, Layers, ListFilter, Plus, Search, Type, X } from "lucide-react
 import { cn } from "cn"
 import { toast } from "sonner"
 
-import { SetChip, addRow, goSetsSection, intoSection, keepSection, nameSection, newSetSection, setChips, type BarSets, type Row, type Section } from "@/components/sets/bar-rows"
+import { SetChip, drawSetRow, isSetRow, type BarSets, type Row } from "@/components/sets/bar-rows"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { EXAMPLES, MATERIALS, clearSearches, filterLabel, forgetSearch, hasFilter, markCorner, parseLinks, recentSearches, rememberSearch, restoreSearches, samePage, setMaterial, type Filter, type FilterOption } from "@/lib/omni"
+import { EXAMPLES, clearSearches, filterLabel, forgetSearch, hasFilter, markCorner, recentSearches, rememberSearch, restoreSearches, setMaterial, type Filter, type FilterOption } from "@/lib/omni"
 import type { Facets } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
-import { SWATCHES, exactTerm, suggest, type Suggestion } from "@/lib/suggest"
+import { SWATCHES, exactTerm, type Suggestion } from "@/lib/suggest"
+import { omniList, type JumpItem, type ListRow } from "@/lib/omni-list"
 
 export type BarStatus = { searching: boolean; active: boolean; q: string; count: number; slow: boolean }
-export type JumpItem = { id: string; title: string; sub: string; address: string; thumb?: string }
+export type { JumpItem }
 
 type Props = {
   text: string
@@ -44,6 +45,8 @@ type Props = {
   queue?: (barOpen: boolean, onJump: (id: string) => void) => ReactNode
   sets: BarSets
 }
+
+type Section = { key: string; heading?: ReactNode | undefined; chips?: boolean | undefined; rows: Row[] }
 
 const CHIPS = "**:[[cmdk-group-items]]:flex **:[[cmdk-group-items]]:flex-wrap **:[[cmdk-group-items]]:gap-1.5 **:[[cmdk-group-items]]:px-1 **:[[cmdk-group-items]]:pb-1"
 const CHIP = "omni-press w-auto gap-1.5! rounded-full! border px-2.5! py-1! text-xs!"
@@ -196,9 +199,6 @@ export function OmniBar(p: Props) {
   /** How wide the list is once the bar is open: it is laid out at that width from the first frame. */
   const [listWidth, setListWidth] = useState<number>()
 
-  const t = text.trim()
-  const tl = t.toLowerCase()
-  const { links, only } = parseLinks(t)
   const close = () => {
     acted.current = true
     inputRef.current?.blur()
@@ -226,13 +226,11 @@ export function OmniBar(p: Props) {
 
   // ---------- what the list offers ----------
 
-  const commands = [
-    { key: "fit", label: "Fit everything", words: "fit everything all", hint: "F" },
-    { key: "zoom100", label: "Zoom to 100%", words: "zoom 100 actual", hint: "" },
-    ...(status.active ? [{ key: "clear", label: "Clear search", words: "clear reset", hint: "Esc" }] : []),
-  ]
-  // typed, not listed: in the open list it is the "Clear" beside the heading
-  const typedCommands = recent.length ? [...commands, { key: "clear-recent", label: "Clear recent searches", words: "clear recent history", hint: "" }] : commands
+  const bs = p.sets
+  const cur = bs.current
+  const asking = bs.asking
+  const { sections: listed, first, word, offers } = omniList({ text, filter, active: status.active, searching: status.searching, q: status.q, sets: bs, jump: p.jump, options: p.options, facets: p.facets, recent, material: document.documentElement.dataset.omniGlass })
+
   const run = (key: string) => () => {
     if (key === "clear-recent") {
       clearRecent()
@@ -242,60 +240,7 @@ export function OmniBar(p: Props) {
     p.onCommand(key)
     done()
   }
-  const pick = (o: FilterOption) => () => search(status.q, { ...filter, [o.dim]: o.key })
-  const bs = p.sets
-  const cur = bs.current
-  const asking = bs.asking
-  const enterSet = (id: string) => {
-    p.onText("")
-    bs.enter(id)
-    close()
-  }
-  // inside a set, typing lists saved pages to add, and the field stays so several can be added
-  const addable = cur && !only && tl.length > 1 ? p.jump.filter((j) => `${j.title} ${j.address}`.toLowerCase().includes(tl)).slice(0, 5) : []
-  // what the search is showing can be kept
-  const found = status.active && !status.searching && bs.results.length > 0 && (!t || t === status.q) ? bs.results : null
-  const keepName = status.q ? status.q[0]!.toUpperCase() + status.q.slice(1) : filterLabel(filter) || "New set"
-  const keep = found && keepSection(bs, found, keepName, done, () => { p.onText(""); close() })
-  const captureRow = (): Row => ({
-    value: "capture",
-    node: (
-      <>
-        <Plus />
-        {links.length === 1 ? (
-          <span className="truncate">
-            Capture <span className="font-medium">{pretty(links[0]!)}</span>
-          </span>
-        ) : (
-          <span className="min-w-0">
-            <span className="block">Capture {links.length} links</span>
-            <span className="block truncate text-xs text-muted-foreground">{links.map(pretty).join(", ")}</span>
-          </span>
-        )}
-      </>
-    ),
-    hint: cur ? `Into ${cur.name}` : "Lands in the centre of the view",
-    run: () => {
-      p.onCapture(links)
-      p.onText("")
-      close()
-    },
-  })
-  const searchRow: Row = {
-    value: "search",
-    node: (
-      <>
-        <Search />
-        <span className="truncate">
-          Search for “{t}”{hasFilter(filter) && <span className="text-muted-foreground"> in {filterLabel(filter)}</span>}
-        </span>
-      </>
-    ),
-    run: () => search(t),
-  }
   const thumb = (j: JumpItem) => (j.thumb ? <img src={j.thumb} alt="" className="h-5 w-7 shrink-0 rounded-[3px] object-cover object-top" /> : <span className="h-5 w-7 shrink-0 rounded-[3px] bg-muted" />)
-  const word = only ? "" : (/\S*$/.exec(text)?.[0] ?? "")
-  const offers = suggest(word, filter, p.facets, p.options, p.jump)
   // a chip added or removed: searched at once when results are showing, otherwise it waits for Enter
   const chips = (next: Filter, q = status.q) => (status.active ? p.onSearch(q, next) : p.onFilter(next))
   const accept = (s: Suggestion) => () => {
@@ -313,185 +258,142 @@ export function OmniBar(p: Props) {
     if (s.kind === "option") return <ListFilter />
     return s.swatch ? <span className="size-3.5 shrink-0 rounded-full border" style={{ background: s.swatch }} /> : <Type />
   }
-  const offerSection: Section = {
-    key: "suggest",
-    rows: offers.map((s, i) => ({
-      value: `sug-${i}`,
-      node: (
-        <>
-          {face(s)}
-          <span className="truncate">{s.value}</span>
-        </>
-      ),
-      hint: s.hint,
-      run: accept(s),
-    })),
+  const goTo = (id: string) => () => {
+    p.onJump(id)
+    done()
   }
-
-
-  const sections: Section[] = []
-  // nearest the field: what a finished search offers to keep
-  if (keep && !only) sections.push(keep)
-  if (addable.length && !found) sections.push({ key: "addto", heading: `Add to ${cur!.name}`, rows: addable.map((j) => addRow(bs, j)) })
-  if (only) {
-    const here = links.length === 1 ? p.jump.find((j) => j.address && samePage(j.address, links[0]!)) : undefined
-    if (here)
-      sections.push({
-        key: "here",
-        rows: [
-          {
-            value: "here",
-            node: (
-              <>
-                {thumb(here)}
-                <span className="truncate">Go to {here.title}</span>
-              </>
-            ),
-            hint: "Already on this canvas",
-            run: () => {
-              p.onJump(here.id)
-              done()
-            },
-          },
-        ],
-      })
-    sections.push({ key: "add", rows: [captureRow()] })
-    sections.push(intoSection(bs, links, here, () => { p.onText(""); close() }))
-    if (links.length === 1) sections.push({ key: "search", rows: [searchRow] })
-  } else if (word.startsWith("@")) {
-    sections.push(offerSection)
-  } else if (t && !found) {
-    const starts = (words: string) => words.split(" ").some((w) => w.startsWith(tl))
-    const cmds = tl.length < 2 ? [] : typedCommands.filter((c) => c.label.toLowerCase().includes(tl) || starts(c.words))
-    const cmdSection: Section = { key: "commands", heading: "Canvas", rows: cmds.map((c) => ({ value: `do-${c.key}`, node: c.label, hint: c.hint && <Kbd>{c.hint}</Kbd>, run: run(c.key) })) }
-    // how the bar looks is the user's choice: typing "appearance", "frost", "glass" or "solid" offers it
-    const material = document.documentElement.dataset.omniGlass
-    const looks = tl.length < 2 ? [] : MATERIALS.filter((m) => m.key !== material && ["appearance", "material", "bar", m.key].some((w) => w.startsWith(tl)))
-    const lookSection: Section = {
-      key: "looks",
-      heading: "Bar appearance",
-      rows: looks.map((m) => ({
-        value: `look-${m.key}`,
-        node: m.label,
-        run: () => {
-          setMaterial(m.key)
-          done()
-        },
-      })),
-    }
-    // "fit" or "zoom" typed on its own means the command, not a search for the word
-    const commandFirst = !/\s/.test(t) && cmds.some((c) => starts(c.words))
-    const goTo = addable.length ? [] : p.jump.filter((j) => `${j.title} ${j.address}`.toLowerCase().includes(tl)).slice(0, 5)
-    // "notion" is a saved site before it is the font NotionInter
-    const fontOnly = offers[0]?.kind === "term" && !offers[0].swatch && (goTo.length > 0 || addable.length > 0)
-    const offersFirst = offers.length > 0 && word === t && !fontOnly
-    if (commandFirst) sections.push(cmdSection)
-    // a word typed alone is a suggestion first; inside a sentence, Enter searches and Tab takes the suggestion
-    else if (offersFirst) sections.push(offerSection)
-    sections.push(goSetsSection(bs, t, enterSet))
-    sections.push({ key: "search", rows: [searchRow] })
-    sections.push(newSetSection(bs, t, () => p.onText("")))
-    if (offers.length && !(offersFirst && !commandFirst)) sections.push(offerSection)
-    if (links.length) sections.push({ key: "add", rows: [captureRow()] })
-    if (goTo.length)
-      sections.push({
-        key: "jump",
-        heading: "Go to",
-        rows: goTo.map((j, i) => ({
-          value: `go-${i}`,
+  const draw = (r: ListRow): Row => {
+    const { value } = r
+    if (isSetRow(r)) return drawSetRow(r, bs, { clear: () => p.onText(""), done, close, search: (q) => search(q, {}) })
+    switch (r.kind) {
+      case "capture":
+        return {
+          value,
           node: (
             <>
-              {thumb(j)}
-              <span className="truncate">{j.title}</span>
+              <Plus />
+              {r.links.length === 1 ? (
+                <span className="truncate">
+                  Capture <span className="font-medium">{pretty(r.links[0]!)}</span>
+                </span>
+              ) : (
+                <span className="min-w-0">
+                  <span className="block">Capture {r.links.length} links</span>
+                  <span className="block truncate text-xs text-muted-foreground">{r.links.map(pretty).join(", ")}</span>
+                </span>
+              )}
             </>
           ),
-          hint: j.sub,
+          hint: cur ? `Into ${cur.name}` : "Lands in the centre of the view",
           run: () => {
-            p.onJump(j.id)
+            p.onCapture(r.links)
+            p.onText("")
+            close()
+          },
+        }
+      case "search":
+        return {
+          value,
+          node: (
+            <>
+              <Search />
+              <span className="truncate">
+                Search for “{r.q}”{hasFilter(filter) && <span className="text-muted-foreground"> in {filterLabel(filter)}</span>}
+              </span>
+            </>
+          ),
+          run: () => search(r.q),
+        }
+      case "chips":
+        return {
+          value,
+          node: (
+            <>
+              <Search />
+              <span className="truncate">Search {filterLabel(filter)}</span>
+            </>
+          ),
+          run: () => search(""),
+        }
+      case "here":
+      case "jump":
+        return {
+          value,
+          node: (
+            <>
+              {thumb(r.item)}
+              <span className="truncate">{r.kind === "here" ? <>Go to {r.item.title}</> : r.item.title}</span>
+            </>
+          ),
+          hint: r.kind === "here" ? "Already on this canvas" : r.item.sub,
+          run: goTo(r.item.id),
+        }
+      case "suggest":
+        return {
+          value,
+          node: (
+            <>
+              {face(r.suggestion)}
+              <span className="truncate">{r.suggestion.value}</span>
+            </>
+          ),
+          hint: r.suggestion.hint,
+          run: accept(r.suggestion),
+        }
+      case "command":
+        return { value, node: r.command.label, hint: r.command.hint && <Kbd>{r.command.hint}</Kbd>, run: run(r.command.key) }
+      case "look":
+        return {
+          value,
+          node: r.material.label,
+          run: () => {
+            setMaterial(r.material.key)
             done()
           },
-        })),
-      })
-    if (!commandFirst && cmds.length) sections.push(cmdSection)
-    if (looks.length) sections.push(lookSection)
-  } else if (!t) {
-    if (cur) sections.push({ key: "suggested", heading: `Suggested for ${cur.name}`, rows: bs.suggestions.flatMap((x) => p.jump.filter((j) => j.id === x.id).map((j) => addRow(bs, j, x.why))) })
-    if (hasFilter(filter) && !status.active)
-      sections.push({
-        key: "chips",
-        rows: [
-          {
-            value: "chips",
-            node: (
-              <>
-                <Search />
-                <span className="truncate">Search {filterLabel(filter)}</span>
-              </>
-            ),
-            run: () => search(""),
-          },
-        ],
-      })
-    const past = (recent.length ? recent : EXAMPLES).slice(0, 3)
-    const pastRows: Row[] = past.map((q, i) => ({
-      value: `past-${i}`,
-      node: (
-        <>
-          {recent.length ? <History /> : <Search />}
-          <span className="truncate">{q}</span>
-        </>
-      ),
-      // a past search can be taken off the list on its own (the ×, or Delete); the examples cannot
-      hint: recent.length ? <Remove label={`Remove “${q}” from recent searches`} tip="Remove (Delete)" className="-my-1 -mr-1.5" onClick={() => forget(q)} /> : undefined,
-      run: () => search(q, {}),
-    }))
-    // what acts on the whole section sits on its heading, as "Retry all" does in an import
-    const heading = recent.length ? (
-      <span className="flex items-center justify-between">
-        Recent
-        <Button variant="ghost" size="xs" tabIndex={-1} className="omni-press -my-1 -mr-1.5 text-muted-foreground" onClick={clearRecent}>
-          Clear
-        </Button>
-      </span>
-    ) : (
-      "Try"
-    )
-    // while a set is being filled, its own suggestions lead, and the kinds are counted over what could still be added
-    if (!cur) sections.push({ key: "recent", heading, rows: pastRows })
-    if (!cur && bs.list.length) sections.push(setChips(bs, enterSet))
-    const shows = (cur ? bs.options : p.options).filter((o) => filter[o.dim] !== o.key)
-    if (shows.length)
-      sections.push({
-        key: "filters",
-        heading: cur ? "Find more to add" : "Show only",
-        chips: true,
-        rows: shows.map((o) => ({
-          value: `show-${o.dim}-${o.key}`,
+        }
+      case "appearance":
+        return { value, node: "Bar appearance…", run: () => p.onText("appearance") }
+      case "past":
+        return {
+          value,
           node: (
             <>
-              {o.label}
-              <span className="text-muted-foreground tabular-nums">{o.count.toLocaleString("en-US")}</span>
+              {r.recent ? <History /> : <Search />}
+              <span className="truncate">{r.q}</span>
             </>
           ),
-          run: pick(o),
-        })),
-      })
-    if (cur) sections.push({ key: "try", heading: "Try", chips: true, rows: (recent.length ? recent : EXAMPLES).slice(0, 3).map((q, i) => ({ value: `try-${i}`, node: <><Search />{q}</>, run: () => search(q, {}) })) })
-    else sections.push({
-      key: "commands",
-      heading: "Canvas",
-      chips: true,
-      rows: [...commands.map((c) => ({ value: `do-${c.key}`, node: c.label, run: run(c.key) })), { value: "look", node: "Bar appearance…", run: () => p.onText("appearance") }],
-    })
+          // a past search can be taken off the list on its own (the ×, or Delete); the examples cannot
+          hint: r.recent ? <Remove label={`Remove “${r.q}” from recent searches`} tip="Remove (Delete)" className="-my-1 -mr-1.5" onClick={() => forget(r.q)} /> : undefined,
+          run: () => search(r.q, {}),
+        }
+      case "filter":
+        return {
+          value,
+          node: (
+            <>
+              {r.option.label}
+              <span className="text-muted-foreground tabular-nums">{r.option.count.toLocaleString("en-US")}</span>
+            </>
+          ),
+          run: () => search(status.q, { ...filter, [r.option.dim]: r.option.key }),
+        }
+    }
   }
+  // what acts on the whole section sits on its heading, as "Retry all" does in an import
+  const recentHeading = (
+    <span className="flex items-center justify-between">
+      Recent
+      <Button variant="ghost" size="xs" tabIndex={-1} className="omni-press -my-1 -mr-1.5 text-muted-foreground" onClick={clearRecent}>
+        Clear
+      </Button>
+    </span>
+  )
+  const sections: Section[] = listed.map((s) => ({ key: s.key, chips: s.chips, heading: s.heading === "Recent" ? recentHeading : s.heading, rows: s.rows.map(draw) }))
 
-  if (asking) sections.splice(0, sections.length, nameSection(bs, t, () => p.onText("")))
-  const shown = sections.filter((s) => s.rows.length)
+  // what the search found, when the list offers to keep it
+  const found = status.active && !status.searching && bs.results.length > 0 && (!text.trim() || text.trim() === status.q)
 
-  // Enter always acts on the row nearest the field unless the arrows moved away from it. On an empty
-  // field it adds nothing: not while a set is being filled, nor with results that could all be kept.
-  const chipsRow = shown.find((s) => s.key === "chips")?.rows[0]?.value
-  const first = !t && !asking && (cur || found) ? (chipsRow ?? "none") : (shown[0]?.rows[0]?.value ?? "")
+  // Enter takes `first` unless the arrows moved away from it
   useEffect(() => setSel(first), [first, text, open])
 
   // With the list above the field, "up" has to mean "the next row away from the field".
@@ -566,9 +468,9 @@ export function OmniBar(p: Props) {
 
   // a list folding away keeps what it held: leaving can change what the bar would offer (a new set
   // is no longer being named), and the new rows made it jump to full height on the way out
-  const [held, setHeld] = useState<Section[]>([])
-  const holding = useRef(shown)
-  if (open) holding.current = shown
+  const [held, setHeld] = useState<typeof sections>([])
+  const holding = useRef(sections)
+  if (open) holding.current = sections
 
   const list = (open || closing) && (
     <div className="omni-drawer" data-closing={!open}>
@@ -576,7 +478,7 @@ export function OmniBar(p: Props) {
     <CommandList className={LIST_UP} style={{ maxHeight: 372 }}>
       {/* the list highlights its first row by itself: where Enter must do nothing, that row is one that does nothing */}
       {open && first === "none" && <CommandItem value="none" aria-hidden className="sr-only" onSelect={() => {}} />}
-      {(open ? shown : held).map((s) => (
+      {(open ? sections : held).map((s) => (
         <CommandGroup key={s.key} heading={s.heading} className={s.chips ? CHIPS : ROWS_UP}>
           {s.rows.map((r) => (
             <CommandItem key={r.value} value={r.value} onSelect={r.run} className={s.chips ? CHIP : undefined}>
@@ -660,7 +562,7 @@ export function OmniBar(p: Props) {
           }
           if (e.key === "Tab" && !e.shiftKey && offers.length) {
             e.preventDefault()
-            offerSection.rows[sel.startsWith("sug-") ? Number(sel.slice(4)) : 0]?.run()
+            accept(offers[sel.startsWith("sug-") ? Number(sel.slice(4)) : 0]!)()
           }
         }}
         onPaste={(e) => {
