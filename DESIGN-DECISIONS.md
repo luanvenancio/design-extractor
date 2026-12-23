@@ -227,7 +227,7 @@ Script: `node embed-trial.mjs`, run inside `prototype/trial`. Results page: `pro
 
 ## 11. Sets (23 Dec 2026)
 
-Prototype: `prototype/sets` (throwaway, not committed), one version since round 18. Run `bun prototype/sets/run.mjs`. It runs on a copy of the main checkout's bar (chips, autocomplete) and server. Nothing is built in the product.
+Prototype: `prototype/sets` (throwaway, not committed), one version since round 18. Run `bun prototype/sets/run.mjs`. It runs on a copy of the main checkout's bar (chips, autocomplete) and server. Built in the product on 23 Dec 2026 (branch `feat/sets`); what differs is listed at the end of this section.
 
 *Decided:*
 
@@ -266,3 +266,12 @@ Prototype: `prototype/sets` (throwaway, not committed), one version since round 
 - The Sets menu with many sets: about four fit a 650 px tall window.
 - Bookmarks import (each folder a set) is not explored.
 - Automatic sets (below): does it replace grouping by page type, decided in section 3? Seeing all groups side by side would be lost.
+
+*Built, and where it differs from the prototype:*
+
+- Sets are stored in the library's database, not the browser. There are no starting example sets.
+- On an empty field with a set chosen, Enter does nothing. In the prototype it ran the first filter in the list.
+- After a search by filters alone, "Keep" is added to the usual list, so more filters can still be chosen. With words still typed, only "Keep" is offered, as prototyped. Enter then takes the first Keep row.
+- Counts include only pages that have a saved capture.
+- Section search, autocomplete and the chips work as before, inside and outside a set.
+- Still open: cards cannot take keyboard focus, a retried failure does not rejoin its set, and a change made in another tab shows when this one is focused again.
