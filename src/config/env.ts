@@ -2,6 +2,8 @@ import { z } from "zod";
 
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
+  /** The interface listened on. The API has no login, so only this machine unless set otherwise. */
+  HOST: z.string().default("127.0.0.1"),
   /** Where the library lives: the database, the content-addressed blobs, derived pictures. One folder, copy it to move. */
   DATA_DIR: z.string().default("data"),
   CAPTURE_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),

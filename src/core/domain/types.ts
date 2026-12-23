@@ -58,6 +58,8 @@ export type SiteSnapshot = {
   readonly designDescription: string;
   readonly screenshotPath?: string;
   readonly videoPath?: string;
+  /** What the page says, as visible text; missing on captures made before it was kept. */
+  readonly text?: string;
   /** Left out of the content hash: a menu that changes does not make a new version. */
   readonly links?: readonly PageLink[];
 };

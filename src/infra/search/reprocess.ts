@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { Effect, Stream } from "effect";
-import type { EnrichmentKind, FontSignal } from "@core/domain/capture";
+import { RETIRED_TAGGER, type EnrichmentKind, type FontSignal } from "@core/domain/capture";
 import { DISPOSABLE_INDEX_TABLES, wipeDisposableIndexes } from "@infra/sqlite/schema";
 import { addressWords, facetText, fontStyle, fontText } from "./index-words";
 import { hexToHsl } from "./palette-match";
@@ -114,12 +114,13 @@ const writeIndex = (db: Database, captureId: string): void => {
     db
       .query(
         `SELECT payload_json, producer FROM enrichments
-         WHERE capture_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1`,
+         WHERE capture_id = ? AND kind = ? AND producer != ? ORDER BY created_at DESC LIMIT 1`,
       )
-      .get(captureId, kind) as { payload_json: string; producer: string } | null;
+      .get(captureId, kind, RETIRED_TAGGER) as { payload_json: string; producer: string } | null;
 
   const description = latest("design_description");
   const tags = latest("visual_tags");
+  const pageText = latest("page_text");
   const signals = latest("signals");
   const palette = latest("color_palette");
   const textEmbedding = latest("text_embedding");
@@ -140,12 +141,12 @@ const writeIndex = (db: Database, captureId: string): void => {
   // deleted meanwhile: its old rows are gone above and it gets no new ones
   if (!capture) return;
 
-  if (description || tags || signals || noteOf(db, captureId)) {
+  if (description || tags || signals || pageText || noteOf(db, captureId)) {
     const descriptionPayload = description ? (JSON.parse(description.payload_json) as { text: string }) : null;
     const tagsPayload = tags ? (JSON.parse(tags.payload_json) as { tags: string[] }) : null;
     db.run(
-      `INSERT INTO search_fts (capture_id, title, description, tags, annotations_text, address, fonts, facets, seo)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO search_fts (capture_id, title, description, tags, annotations_text, address, fonts, facets, seo, body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         captureId,
         signalsPayload?.title ?? "",
@@ -156,6 +157,7 @@ const writeIndex = (db: Database, captureId: string): void => {
         fontText(signalsPayload?.headingFont, signalsPayload?.bodyFont),
         facetText(signalsPayload?.pageType ?? null, palettePayload?.buckets?.[0] ?? null),
         signalsPayload?.seoDescription ?? "",
+        pageText ? (JSON.parse(pageText.payload_json) as { text: string }).text : "",
       ],
     );
   }

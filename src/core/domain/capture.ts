@@ -52,6 +52,7 @@ export type EnrichmentKind =
   | "text_embedding"
   | "visual_embedding"
   | "visual_tags"
+  | "page_text"
   | "color_palette"
   | "layout_metrics";
 
@@ -142,3 +143,6 @@ export interface CaptureFailure {
   readonly cause: string;
   readonly attempts: number;
 }
+
+/** The tagger dropped because nearly all it said was "dark theme", of light pages too. Its stored tags are ignored. */
+export const RETIRED_TAGGER = "clip-vit-base-patch32";

@@ -36,5 +36,4 @@ export interface IModels {
   readonly embedForImages: (text: string) => Effect.Effect<number[], AiError>;
   /** The top of a screenshot as a vector in the image model's space (unit length). */
   readonly embedImage: (imagePath: string) => Effect.Effect<number[], AiError>;
-  readonly classifyImage: (imagePath: string, threshold?: number) => Effect.Effect<string[], AiError>;
 }

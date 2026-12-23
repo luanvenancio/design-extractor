@@ -96,6 +96,7 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
     queue,
     search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
+    warmModels: Effect.void,
     findLinks,
     observability: recordLogs().layer,
     shutdown: async () => {},

@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { StorageError } from "@core/errors/domain";
 import { promises as fs } from "fs";
 import path from "path";
+import { writeFileAtomic } from "@infra/fs/write-atomic";
 import type { BlobStore } from "@infra/sqlite/blob-store";
 import { cardPicture, type CardWidth } from "./screenshot";
 
@@ -21,7 +22,7 @@ export const cachedCardPicture = (blobs: BlobStore, derivedDir: string, asset: s
         return await fs.readFile(cached);
       } catch {
         const bytes = await cardPicture(blobs.pathFor(asset), width);
-        await fs.writeFile(cached, bytes);
+        await writeFileAtomic(cached, bytes);
         return bytes;
       }
     },

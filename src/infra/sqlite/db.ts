@@ -5,6 +5,8 @@ import { rebuildSearchIndex } from "@infra/search/reprocess";
 
 export const openDatabase = (location: string): Database => {
   const db = new Database(location);
+  // another process (reprocess, a backup) may be writing: wait for it rather than fail at once
+  db.run("PRAGMA busy_timeout = 5000");
   // an index table from an older release lacks columns: drop it so SCHEMA_SQL recreates it, then re-index below
   const ftsColumns = (db.query("PRAGMA table_info(search_fts)").all() as { name: string }[]).map((c) => c.name);
   const facetColumns = (db.query("PRAGMA table_info(search_facets)").all() as { name: string }[]).map((c) => c.name);

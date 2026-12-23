@@ -13,7 +13,7 @@ flowchart TB
     QUEUE["Capture queue (Effect, jobs kept in SQLite)"]
     WORKER["Model worker<br/>fills in tags and vectors"]
     SEARCH["Search: words + meaning + looks"]
-    AI["Models on this machine (Transformers.js)<br/>MiniLM, CLIP, SigLIP"]
+    AI["Models on this machine (Transformers.js)<br/>MiniLM, SigLIP"]
   end
 
   subgraph Capture["Capture process (Node child)"]
@@ -53,6 +53,8 @@ flowchart TB
 - Anything that touches the database, files, models or network returns an Effect with a typed error (`src/core/errors`). Pure rules stay plain functions.
 - SQL is plain `bun:sqlite`, wrapped by `query()` in `src/infra/sqlite/query.ts`: one call per function, so transactions stay whole.
 - The composition root wires layers for the database, models, search, harvester and queue. Shutdown releases the queue, then the browser runner, then the database.
+- One server per library folder, held by a lock on `server.lock`. Blobs and card pictures are written under a temporary name and renamed.
+- Models load when the server starts, if the library holds anything.
 - Models run one inference at a time. The permit is inside the Models service, so search, the model worker and version comparison all share it.
 
 ## How an import runs

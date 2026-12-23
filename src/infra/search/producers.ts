@@ -29,6 +29,14 @@ const describe = (blobs: BlobStore, kind: string, domAsset: string) =>
     ),
   );
 
+/** The page's visible text, from the snapshot; empty for captures made before it was kept. */
+export const pageTextProducer = (blobs: BlobStore): EnrichmentProducer<{ text: string }> => ({
+  kind: "page_text",
+  producer: "snapshot",
+  producerVersion: "v1",
+  compute: (capture) => Effect.map(readSnapshot<{ text?: string }>(blobs, "page_text", capture.dom_asset), (s) => ({ text: s.text ?? "" })),
+});
+
 export const designDescriptionProducer = (blobs: BlobStore): EnrichmentProducer<{ text: string }> => ({
   kind: "design_description",
   producer: "rule-based",
@@ -64,17 +72,6 @@ export const visualEmbeddingProducer = (
   producerVersion: VISUAL_EMBEDDING_PRODUCER.version,
   compute: (capture) =>
     models.embedImage(blobs.pathFor(capture.screenshot_asset)).pipe(Effect.map((vector) => ({ dimensions: vector.length, vector }))),
-});
-
-export const visualTagsProducer = (
-  blobs: BlobStore,
-  models: IModels,
-  model = "clip-vit-base-patch32",
-): EnrichmentProducer<{ tags: string[] }> => ({
-  kind: "visual_tags",
-  producer: model,
-  producerVersion: "v1",
-  compute: (capture) => models.classifyImage(blobs.pathFor(capture.screenshot_asset)).pipe(Effect.map((tags) => ({ tags }))),
 });
 
 /** Signals (including page type) re-derived from the stored snapshot, exactly as the capture path writes them. */

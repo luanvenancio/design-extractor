@@ -108,7 +108,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5 (
   address,
   fonts,
   facets,
-  seo
+  seo,
+  body
 );
 
 CREATE TABLE IF NOT EXISTS search_vectors (
@@ -167,7 +168,7 @@ export const ADDED_COLUMNS = [
  * search_fts gained columns after the first release. A virtual table cannot be altered, but it is
  * disposable: when this column is missing the table is dropped, recreated and re-indexed.
  */
-export const FTS_MARKER_COLUMN = "address";
+export const FTS_MARKER_COLUMN = "body";
 /** Likewise for search_facets: when this column is missing it is added and the index re-derived. */
 export const FACETS_MARKER_COLUMN = "font_style";
 

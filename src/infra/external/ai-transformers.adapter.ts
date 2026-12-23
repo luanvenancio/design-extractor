@@ -1,6 +1,6 @@
 import sharp from "sharp"
 import type { pipeline } from "@huggingface/transformers"
-import { InferenceFailed, ModelLoadFailed, ModelUnavailable } from "@core/errors/domain"
+import { ModelLoadFailed } from "@core/errors/domain"
 
 /** The image model whose vectors the "visual" index holds. Changing it means a new producer name in producers.ts. */
 export const VISUAL_MODEL = "Xenova/siglip-base-patch16-224"
@@ -24,24 +24,14 @@ export class TransformersAIAdapter {
   /** The image model is loaded the first time it is used, so text search does not wait for it. */
   private towers: Promise<Towers> | null = null
 
-  private constructor(
-    private readonly extractor: any,
-    private readonly classifier: any
-  ) {}
+  private constructor(private readonly extractor: any) {}
 
-  /** Each model loads on its own: one broken download does not take the others with it. */
   static async init(load?: typeof pipeline): Promise<TransformersAIAdapter> {
     try {
       // loaded here, not at the top of the file: the package pulls in native code that may be missing,
       // and that must degrade search to words, not stop the server from starting
       const run: any = load ?? (await import("@huggingface/transformers")).pipeline
-      const [extractor, classifier] = await Promise.allSettled([
-        run("feature-extraction", "Xenova/all-MiniLM-L6-v2", FP32),
-        run("zero-shot-image-classification", "Xenova/clip-vit-base-patch32", FP32)
-      ])
-      if (extractor.status === "rejected" && classifier.status === "rejected") throw extractor.reason
-      const loaded = (model: PromiseSettledResult<unknown>) => (model.status === "fulfilled" ? model.value : null)
-      return new TransformersAIAdapter(loaded(extractor), loaded(classifier))
+      return new TransformersAIAdapter(await run("feature-extraction", "Xenova/all-MiniLM-L6-v2", FP32))
     } catch (cause) {
       throw new ModelLoadFailed({ cause })
     }
@@ -65,7 +55,6 @@ export class TransformersAIAdapter {
   }
 
   async generateEmbedding(text: string): Promise<number[]> {
-    if (!this.extractor) throw new ModelUnavailable({ model: "text embedding" })
     const output = await this.extractor(text, { pooling: "mean", normalize: true })
     return Array.from(output.data as number[])
   }
@@ -90,14 +79,5 @@ export class TransformersAIAdapter {
     const { tokenizer, text: model } = await this.loadTowers()
     const out = await model(tokenizer([text], { padding: "max_length", truncation: true }))
     return normalize(out.pooler_output.data)
-  }
-
-  async classifyImage(imagePath: string, threshold = 0.8): Promise<string[]> {
-    if (!this.classifier) throw new ModelUnavailable({ model: "classification" })
-    const CANDIDATE_LABELS = ["minimalist", "corporate", "playful", "dark theme"]
-    const output = await this.classifier(imagePath, CANDIDATE_LABELS)
-    return (output as Array<{score: number, label: string}>)
-      .filter((r) => r.score > threshold)
-      .map((r) => r.label)
   }
 }

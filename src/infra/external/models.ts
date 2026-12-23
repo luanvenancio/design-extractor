@@ -3,7 +3,7 @@ import type { IModels } from "@core/domain/ports";
 import { InferenceFailed, ModelLoadFailed, ModelUnavailable } from "@core/errors/domain";
 import { TransformersAIAdapter } from "./ai-transformers.adapter";
 
-export type ModelBackend = Pick<TransformersAIAdapter, "generateEmbedding" | "embedTextForImages" | "embedImage" | "classifyImage">;
+export type ModelBackend = Pick<TransformersAIAdapter, "generateEmbedding" | "embedTextForImages" | "embedImage">;
 
 export class Models extends Context.Service<Models, IModels>()("design-extractor/Models") {}
 
@@ -53,6 +53,5 @@ export const makeModels = (options: { readonly load?: () => Promise<ModelBackend
       embedText: (text) => infer("embedding", text, (m) => m.generateEmbedding(text)),
       embedForImages: (text) => infer("embedding", text, (m) => m.embedTextForImages(text)),
       embedImage: (path) => infer("image-embedding", path, (m) => m.embedImage(path)),
-      classifyImage: (path, threshold) => infer("classification", path, (m) => m.classifyImage(path, threshold)),
     };
   });

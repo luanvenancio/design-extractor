@@ -38,6 +38,7 @@ export interface WireCaptureSuccess {
     readonly designDescription: string;
     readonly screenshotPath?: string;
     readonly links?: readonly PageLink[];
+    readonly text?: string;
   };
   readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string };
   readonly diagnostics: HarvestDiagnostics;

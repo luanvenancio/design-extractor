@@ -18,11 +18,15 @@ export const PAGE_WIDTH = 1280;
 export const CAPTURE_SCALE = 2;
 const NAVIGATION_TIMEOUT_MS = 20_000;
 const NETWORK_IDLE_WAIT_MS = 8_000;
+/** The most a page is scrolled, in steps of most of a window: about the height a screenshot keeps. */
+const MAX_SCROLL_STEPS = 10;
 /** The whole attempt (load, scroll, extract, screenshot). Pages that finish are far below it. */
 export const ATTEMPT_TIMEOUT_MS = 60_000;
 const SCREENSHOT_QUALITY = 92;
 const MENU_LINKS = 'header a[href], nav a[href], footer a[href], [role="navigation"] a[href]';
 const MAX_MENU_LINKS = 300;
+/** As much of the page's text as is kept for search. */
+const MAX_TEXT = 20_000;
 /** Reading a menu waits less for the network than a capture: menus are in the first HTML or soon after. */
 const LINKS_NETWORK_IDLE_WAIT_MS = 3_000;
 /** The whole links visit (load, wait, read). */
@@ -195,7 +199,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
   await scrollPage(page, report);
 
   report({ stage: "extracting" });
-  const { docHeight, textSample, ...signals } = await extractSignals(page);
+  const { docHeight, textSample, text, ...signals } = await extractSignals(page);
   const title = await page.title();
   // a page with no description tag must not wait out Playwright's 30 s default
   const seoDescription = await page
@@ -232,6 +236,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       designDescription: "",
       screenshotPath,
       ...(links && { links }),
+      text: text.slice(0, MAX_TEXT),
     },
     paths: { screenshotRelative: screenshotPath, screenshotAbsolute: screenshotPath },
     diagnostics: {
@@ -272,17 +277,20 @@ export async function readPageLinks(page: Page): Promise<PageLink[] | undefined>
   }
 }
 
-async function scrollPage(page: Page, report: ProgressSink): Promise<void> {
+export async function scrollPage(page: Page, report: ProgressSink): Promise<void> {
   const viewportHeight = page.viewportSize()?.height || 1080;
   const where = () =>
     page
       .evaluate(() => ({ y: window.scrollY, pageHeight: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) }))
       .catch(() => null);
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < MAX_SCROLL_STEPS; i++) {
     await page.mouse.wheel(0, viewportHeight * 0.8);
     await page.waitForTimeout(200);
     const at = await where();
-    if (at) report({ stage: "scrolling", ...at });
+    if (!at) continue;
+    report({ stage: "scrolling", ...at });
+    // the bottom is in view; a page that loads more as it goes has grown by now and is scrolled on
+    if (at.y + viewportHeight >= at.pageHeight - 1) break;
   }
   await page.mouse.wheel(0, -99999);
   await page.waitForTimeout(500);
@@ -322,6 +330,7 @@ type Extracted = SignalProfile & {
   readonly hints: PageHints;
   readonly docHeight: number;
   readonly textSample: string;
+  readonly text: string;
 };
 
 async function extractSignals(page: Page): Promise<Extracted> {
@@ -388,6 +397,7 @@ async function extractSignals(page: Page): Promise<Extracted> {
       },
       docHeight: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
       textSample: text.slice(0, 500),
+      text,
     };
   });
 }

@@ -1,3 +1,4 @@
+import { RETIRED_TAGGER } from "@core/domain/capture";
 import { Effect } from "effect";
 import type { DatabaseError } from "@core/errors/domain";
 import { query } from "@infra/sqlite/query";
@@ -345,8 +346,8 @@ export { toCanvasFailure };
 
 const latestPayload = <T>(db: Database, captureId: string, kind: string): T | null => {
   const row = db
-    .query(`SELECT payload_json FROM enrichments WHERE capture_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1`)
-    .get(captureId, kind) as { payload_json: string } | null;
+    .query(`SELECT payload_json FROM enrichments WHERE capture_id = ? AND kind = ? AND producer != ? ORDER BY created_at DESC LIMIT 1`)
+    .get(captureId, kind, RETIRED_TAGGER) as { payload_json: string } | null;
   return row ? (JSON.parse(row.payload_json) as T) : null;
 };
 

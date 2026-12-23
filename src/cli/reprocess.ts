@@ -9,10 +9,10 @@ import { rebuildSearchIndex, reprocessEnrichments } from "@infra/search/reproces
 import {
   colorPaletteProducer,
   designDescriptionProducer,
+  pageTextProducer,
   signalsProducer,
   textEmbeddingProducer,
   visualEmbeddingProducer,
-  visualTagsProducer,
 } from "@infra/search/producers";
 import { gemmaLabelsProducerIfAvailable } from "@infra/search/ollama-labels";
 import { makeModels } from "@infra/external/models";
@@ -37,8 +37,8 @@ const producers: EnrichmentProducer<unknown>[] = [
   signalsProducer(blobs),
   designDescriptionProducer(blobs),
   colorPaletteProducer(blobs),
+  pageTextProducer(blobs),
   textEmbeddingProducer(blobs, models),
-  visualTagsProducer(blobs, models),
   visualEmbeddingProducer(blobs, models),
 ];
 
