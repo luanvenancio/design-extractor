@@ -105,7 +105,7 @@ const captureHandlers = (library: Library) =>
           const open = urls.filter((u) => !capped.includes(u));
           if (!open.length) return problem(limitText(), 409, { capped, rejected });
 
-          const jobs = yield* library.queue.enqueue(open);
+          const jobs = yield* library.queue.enqueue(open, sent.set);
           return json({ jobs, rejected, capped }, 202);
         }),
         ))

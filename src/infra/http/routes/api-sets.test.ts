@@ -64,6 +64,12 @@ describe("sets api", () => {
     await call("DELETE", `/sets/${id}`);
   });
 
+  it("passes the set of a capture request to the queue", async () => {
+    const res = await call("POST", "/captures", { urls: ["https://queued.example"], set: "s9" });
+    expect(res.status).toBe(202);
+    expect(db.query("SELECT job_id, set_id FROM job_sets").all()).toEqual([{ job_id: res.body.jobs[0].jobId, set_id: "s9" }]);
+  });
+
   it("answers 404 for a set that is not there", async () => {
     expect((await call("PATCH", "/sets/nope", { name: "x" })).status).toBe(404);
     expect((await call("PUT", "/sets/nope/pages", { add: [] })).status).toBe(404);

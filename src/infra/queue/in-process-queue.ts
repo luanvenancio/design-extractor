@@ -34,8 +34,8 @@ export interface QueueStatus extends Settings {
 }
 
 export interface CaptureQueue {
-  /** One job per address: a link that is already queued or running returns that job. */
-  readonly enqueue: (urls: readonly string[]) => Effect.Effect<{ jobId: string; url: string }[]>;
+  /** One job per address: a link that is already queued or running returns that job. With `setId`, the saved page joins that set. */
+  readonly enqueue: (urls: readonly string[], setId?: string) => Effect.Effect<{ jobId: string; url: string }[]>;
   /** False when no open job has that id. */
   readonly cancel: (jobId: string) => Effect.Effect<boolean>;
   readonly cancelQueued: Effect.Effect<number>;
@@ -89,7 +89,7 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     const record = (job: Job, outcome: JobOutcome) =>
       Effect.gen(function* () {
         const state = outcome.kind === "capture" ? "done" : outcome.kind === "unchanged" ? "unchanged" : "failed";
-        yield* store.finish(job.id, state);
+        yield* store.finish(job.id, state, outcome.kind === "failure" ? undefined : outcome.id);
         emit(job, {
           state,
           ...(outcome.kind === "failure" ? { failureId: outcome.id } : { captureId: outcome.id }),
@@ -168,11 +168,11 @@ export const makeCaptureQueue = (options: CaptureQueueOptions): Effect.Effect<Ca
     }).pipe(Effect.orDie);
 
     return {
-      enqueue: (urls) =>
+      enqueue: (urls, setId) =>
         Effect.gen(function* () {
           const jobs: { jobId: string; url: string }[] = [];
           for (const url of urls) {
-            const { job, created } = yield* store.add(url);
+            const { job, created } = yield* store.add(url, setId);
             if (created) emit(job, { state: "queued" });
             jobs.push({ jobId: job.id, url: job.url });
           }
