@@ -47,3 +47,8 @@ prototype/
 
 # mutation testing sandbox
 .stryker-tmp/
+
+# throwaway lab pages that show captured page content: keep them local
+web/lab/cards/
+web/lab/moves/
+web/lab/panel/
