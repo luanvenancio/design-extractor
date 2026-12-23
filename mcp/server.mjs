@@ -61,6 +61,30 @@ const missing = (id) => fail(`No capture matches "${id}". Call list_captures to 
 
 const TOOLS = [
   {
+    name: "search_sections",
+    description: "Find the parts of captured pages that match a description, such as 'frequently asked questions' or 'footer with newsletter signup'. Use it when you need how one thing was solved, rather than a whole site.",
+    inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+    run: async ({ query }) => {
+      const q = String(query ?? "").trim()
+      if (!q) return fail("Describe the part you are looking for.")
+      const { data } = await json(`/api/sections?q=${encodeURIComponent(q)}&limit=10`)
+      if (!data.length) return text(`No section matches "${q}".`)
+      return text(data.map((s) => `${s.captureId.slice(0, 8)}  section ${s.index}  ${s.kind ?? ""}  ${host(s.url)}  —  ${s.text.slice(0, 90)}`).join("\n") + "\n\nCall get_section to see one.")
+    },
+  },
+  {
+    name: "get_section",
+    description: "The picture of one section found by search_sections.",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, section: { type: "number" } }, required: ["id", "section"] },
+    run: async ({ id, section }) => {
+      const c = await find(id)
+      if (!c) return missing(id)
+      const res = await get(`/api/captures/${c.id}/sections/${Number(section)}`)
+      if (!res.ok) return fail(`That section is not available (${res.status}).`)
+      return { content: [{ type: "image", data: Buffer.from(await res.arrayBuffer()).toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `Section ${section} of ${c.url}.` }] }
+    },
+  },
+  {
     name: "list_captures",
     description: "List the captured web pages in Design Extractor: id, state, host and title. Start here to find a capture to use as a design base.",
     inputSchema: { type: "object", properties: {} },

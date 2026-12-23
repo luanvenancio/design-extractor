@@ -5,6 +5,7 @@ const base: VersionFacts = {
   contentHash: "h1",
   status: "complete",
   pageType: "saas",
+  reading: 2,
   headingFont: "Inter",
   bodyFont: "Inter",
   pageHeight: 4000,
@@ -52,4 +53,11 @@ describe("judge: is a new capture different enough to keep?", () => {
     expect(judge(base, next({ embedding: null })).considerable).toBe(false);
     expect(judge({ ...base, embedding: null }, next({ embedding: [0, 1, 0] })).considerable).toBe(false);
   });
+});
+
+import { expect as expects, test as check } from "bun:test";
+check("an unchanged page is kept again when it is now read more fully", () => {
+  const facts = { contentHash: "a", status: "complete", pageType: "saas", reading: 0, headingFont: "Inter", bodyFont: "Inter", pageHeight: 1000, contentWidth: 800, palette: [], embedding: null } as const;
+  expects(judge(facts, { ...facts, contentHash: "a", reading: 1 }).considerable).toBe(true);
+  expects(judge({ ...facts, reading: 2 }, { ...facts, contentHash: "b", reading: 2 }).considerable).toBe(false);
 });

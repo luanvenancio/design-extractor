@@ -14,6 +14,7 @@ import {
   textEmbeddingProducer,
   visualEmbeddingProducer,
 } from "@infra/search/producers";
+import { sectionsProducer } from "@infra/search/sections";
 import { gemmaLabelsProducerIfAvailable } from "@infra/search/ollama-labels";
 import { makeModels } from "@infra/external/models";
 import { observability } from "@infra/observability/observability";
@@ -40,6 +41,7 @@ const producers: EnrichmentProducer<unknown>[] = [
   pageTextProducer(blobs),
   textEmbeddingProducer(blobs, models),
   visualEmbeddingProducer(blobs, models),
+  sectionsProducer(blobs, models),
 ];
 
 if (withGemma) {

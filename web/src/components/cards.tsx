@@ -2,7 +2,7 @@
 // its element only declares where the picture lives and what the words are.
 import { memo, useEffect, useRef } from "react"
 
-import { CARD_SIZES, fetchDetail, hostOf, imageBase, titleOf, watchJob, type Capture, type Failure, type Job } from "@/lib/api"
+import { CARD_SIZES, PAGE_WIDTH, fetchDetail, hostOf, imageBase, titleOf, watchJob, type Capture, type Failure, type Job, type SectionHit } from "@/lib/api"
 import { versionDate } from "@/components/VersionHistory"
 import { mountGenerating, type GeneratingHandle } from "@/lib/generating"
 
@@ -14,16 +14,18 @@ export const shortDate = (t: number) => new Intl.DateTimeFormat("en-GB", { day: 
 export const CARD_MAX_RATIO = 1.7
 export const captureRatio = (c: Capture) => Math.min(c.height / Math.max(c.width, 1), CARD_MAX_RATIO)
 
+export const sectionRatio = (s: SectionHit) => Math.min(s.height / PAGE_WIDTH, CARD_MAX_RATIO)
+
 // Memoised: the canvas re-renders on every selection, and with hundreds of cards that must
 // not touch the ones that did not change.
-export const CaptureCard = memo(function CaptureCard({ capture, selected, first }: { capture: Capture; selected: boolean; first?: string | undefined }) {
-  const ratio = captureRatio(capture)
+export const CaptureCard = memo(function CaptureCard({ capture, selected, first, part }: { capture: Capture; selected: boolean; first?: string | undefined; /** the part of the page a search found: shown instead of the top */ part?: SectionHit | undefined }) {
+  const ratio = part ? sectionRatio(part) : captureRatio(capture)
   return (
     <button className="card" data-selected={selected}>
       <div className="card-shot pic" style={{ aspectRatio: `1 / ${ratio}` }}>
         {/* left empty on purpose: the canvas surface owns the picture (a texture on the GPU canvas).
             `first` is a picture the page already holds, shown until the texture is ready. */}
-        <div data-base={imageBase(capture.id)} data-sizes={SIZES} data-ratio={ratio} data-first={first} />
+        <div data-base={part?.image ?? imageBase(capture.id)} data-sizes={SIZES} data-ratio={ratio} data-first={part ? undefined : first} />
         {FLAG[capture.status] && <span className="card-flag">{FLAG[capture.status]}</span>}
         {capture.pages >= 2 && <span className="card-pages">{capture.pages} pages</span>}
       </div>

@@ -27,6 +27,8 @@ export const RunnerRequest = Schema.Union([
 ]);
 export type RunnerRequest = typeof RunnerRequest.Type;
 
+type SiteSnapshot = import("@core/domain/types").SiteSnapshot;
+
 export interface WireCaptureSuccess {
   readonly snapshot: {
     readonly id: string;
@@ -39,6 +41,7 @@ export interface WireCaptureSuccess {
     readonly screenshotPath?: string;
     readonly links?: readonly PageLink[];
     readonly text?: string;
+    readonly sections?: NonNullable<SiteSnapshot["sections"]>;
   };
   readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string };
   readonly diagnostics: HarvestDiagnostics;

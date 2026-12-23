@@ -26,6 +26,8 @@ export interface VersionFacts {
   readonly contentHash: string;
   readonly status: CaptureStatus;
   readonly pageType: PageType | null;
+  /** How much this version was able to read of the page: see readingOf. */
+  readonly reading: number;
   readonly headingFont: string | null;
   readonly bodyFont: string | null;
   readonly pageHeight: number | null;
@@ -34,6 +36,10 @@ export interface VersionFacts {
   /** Unit-length image vector; absent when the model was not available. */
   readonly embedding: readonly number[] | null;
 }
+
+/** One point for fonts and colours read from the visible text, one for the page's sections. */
+export const readingOf = (signals: { readonly bodySize?: number; readonly sectionCount?: number } | null): number =>
+  Number(signals?.bodySize !== undefined) + Number(signals?.sectionCount !== undefined);
 
 export interface Verdict {
   readonly considerable: boolean;
@@ -71,8 +77,10 @@ const relative = (a: number, b: number) => Math.abs(a - b) / Math.max(a, b, 1);
 
 /** `next` against the newest stored version. The first capture of an address never gets here: it is always kept. */
 export const judge = (previous: VersionFacts, next: VersionFacts): Verdict => {
-  if (previous.contentHash === next.contentHash) return { considerable: false, reasons: [] };
-  const reasons: string[] = [];
+  // a fuller reading is worth keeping even of an unchanged page: it is how old captures get what they lack
+  const fuller = next.reading > previous.reading;
+  if (previous.contentHash === next.contentHash && !fuller) return { considerable: false, reasons: [] };
+  const reasons: string[] = fuller ? ["read more fully than the stored version"] : [];
   if (previous.status !== next.status) reasons.push(`status ${previous.status} -> ${next.status}`);
   if (previous.pageType !== next.pageType) reasons.push(`page type ${previous.pageType} -> ${next.pageType}`);
   if (previous.headingFont !== next.headingFont) reasons.push(`heading font ${previous.headingFont} -> ${next.headingFont}`);

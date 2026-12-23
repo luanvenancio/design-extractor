@@ -9,7 +9,7 @@ import { Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
 import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
-import { CaptureCard, FailedCard, GeneratingCard, captureRatio } from "@/components/cards"
+import { CaptureCard, FailedCard, GeneratingCard, captureRatio, sectionRatio } from "@/components/cards"
 import { CapturePanel } from "@/components/CapturePanel"
 import { ImportStatus } from "@/components/ImportStatus"
 import { versionDate } from "@/components/VersionHistory"
@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, startCaptures, titleOf, type Capture, type Failure, type Item, type Job } from "@/lib/api"
+import { fetchCapturesById, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
 import { GROUPS } from "@/lib/groups"
 import { CARDS_UP_TO, useImport } from "@/lib/use-import"
@@ -27,7 +27,7 @@ import { showTip } from "@/lib/tips"
 /** A capture being made, as a node on the canvas. Its id is `job:` + the job's. */
 type JobNode = { kind: "job"; id: string; job: Job }
 type Node = Item | JobNode
-type Results = { q: string; hits: { id: string; score: number | null }[]; filter: Filter; /** set when the group is "more like" a capture, not a search */ label?: string }
+type Results = { q: string; hits: { id: string; score: number | null }[]; filter: Filter; /** by capture id: the part its card shows */ sections?: Map<string, SectionHit>; /** set when the group is "more like" a capture, not a search */ label?: string }
 /** Where a link the person added should land: before this card, in this column. */
 type Slot = { before: string | null; col?: number | undefined }
 
@@ -258,7 +258,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const resultIds = results ? results.hits.map((h) => h.id).filter((id) => byId.has(id)) : []
   const inResults = new Set(resultIds)
 
-  const heightOf = (n: Node | undefined) => (!n ? 0 : n.kind === "job" ? (dyn.current.get(n.id) ?? (overs.current.get(n.job.id) ? CARD_W * captureRatio(overs.current.get(n.job.id)!) : CARD_W * (1080 / 1280)) + META_H) : n.kind === "failure" ? CARD_W * 0.75 + META_H : CARD_W * captureRatio(n) + META_H)
+  const partOf = (id: string) => results?.sections?.get(id)
+  const heightOf = (n: Node | undefined) => (!n ? 0 : n.kind === "job" ? (dyn.current.get(n.id) ?? (overs.current.get(n.job.id) ? CARD_W * captureRatio(overs.current.get(n.job.id)!) : CARD_W * (1080 / 1280)) + META_H) : n.kind === "failure" ? CARD_W * 0.75 + META_H : CARD_W * (partOf(n.id) ? sectionRatio(partOf(n.id)!) : captureRatio(n)) + META_H)
 
   const buildLayout = () => {
     const ids = order.current.filter((id) => !inResults.has(id))
@@ -404,7 +405,16 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     // words may wait for a language model to load on the first search; a filter on its own does not
     if (q.trim()) searchTimer.current = window.setTimeout(() => mine === searchSeq.current && setSlowNote(true), 2500)
     searchLibrary(q.trim(), f).then(
-      async (hits) => {
+      async (siteHits) => {
+        // a site with a part that answers the words comes first and shows that part; without one it is as before
+        const words = q.trim()
+        const sections = words ? await searchSections(words).catch(() => new Map<string, SectionHit>()) : new Map<string, SectionHit>()
+        // with filters on, only what the filtered search also found
+        const narrowed = !!(f.type || f.status)
+        const found = new Map(siteHits.map((h) => [h.id, h]))
+        for (const id of sections.keys()) if (narrowed && !found.has(id)) sections.delete(id)
+        const hits = [...[...sections.keys()].map((id) => found.get(id) ?? { id, score: null }), ...siteHits.filter((h) => !sections.has(h.id))]
+
         // a hit can be an older version of an address: its card comes with the results
         const known = new Set(itemsRef.current.map((it) => it.id))
         const older = await fetchCapturesById(hits.map((h) => h.id).filter((id) => !known.has(id))).catch(() => [])
@@ -412,7 +422,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         window.clearTimeout(searchTimer.current)
         flyToResults.current = hits.length > 0
         setExtra(older)
-        setResults({ q: q.trim(), hits, filter: f })
+        setResults({ q: q.trim(), hits, filter: f, sections })
         setSearching(false)
         setSlowNote(false)
       },
@@ -613,13 +623,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
             </div>
           ))}
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
-            <div key={n.kind === "capture" ? `${n.id}.${n.versions}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
+            <div key={n.kind === "capture" ? `${n.id}.${n.versions}.${partOf(n.id)?.index ?? ""}` : n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
                 <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
                 <FailedCard failure={n} selected={selected === n.id} />
               ) : (
-                <CaptureCard capture={n} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} />
+                <CaptureCard capture={n} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} part={partOf(n.id)} />
               )}
             </div>
           ))}
@@ -730,6 +740,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       {panelItem && (
         <CapturePanel
           item={panelItem}
+          section={partOf(panelItem.id)}
           position={flat.includes(panelItem.id) ? `${flat.indexOf(panelItem.id) + 1} of ${flat.length.toLocaleString("en-US")}` : ""}
           onClose={() => select(null)}
           onStep={step}
