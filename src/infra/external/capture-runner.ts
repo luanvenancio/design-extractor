@@ -26,14 +26,19 @@ const readRequest = Schema.decodeUnknownSync(Schema.fromJsonString(RunnerRequest
 const send = (message: object) => process.stdout.write(JSON.stringify(message) + "\n");
 
 const adapter = PlaywrightHarvesterAdapter.init((effect) => void fork(effect), workDir);
-/** Captures in progress, so a cancel can reach them and closing can wait for them. */
+/** Captures and links visits in progress, so a cancel can reach them and closing can wait for them. */
 const running = new Map<string, Fiber.Fiber<void>>();
 
-const handle = (id: string, url: string) =>
-  adapter.capture(url, (progress) => send({ id, progress })).pipe(
-    Effect.map(({ snapshot, paths, diagnostics }) =>
-      send({ id, result: { _tag: "Ok", value: { snapshot: { ...snapshot, timestamp: snapshot.timestamp.toISOString() }, paths, diagnostics } } }),
-    ),
+const work = (type: "capture" | "links", id: string, url: string): Effect.Effect<object, HarvestError> =>
+  type === "links"
+    ? adapter.links(url).pipe(Effect.map((links) => ({ links })))
+    : adapter.capture(url, (progress) => send({ id, progress })).pipe(
+        Effect.map(({ snapshot, paths, diagnostics }) => ({ snapshot: { ...snapshot, timestamp: snapshot.timestamp.toISOString() }, paths, diagnostics })),
+      );
+
+const handle = (type: "capture" | "links", id: string, url: string) =>
+  work(type, id, url).pipe(
+    Effect.map((value) => send({ id, result: { _tag: "Ok", value } })),
     Effect.catch((error) => Effect.sync(() => send({ id, result: { _tag: "Err", error: toWire(error) } }))),
     // a bug rather than a failed page: still answered, so the server is not left waiting
     Effect.catchDefect((cause) =>
@@ -62,9 +67,9 @@ lines.on("line", (line) => {
     if (fiber) Effect.runFork(Fiber.interrupt(fiber));
     return;
   }
-  const { id, url, trace } = request;
-  const capture = handle(id, url).pipe(Effect.annotateLogs({ url }));
-  const fiber = fork(trace ? capture.pipe(Effect.withParentSpan(Tracer.externalSpan(trace))) : capture);
+  const { type, id, url, trace } = request;
+  const job = handle(type, id, url).pipe(Effect.annotateLogs({ url }));
+  const fiber = fork(trace ? job.pipe(Effect.withParentSpan(Tracer.externalSpan(trace))) : job);
   running.set(id, fiber);
   fiber.addObserver(() => void running.delete(id));
 });

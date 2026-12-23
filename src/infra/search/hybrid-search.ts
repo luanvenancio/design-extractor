@@ -41,7 +41,7 @@ const DEFAULT_WEIGHTS = { text: 0.4, vector: 0.6 };
 const WEIGHTS_WITH_VISUAL = { text: 0.35, vector: 0.15, visual: 0.5 };
 const CANDIDATE_POOL_SIZE = 50;
 
-const cosineSimilarity = (a: readonly number[], b: readonly number[]): number => {
+const cosineSimilarity = (a: ArrayLike<number>, b: ArrayLike<number>): number => {
   let dot = 0;
   let normA = 0;
   let normB = 0;
@@ -54,6 +54,29 @@ const cosineSimilarity = (a: readonly number[], b: readonly number[]): number =>
   }
   if (normA === 0 || normB === 0) return 0;
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+};
+
+type Vectors = readonly { readonly captureId: string; readonly vector: Float32Array }[];
+
+const cache = new WeakMap<Database, { stamp: string; kinds: Map<string, Vectors> }>();
+
+/**
+ * One kind's vectors, parsed once and kept until the database changes: `data_version` moves when
+ * another connection writes, `total_changes` when this one does.
+ */
+const vectorsOf = (db: Database, kind: "text" | "visual"): Vectors => {
+  const version = (db.query("PRAGMA data_version").get() as { data_version: number }).data_version;
+  const changes = (db.query("SELECT total_changes() AS n").get() as { n: number }).n;
+  const stamp = `${version} ${changes}`;
+  let held = cache.get(db);
+  if (held?.stamp !== stamp) cache.set(db, (held = { stamp, kinds: new Map() }));
+  let vectors = held.kinds.get(kind);
+  if (!vectors) {
+    const rows = db.query("SELECT capture_id, vector_json FROM search_vectors WHERE kind = ?").all(kind) as { capture_id: string; vector_json: string }[];
+    vectors = rows.map((r) => ({ captureId: r.capture_id, vector: Float32Array.from(JSON.parse(r.vector_json) as number[]) }));
+    held.kinds.set(kind, vectors);
+  }
+  return vectors;
 };
 
 const minMaxNormalize = (values: Map<string, number>): Map<string, number> => {
@@ -105,12 +128,18 @@ const facetIdsFor = (db: Database, facets: SearchFacetFilter): Set<string> | nul
 export const facetCandidates = (db: Database, facets: SearchFacetFilter): Effect.Effect<Set<string> | null, DatabaseError> =>
   query("search.facets", () => facetIdsFor(db, facets));
 
+/**
+ * How much a word counts by where it is, in the columns' order (capture_id is not searched): the user's
+ * note, then the title and address; what the page says and the generated description count least.
+ */
+const COLUMN_WEIGHTS = "0, 8, 0.5, 3, 10, 6, 3, 2, 3, 1";
+
 const textCandidates = (db: Database, text: string, exclude: number): Map<string, number> => {
   // FTS5's bm25() is "lower is better" (often negative); we only need its
   // ordering, so raw values are fine as an intermediate before normalizing.
   const rows = db
     .query(
-      `SELECT capture_id, bm25(search_fts) AS raw_score FROM search_fts
+      `SELECT capture_id, bm25(search_fts, ${COLUMN_WEIGHTS}) AS raw_score FROM search_fts
        WHERE search_fts MATCH ? ORDER BY raw_score LIMIT ${CANDIDATE_POOL_SIZE + exclude}`,
     )
     .all(text) as { capture_id: string; raw_score: number }[];
@@ -123,15 +152,8 @@ const vectorCandidates = (
   db: Database,
   embedding: { readonly vector: readonly number[]; readonly kind: "text" | "visual" },
 ): Map<string, number> => {
-  const rows = db
-    .query(`SELECT capture_id, vector_json FROM search_vectors WHERE kind = ?`)
-    .all(embedding.kind) as { capture_id: string; vector_json: string }[];
-
-  const scored = rows
-    .map((r) => ({
-      captureId: r.capture_id,
-      score: cosineSimilarity(embedding.vector, JSON.parse(r.vector_json) as number[]),
-    }))
+  const scored = vectorsOf(db, embedding.kind)
+    .map((r) => ({ captureId: r.captureId, score: cosineSimilarity(embedding.vector, r.vector) }))
     .sort((a, b) => b.score - a.score)
     .slice(0, CANDIDATE_POOL_SIZE);
 
@@ -144,14 +166,10 @@ const visualCandidates = (
   visual: { readonly vector: readonly number[]; readonly floor: number; readonly margin?: number },
   exclude: ReadonlySet<string>,
 ): { scores: Map<string, number>; cosines: Map<string, number> } => {
-  const rows = db.query(`SELECT capture_id, vector_json FROM search_vectors WHERE kind = 'visual'`).all() as {
-    capture_id: string;
-    vector_json: string;
-  }[];
   const cosines = new Map(
-    rows
-      .filter((r) => !exclude.has(r.capture_id))
-      .map((r) => [r.capture_id, cosineSimilarity(visual.vector, JSON.parse(r.vector_json) as number[])] as [string, number])
+    vectorsOf(db, "visual")
+      .filter((r) => !exclude.has(r.captureId))
+      .map((r) => [r.captureId, cosineSimilarity(visual.vector, r.vector)] as [string, number])
       .filter(([, cos]) => cos >= visual.floor)
       .sort((a, b) => b[1] - a[1])
       .slice(0, CANDIDATE_POOL_SIZE),
@@ -172,18 +190,12 @@ const closest = (
   captureId: string,
   options: { readonly limit: number; readonly floor: number; readonly exclude?: ReadonlySet<string> },
 ): { captureId: string; score: number }[] => {
-  const seed = db.query(`SELECT vector_json FROM search_vectors WHERE capture_id = ? AND kind = 'visual'`).get(captureId) as
-    | { vector_json: string }
-    | null;
+  const vectors = vectorsOf(db, "visual");
+  const seed = vectors.find((r) => r.captureId === captureId)?.vector;
   if (!seed) return [];
-  const vector = JSON.parse(seed.vector_json) as number[];
-  const rows = db.query(`SELECT capture_id, vector_json FROM search_vectors WHERE kind = 'visual' AND capture_id != ?`).all(captureId) as {
-    capture_id: string;
-    vector_json: string;
-  }[];
-  return rows
-    .filter((r) => !options.exclude?.has(r.capture_id))
-    .map((r) => ({ captureId: r.capture_id, score: cosineSimilarity(vector, JSON.parse(r.vector_json) as number[]) }))
+  return vectors
+    .filter((r) => r.captureId !== captureId && !options.exclude?.has(r.captureId))
+    .map((r) => ({ captureId: r.captureId, score: cosineSimilarity(seed, r.vector) }))
     .filter((r) => r.score >= options.floor)
     .sort((a, b) => b.score - a.score)
     .slice(0, options.limit);

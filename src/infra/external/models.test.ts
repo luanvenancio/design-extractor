@@ -19,7 +19,6 @@ const fakeBackend = () => {
     generateEmbedding: (text) => work(text, [1]),
     embedTextForImages: (text) => work(text, [1]),
     embedImage: (path) => work(path, [1]),
-    classifyImage: (path) => work(path, ["x"]),
   };
   return { backend, log, peak: () => peak };
 };
@@ -31,7 +30,7 @@ describe("models", () => {
     const t = fakeBackend();
     const models = await modelsFor(t.backend);
     await Effect.runPromise(
-      Effect.all([models.embedImage("a"), models.embedText("b"), models.classifyImage("c"), models.embedForImages("d")], { concurrency: "unbounded" }),
+      Effect.all([models.embedImage("a"), models.embedText("b"), models.embedImage("c"), models.embedForImages("d")], { concurrency: "unbounded" }),
     );
     expect([t.log.length, t.peak()]).toEqual([4, 1]);
   });

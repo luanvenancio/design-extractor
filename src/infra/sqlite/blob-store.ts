@@ -3,6 +3,7 @@ import { StorageError } from "@core/errors/domain";
 import { createHash } from "crypto";
 import { promises as fs } from "fs";
 import path from "path";
+import { writeFileAtomic } from "@infra/fs/write-atomic";
 
 /**
  * Content-addressable blob storage (ADR-3). A blob's name IS the sha256 of
@@ -42,13 +43,10 @@ export const createFileBlobStore = (baseDir: string): BlobStore => {
         const hash = `${extension}:${digest}`;
         const filePath = pathFor(hash);
         await fs.mkdir(path.dirname(filePath), { recursive: true });
-        // Content-addressed: if it's already there, the bytes are identical
-        // by construction (same hash), so re-writing would be wasted IO.
-        try {
-          await fs.access(filePath);
-        } catch {
-          await fs.writeFile(filePath, bytes);
-        }
+        // Content-addressed: a file of the right length is already these bytes, so it is not
+        // written again. A shorter one is left over from a crash and is replaced.
+        const size = await fs.stat(filePath).then((s) => s.size, () => -1);
+        if (size !== bytes.length) await writeFileAtomic(filePath, bytes);
         return hash;
       }),
     get: (hash) => file("blobs.get", () => fs.readFile(pathFor(hash))),

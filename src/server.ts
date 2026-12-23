@@ -21,6 +21,7 @@ const api = createApiHandler(library);
 
 const server = Bun.serve({
   port: env.PORT,
+  hostname: env.HOST,
   // a first search waits for the models to load
   idleTimeout: 120,
   fetch(req, srv) {
@@ -44,6 +45,8 @@ publish = (event) => void server.publish(JOBS_TOPIC, JSON.stringify({ type: "job
 // a frame is a picture of the page being visited; every other step is a short note
 publishProgress = (jobId, progress) =>
   void server.publish(JOBS_TOPIC, JSON.stringify({ type: progress.stage === "frame" ? "frame" : "progress", jobId, ...progress }));
+
+Effect.runFork(library.warmModels);
 
 let stopping = false;
 const stop = async () => {

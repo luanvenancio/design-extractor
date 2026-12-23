@@ -4,7 +4,9 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import { Cause, Context, Effect, Layer, ManagedRuntime } from "effect";
 import type { Env } from "@config/env";
 import type { IHarvester } from "@core/domain/ports";
+import type { PageLink } from "@core/domain/types";
 import type { AiError } from "@core/errors/domain";
+import type { HarvestError } from "@core/errors/harvest";
 import type { CaptureProgress } from "@core/domain/progress";
 import { makeCaptureSite } from "@app/usecases/capture-site.usecase";
 import { MIN_VISUAL_SCORE, Search, makeSearch } from "@app/usecases/search-library.usecase";
@@ -16,15 +18,16 @@ import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent
 import {
   colorPaletteProducer,
   designDescriptionProducer,
+  pageTextProducer,
   textEmbeddingProducer,
   visualEmbeddingProducer,
-  visualTagsProducer,
 } from "@infra/search/producers";
 import { warmCardPictures } from "@infra/image/card-cache";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
+import { lockLibrary } from "@infra/sqlite/library-lock";
 
 /** Cosine similarity a capture needs, when it matches by meaning alone, to count as a search result. */
 const DEFAULT_MIN_VECTOR_SCORE = 0.3;
@@ -40,6 +43,10 @@ export interface Library {
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearch>;
   readonly derivedDir: string;
+  /** Loads the models ahead of the first search, when there is anything to search. */
+  readonly warmModels: Effect.Effect<void>;
+  /** The menu links of a page, from a visit of its own outside the queue. Interrupting it cancels the visit. */
+  readonly findLinks: (url: string) => Effect.Effect<PageLink[], HarvestError>;
   /** Where logs, spans and metrics go; provide it to whatever runs outside the runtime. */
   readonly observability: Layer.Layer<never>;
   readonly shutdown: () => Promise<void>;
@@ -74,6 +81,8 @@ export const createLibrary = (
   const derivedDir = path.join(dataDir, "derived");
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(derivedDir, { recursive: true });
+  // before anything reads the queue: a second server must not touch the first one's jobs
+  const unlock = lockLibrary(dataDir);
   const blobs = createFileBlobStore(path.join(dataDir, "blobs"));
 
   const databaseLayer = Layer.effect(
@@ -110,11 +119,11 @@ export const createLibrary = (
       const db = yield* Database;
       const models = yield* Models;
       const failures = createFailureRepository(db);
-      const quickProducers = [designDescriptionProducer(blobs), colorPaletteProducer(blobs)];
+      const quickProducers = [designDescriptionProducer(blobs), colorPaletteProducer(blobs), pageTextProducer(blobs)];
       // the quick ones too: a process killed right after a save leaves them unmade
       const workerProducers = Effect.map(models.ready, (ready) => [
         ...quickProducers,
-        ...(ready ? [textEmbeddingProducer(blobs, models), visualTagsProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : []),
+        ...(ready ? [textEmbeddingProducer(blobs, models), visualEmbeddingProducer(blobs, models)] : []),
       ]);
       const worker = yield* makeModelWorker({ db, producers: workerProducers });
       const captureSite = makeCaptureSite({
@@ -157,24 +166,32 @@ export const createLibrary = (
   // each layer is built after the ones it is provided with and released before them: queue, runner, database
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(queueLayer, searchLayer).pipe(
-      Layer.provide(modelsLayer),
-      Layer.provide(harvesterLayer),
+      Layer.provideMerge(modelsLayer),
+      // merged, not only provided: the visits that read a page's menu use it outside the queue
+      Layer.provideMerge(harvesterLayer),
       Layer.provideMerge(databaseLayer),
       Layer.provide(observability),
     ),
   );
-  const services = runtime.runSync(
+  const { harvester, models, ...services } = runtime.runSync(
     Effect.gen(function* () {
-      return { db: yield* Database, queue: yield* CaptureQueueService, search: yield* Search };
+      return { db: yield* Database, queue: yield* CaptureQueueService, search: yield* Search, harvester: yield* Harvester, models: yield* Models };
     }),
   );
+  const warmModels = Effect.suspend(() =>
+    services.db.query("SELECT 1 FROM captures LIMIT 1").get()
+      ? Effect.asVoid(Effect.all([orNothing(models.embedText("warm")), orNothing(models.embedForImages("warm"))]))
+      : Effect.void,
+  ).pipe(Effect.provide(observability));
 
   return {
     ...services,
     blobs,
     failures: createFailureRepository(services.db),
     derivedDir,
+    warmModels,
+    findLinks: (url) => harvester.links(url),
     observability,
-    shutdown: () => runtime.dispose(),
+    shutdown: () => runtime.dispose().finally(unlock),
   };
 };

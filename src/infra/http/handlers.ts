@@ -10,7 +10,8 @@ import type { Library } from "@infra/composition-root";
 import { cachedCardPicture } from "@infra/image/card-cache";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
-import { deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
+import { saveLinks } from "@infra/sqlite/site-links";
+import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
   Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, NoteBody, PageTypeParam, QueueBody, RequestShape, StatusParam,
 } from "./contract";
@@ -120,6 +121,30 @@ const captureHandlers = (library: Library) =>
           Effect.gen(function* () {
           const detail = yield* getCaptureDetail(library.db, params.id);
           return detail ? json(detail) : captureNotFound();
+        }),
+        ))
+      // the other pages of its site: those stored, and those its menu links to that could be captured
+      .handle("pages", ({ params }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const waiting = (yield* library.queue.jobs).map((job) => job.url);
+          const pages = yield* getSitePages(library.db, params.id, waiting);
+          return pages ? json(pages) : captureNotFound();
+        }),
+        ))
+      // "Find pages" for a capture made before links were kept: one visit to read its menu, outside the queue,
+      // then the same answer as GET. A page that cannot be read leaves what was known as it was.
+      .handle("findPages", ({ params }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const url = yield* captureUrl(library.db, params.id);
+          if (url === null) return captureNotFound();
+          const links = yield* Effect.exit(library.findLinks(url));
+          if (Exit.isFailure(links)) return problem("Could not read the site's menu", 502);
+          yield* saveLinks(library.db, params.id, links.value);
+          const waiting = (yield* library.queue.jobs).map((job) => job.url);
+          const pages = yield* getSitePages(library.db, params.id, waiting);
+          return pages ? json(pages) : captureNotFound();
         }),
         ))
       // every capture of this capture's address, newest first, each with what changed since the one before

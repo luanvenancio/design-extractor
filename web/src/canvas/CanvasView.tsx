@@ -8,6 +8,7 @@ import { toast } from "sonner"
 import { Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
+import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
 import { CaptureCard, FailedCard, GeneratingCard, captureRatio } from "@/components/cards"
 import { CapturePanel } from "@/components/CapturePanel"
 import { ImportStatus } from "@/components/ImportStatus"
@@ -81,12 +82,14 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // written straight to the DOM: as React state it re-rendered every card on every zoom frame
   const zoomLabel = useRef<HTMLButtonElement>(null)
   const layoutRef = useRef<Layout | null>(null)
-  const live = useRef({ select: (_id: string | null) => {}, step: (_dir: 1 | -1) => {}, clearSearch: () => {}, addLinks: (_links: string[], _at?: { x: number; y: number }) => {}, selected: null as string | null, searchActive: false })
+  const live = useRef({ select: (_id: string | null) => {}, step: (_dir: 1 | -1) => {}, clearSearch: () => {}, addLinks: async (_links: string[], _at?: { x: number; y: number }) => false, selected: null as string | null, searchActive: false })
   const revealTimer = useRef(0)
   // a capture of an address that is already on the canvas plays on top of its card: job id -> that card
   const overs = useRef(new Map<string, Capture>())
   // how many versions each card stands for, read when the pointer rests on one
   const versionsRef = useRef(new Map<string, number>())
+  // the cards with an "N pages" badge: it has the top right, so the pill goes under it
+  const badgedRef = useRef(new Set<string>())
   const hovered = useRef<string | null>(null)
   const pill = useRef<HTMLDivElement>(null)
   const pillText = useRef<HTMLSpanElement>(null)
@@ -104,7 +107,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       return
     }
     el.style.display = "flex"
-    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + 8}px) translateX(-100%)`
+    // the badge grows with the zoom, from 8z to 28.5z below the card's top; it is hidden at 0.4 and under
+    const below = badgedRef.current.has(id!) && s.cam.z > 0.4 ? Math.max(8, 28.5 * s.cam.z + 6) : 8
+    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + below}px) translateX(-100%)`
     if (pillText.current) pillText.current.textContent = `${n} versions`
   }
   const [, bump] = useReducer((x: number) => x + 1, 0)
@@ -150,9 +155,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // a finished job's capture or failure takes the job card's place in the order
   const replaces = useRef(new Map<string, string>())
   const order = useRef<string[]>([])
+  // job id -> its place in the order the jobs were submitted in
+  const submitted = useRef(new Map<string, number>())
 
+  noteJobs(submitted.current, jobs.map((j) => j.id))
   const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
   versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
+  badgedRef.current = new Set(items.flatMap((it) => (it.kind === "capture" && it.pages >= 2 ? [it.id] : [])))
   {
     // the card an address already has is found when its job starts, and remembered: once the new
     // capture is in, the newest card of that address is a different one
@@ -177,6 +186,15 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const nodeIds = new Set(nodes.map((n) => n.id))
   const extras = extra.filter((c) => !nodeIds.has(c.id) && !items.some((it) => it.id === c.id))
   const byId = new Map<string, Node>([...nodes, ...extras].map((n) => [n.id, n]))
+  // a capture that plays over a card stands in for it, so it keeps that card's site and rank
+  const cardOf = (id: string) => {
+    const n = byId.get(id)!
+    return n.kind === "job" ? (overs.current.get(n.job.id) ?? n) : n
+  }
+  const siteOf = (id: string) => {
+    const c = cardOf(id)
+    return c.kind === "job" ? c.job.site : c.site
+  }
 
   {
     const present = new Set(byId.keys())
@@ -222,6 +240,12 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       }
       next = [...front, ...next]
     }
+    const rankOf = (id: string) => {
+      const c = cardOf(id)
+      return c.kind === "job" ? pendingRank(submitted.current, c.job.id) : c.kind === "failure" ? c.attemptedAt : c.firstCapturedAt
+    }
+    // on the first fill every card is new, and the order it came in says where each site is
+    next = gatherSites(next, siteOf, rankOf, freshIds(have, added.map((n) => n.id)))
     order.current = next
   }
 
@@ -244,7 +268,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           const mine = ids.filter((id) => byId.get(id) && groupFor(byId.get(id)!) === g.key)
           return { key: g.key, label: g.label, ids: mine, total: mine.length }
         })
-      : [{ key: "all", label: "", ids, wide: true, total: ids.length }]
+      : [{ key: "all", label: "", ids, wide: true, total: ids.length, siteOf }]
     // search results flow into one temporary group, in columns like the rest of the canvas
     if (resultIds.length) groups.unshift({ key: "results", label: results!.label ?? queryLabel(results!.q, results!.filter), ids: resultIds })
     return computeLayout(groups, (id) => heightOf(byId.get(id)), sticky.current)
@@ -429,9 +453,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // ---------- adding ----------
 
   // Several links at once land side by side around the spot, each taking the place of the card nearest to it.
-  const addLinks = async (links: string[], at?: { x: number; y: number }) => {
+  /** True when the server took at least one of the links. */
+  const addLinks = async (links: string[], at?: { x: number; y: number }): Promise<boolean> => {
     const s = engine.current
-    if (!s || !links.length || adding.current) return
+    if (!s || !links.length || adding.current) return false
     const p = at ?? s.centerWorld()
     const perRow = Math.min(links.length, 6)
     const ungrouped = order.current.filter((id) => !inResults.has(id))
@@ -452,8 +477,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       if (rejected.length) toast(rejected.length > 3 ? `${rejected.length} of those are not web links` : `Not a web link: ${rejected.join(", ")}`)
       if (capped.length) toast(`${capped.length > 3 ? `${capped.length} addresses` : capped.map(hostOf).join(", ")} already has the most versions the library keeps. Delete some from its history first.`)
       if (made.length > 1 && made.length <= CARDS_UP_TO) toast(`Capturing ${made.length} links`)
+      return made.length > 0
     } catch (e) {
       toast(e instanceof Error ? e.message : "Could not start the capture. Is the server running?")
+      return false
     } finally {
       adding.current = false
       setSending(0)
@@ -489,8 +516,21 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setSelected(next)
     requestAnimationFrame(() => engine.current?.reveal(next))
   }
+  /** Selects a capture and flies to its card. */
+  const jumpTo = (id: string) => {
+    window.clearTimeout(revealTimer.current)
+    setSelected(id)
+    requestAnimationFrame(() => {
+      const t = engine.current?.targetOf(id)
+      if (t) engine.current!.flyTo(t)
+    })
+  }
   live.current = { select, step, clearSearch, addLinks, selected, searchActive: !!results || searching }
   const panelItem = selected ? (items.find((it) => it.id === selected) ?? extras.find((c) => c.id === selected) ?? standIn.current.find((c) => c.id === selected)) : undefined
+  // the panel reads the site's other pages again when its saved captures or open jobs change;
+  // every job, a large import's included, which has no cards but still takes the addresses it holds
+  const panelSite = panelItem?.kind === "capture" ? panelItem.site : null
+  const siteKey = panelSite == null ? "" : [...items.flatMap((it) => (it.kind === "capture" && it.site === panelSite ? [it.id] : [])), ...allJobs.flatMap((j) => (j.site === panelSite && (j.state === "queued" || j.state === "running") ? [j.id] : []))].join(",")
   useEffect(() => engine.current?.select(selected), [selected])
 
   // ---------- keys, paste, drop ----------
@@ -599,14 +639,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           onSearch={runSearch}
           onClear={clearSearch}
           onCapture={(links) => void addLinks(links)}
-          onJump={(id) => {
-            window.clearTimeout(revealTimer.current)
-            setSelected(id)
-            requestAnimationFrame(() => {
-              const t = engine.current?.targetOf(id)
-              if (t) engine.current!.flyTo(t)
-            })
-          }}
+          onJump={jumpTo}
           onCommand={(key) => {
             const s = engine.current
             if (key === "fit") layoutRef.current && s?.flyTo(layoutRef.current.bounds)
@@ -705,6 +738,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
             setSelected(null)
             retryFailure(f.id).then(onChanged, onChanged)
           }}
+          siteKey={siteKey}
+          onOpenPage={jumpTo}
+          onAddPages={(urls) => addLinks(urls)}
           capturing={[...overs.current.entries()].some(([jid, there]) => there.id === panelItem.id && jobs.some((j) => j.id === jid))}
           onRemoved={(id, next) => {
             if (id !== selected) return onChanged()

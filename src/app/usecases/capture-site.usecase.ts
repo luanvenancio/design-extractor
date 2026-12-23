@@ -13,6 +13,7 @@ import { judge, type VersionFacts } from "@core/logic/considerable-change";
 import { deriveSignals } from "@core/logic/signals";
 import { derivePalette, topColorShare } from "@infra/image/screenshot";
 import { contentHashOf } from "@infra/sqlite/capture-repository";
+import { noteSeenAddress, saveLinks } from "@infra/sqlite/site-links";
 import { newestVersion } from "@infra/sqlite/version-facts";
 import type { CaptureRepository } from "@infra/sqlite/capture-repository";
 import type { FailureRepository } from "@infra/sqlite/failure-repository";
@@ -73,6 +74,23 @@ export const makeCaptureSite =
       const saveFailed = (cause: unknown) =>
         Effect.logError("Saving a capture failed", Cause.die(cause)).pipe(Effect.andThen(failWith("SaveFailed", String(cause))));
 
+      /** Links that were not read say nothing, so what is stored stays. Failing to store them never costs the capture. */
+      const keepLinks = (captureId: string, links: Captured["snapshot"]["links"]): Effect.Effect<void> =>
+        links === undefined
+          ? Effect.void
+          : saveLinks(db, captureId, links).pipe(
+              Effect.catchCause((cause) => Effect.logWarning("Menu links could not be saved", cause).pipe(Effect.annotateLogs({ captureId }))),
+            );
+
+      /** A redirect to a saved page stores no capture, so the address is noted or it would be offered for ever. */
+      const keepAddress = (captureId: string, address: string): Effect.Effect<void> => {
+        const asked = normalizeUrl(url) ?? url;
+        if (asked === address) return Effect.void;
+        return noteSeenAddress(db, asked, captureId).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("The requested address could not be saved", cause).pipe(Effect.annotateLogs({ captureId }))),
+        );
+      };
+
       /** The new capture, from the database row to the search index. Never half done. */
       const keep = ({ snapshot, paths, diagnostics }: Captured, status: CaptureStatus, reasons: readonly string[], embedding: number[] | null) =>
         Effect.uninterruptible(
@@ -90,6 +108,7 @@ export const makeCaptureSite =
               status,
               degradedReasons: reasons,
             });
+            yield* keepLinks(saved.id, snapshot.links);
             const row = { id: saved.id, url: saved.url, dom_asset: saved.domAsset, screenshot_asset: saved.screenshotAsset };
 
             if (deps.warmCards)
@@ -161,6 +180,9 @@ export const makeCaptureSite =
             };
             const verdict = judge(prior.facts, next);
             if (!verdict.considerable) {
+              // the page was visited all the same: its menu is the newest one known
+              yield* keepLinks(prior.id, snapshot.links);
+              yield* keepAddress(prior.id, address);
               yield* Effect.logInfo("Capture not kept: not different enough from the newest version").pipe(Effect.annotateLogs({ address, newest: prior.id }));
               return done({ kind: "unchanged", id: prior.id, capturedAt: prior.capturedAt });
             }

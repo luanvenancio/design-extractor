@@ -1,6 +1,6 @@
 import type { Effect } from "effect";
 import type { ProgressSink } from "./progress";
-import type { HarvestDiagnostics, SiteSnapshot } from "./types";
+import type { HarvestDiagnostics, PageLink, SiteSnapshot } from "./types";
 import type { AiError } from "../errors/domain";
 import type { HarvestError } from "../errors/harvest";
 
@@ -19,6 +19,12 @@ export interface IHarvester {
    * screenshots, and video recordings. Interrupting it closes the page.
    */
   capture(url: string, onProgress?: ProgressSink): Effect.Effect<Captured, HarvestError>;
+
+  /**
+   * The links of the page's menus, from a short visit: no scrolling, no screenshot.
+   * Fails when the page answers with an error status or cannot be read.
+   */
+  links(url: string): Effect.Effect<PageLink[], HarvestError>;
 }
 
 /** The models, as the rest of the program sees them. */
@@ -30,5 +36,4 @@ export interface IModels {
   readonly embedForImages: (text: string) => Effect.Effect<number[], AiError>;
   /** The top of a screenshot as a vector in the image model's space (unit length). */
   readonly embedImage: (imagePath: string) => Effect.Effect<number[], AiError>;
-  readonly classifyImage: (imagePath: string, threshold?: number) => Effect.Effect<string[], AiError>;
 }

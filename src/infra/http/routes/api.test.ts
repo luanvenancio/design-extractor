@@ -12,8 +12,10 @@ import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
 import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
+import { saveLinks } from "@infra/sqlite/site-links";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
 import { makeCaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
+import { NavigationFailed } from "@core/errors/harvest";
 import { createApiHandler } from "../handlers";
 
 const hints = { articles: 0, codeBlocks: 0, priceMatches: 0, cartControls: 0, forms: 0, headings: 3, images: 5, links: 20, words: 400 };
@@ -24,7 +26,7 @@ const client = (library: Library) => {
   return { request: (path: string, init?: RequestInit) => handler(new Request("http://x/api" + path, init)) };
 };
 
-const build = async () => {
+const build = async (findLinks: Library["findLinks"] = () => Effect.die("no browser in these tests")) => {
   const dir = mkdtempSync(path.join(tmpdir(), "api-"));
   const derivedDir = path.join(dir, "derived");
   mkdirSync(derivedDir);
@@ -94,10 +96,33 @@ const build = async () => {
     queue,
     search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
+    warmModels: Effect.void,
+    findLinks,
     observability: recordLogs().layer,
     shutdown: async () => {},
   };
-  return { api: client(library), library, events, derivedDir };
+  /** Another capture, of any address at any time. */
+  const capture = (id: string, url: string, at: number, urlRaw = url) =>
+    Effect.runPromise(createCaptureRepository(db, blobs).save({
+      snapshot: {
+        id,
+        url,
+        timestamp: new Date(at),
+        meta: { title: id, seoDescription: "" },
+        designDescription: "",
+        signals: { domDepth: 1, nodeCount: 1, pageHeight: 2400, mainContentWidth: 640, typographyRatio: 1, interactiveElements: 0, dominantColors: [], headingFont: { family: null, weight: null }, bodyFont: { family: null, weight: null }, hints },
+      },
+      urlRaw,
+      screenshotPath: shot,
+      screenshotExtension: "jpg",
+      screenshotSize: { width: 640, height: 2400 },
+      captureScale: 2,
+      durationMs: 1,
+      httpStatus: 200,
+      status: "complete",
+      degradedReasons: [],
+    }));
+  return { api: client(library), library, events, derivedDir, capture };
 };
 
 describe("api", () => {
@@ -265,6 +290,112 @@ describe("api: controlling captures", () => {
     const { api } = await paused();
     expect(await (await send(api, "DELETE", "/jobs")).json()).toEqual({ cancelled: 2 });
     expect(await (await send(api, "GET", "/jobs")).json()).toEqual({ data: [] });
+  });
+});
+
+describe("api: the pages of a site", () => {
+  it("says which site each card is on, how many pages it has and when the address was first captured", async () => {
+    const { api, library, capture } = await build();
+    await capture("cap-2", "https://acme.example/pricing", 1_750_000_000_000);
+    await capture("cap-3", "https://blog.acme.example/", 1_600_000_000_000);
+    Effect.runSync(library.failures.save({ id: "fail-2", url: "https://shop.acme.example/", urlRaw: "https://shop.acme.example", attemptedAt: 1, durationMs: 1, errorType: "NavigationFailed", cause: "x", attempts: 1 }));
+    const byId = async (query: string) => {
+      const { data } = (await (await api.request(`/captures${query}`)).json()) as { data: { id: string }[] };
+      return Object.fromEntries(data.map((d) => [d.id, d]));
+    };
+
+    const all = await byId("?all=1");
+    const pricing = { site: "acme.example", pages: 2, firstCapturedAt: 1_700_000_000_000 };
+    expect(all["cap-1"]).toMatchObject(pricing);
+    expect(all["cap-2"]).toMatchObject(pricing);
+    expect(all["cap-3"]).toMatchObject({ site: "acme.example", pages: 2, firstCapturedAt: 1_600_000_000_000 });
+    expect(all["fail-2"]).toMatchObject({ site: "acme.example" });
+    expect(all["fail-1"]).toMatchObject({ site: "nope.example" });
+    expect((await byId("?ids=cap-1"))["cap-1"]).toMatchObject(pricing);
+  });
+
+  it("says the site of a job, in its events and in the open jobs", async () => {
+    const { api, events } = await build();
+    const headers = { "content-type": "application/json" };
+    await api.request("/queue", { method: "PATCH", headers, body: JSON.stringify({ paused: true }) });
+    await api.request("/captures", { method: "POST", headers, body: JSON.stringify({ urls: ["https://docs.a.example/start"] }) });
+    expect(events).toMatchObject([{ state: "queued", site: "a.example" }]);
+    expect(await (await api.request("/jobs")).json()).toMatchObject({ data: [{ state: "queued", site: "a.example" }] });
+  });
+});
+
+describe("api: the pages to offer", () => {
+  type Pages = { links: string; saved: unknown[]; candidates: { url: string; label: string }[] };
+
+  it("offers the menu's pages that are neither saved nor waiting, and lists the saved ones", async () => {
+    const { api, library, capture } = await build();
+    await capture("old", "https://acme.example/about", 1_600_000_000_000);
+    await capture("new", "https://acme.example/about", 1_750_000_000_000);
+    await capture("moved", "https://acme.example/docs/intro", 1_740_000_000_000, "https://www.acme.example/docs/");
+    await capture("other", "https://other.example/", 1_750_000_000_000);
+    const headers = { "content-type": "application/json" };
+    await api.request("/queue", { method: "PATCH", headers, body: JSON.stringify({ paused: true }) });
+    await api.request("/captures", { method: "POST", headers, body: JSON.stringify({ urls: ["https://www.acme.example/blog/"] }) });
+    Effect.runSync(
+      saveLinks(
+        library.db,
+        "cap-1",
+        ["/pricing", "/about", "/docs", "/docs/intro", "/blog", "/careers"].map((p) => ({ href: `https://acme.example${p}`, text: "" })),
+      ),
+    );
+
+    expect((await (await api.request("/captures/cap-1/pages")).json()) as Pages).toEqual({
+      links: "read",
+      saved: [
+        { id: "new", url: "https://acme.example/about", title: "new" },
+        { id: "moved", url: "https://acme.example/docs/intro", title: "moved" },
+      ],
+      candidates: [{ url: "https://acme.example/careers", label: "/careers" }],
+    });
+  });
+
+  it("says when the links were never read, and 404s for an unknown capture", async () => {
+    const { api } = await build();
+    expect(await (await api.request("/captures/cap-1/pages")).json()).toEqual({ links: "unread", saved: [], candidates: [] });
+    expect((await api.request("/captures/missing/pages")).status).toBe(404);
+  });
+});
+
+describe("api: finding the pages of an older capture", () => {
+  const count = (library: Library, table: string) => (library.db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+  it("reads the menu of the capture's page, keeps it and answers with the pages to offer", async () => {
+    const asked: string[] = [];
+    const { api, library } = await build((url) =>
+      Effect.sync(() => {
+        asked.push(url);
+        return [{ href: "https://acme.example/careers", text: "Careers" }];
+      }),
+    );
+    const before = [count(library, "captures"), count(library, "capture_jobs")];
+
+    const response = await api.request("/captures/cap-1/pages", { method: "POST" });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body).toEqual({ links: "read", saved: [], candidates: [{ url: "https://acme.example/careers", label: "Careers" }] });
+    expect(await (await api.request("/captures/cap-1/pages")).json()).toEqual(body);
+    expect(asked).toEqual(["https://acme.example/pricing"]);
+    expect([count(library, "captures"), count(library, "capture_jobs")]).toEqual(before);
+  });
+
+  it("answers 502 when the menu cannot be read, and keeps the links unread", async () => {
+    const { api } = await build(() => Effect.fail(new NavigationFailed({ url: "https://acme.example/pricing", detail: "HTTP 503" })));
+    const response = await api.request("/captures/cap-1/pages", { method: "POST" });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "Could not read the site's menu" });
+    expect(await (await api.request("/captures/cap-1/pages")).json()).toMatchObject({ links: "unread" });
+  });
+
+  it("404s for an unknown capture without visiting anything", async () => {
+    let visited = false;
+    const { api } = await build(() => Effect.sync(() => ((visited = true), [])));
+    expect((await api.request("/captures/missing/pages", { method: "POST" })).status).toBe(404);
+    expect(visited).toBe(false);
   });
 });
 

@@ -13,7 +13,7 @@ flowchart TB
     QUEUE["Capture queue (Effect, jobs kept in SQLite)"]
     WORKER["Model worker<br/>fills in tags and vectors"]
     SEARCH["Search: words + meaning + looks"]
-    AI["Models on this machine (Transformers.js)<br/>MiniLM, CLIP, SigLIP"]
+    AI["Models on this machine (Transformers.js)<br/>MiniLM, SigLIP"]
   end
 
   subgraph Capture["Capture process (Node child)"]
@@ -53,6 +53,8 @@ flowchart TB
 - Anything that touches the database, files, models or network returns an Effect with a typed error (`src/core/errors`). Pure rules stay plain functions.
 - SQL is plain `bun:sqlite`, wrapped by `query()` in `src/infra/sqlite/query.ts`: one call per function, so transactions stay whole.
 - The composition root wires layers for the database, models, search, harvester and queue. Shutdown releases the queue, then the browser runner, then the database.
+- One server per library folder, held by a lock on `server.lock`. Blobs and card pictures are written under a temporary name and renamed.
+- Models load when the server starts, if the library holds anything.
 - Models run one inference at a time. The permit is inside the Models service, so search, the model worker and version comparison all share it.
 
 ## How an import runs
@@ -62,6 +64,8 @@ flowchart TB
 - `bun run jobs [status|pause|resume|cancel [id]|limit <pages>|site-limit <n>]`, or `GET`/`PATCH /api/queue` and `DELETE /api/jobs[/:id]`.
 - A capture runner that crashes or goes silent is replaced and the capture tried again, 3 times in all.
 - A job is done once the capture is saved. Model results follow, one at a time.
+- Same site means the same registrable domain of the stored (normalised, after redirects) address: `docs.acme.dev` and `acme.dev` are one site, tenants of shared hosts (`a.github.io`, `*.vercel.app`) are not, and IP addresses and `localhost` go by host and port (`siteKey` in `src/core/logic/site.ts`, with `tldts`). The per-site limit uses the same rule.
+- Each visit reads the links in the page's header, navigation and footer and keeps them in `site_links`, one row per capture (no row: never read; captures from before it get one from "Find pages", `POST /api/captures/:id/pages`). `GET /api/captures/:id/pages` offers from them the same-site pages not saved, queued or seen (`seen_addresses`), filtered and ordered by `pageCandidates` in `src/core/logic/site-pages.ts`. They are derived data: `captures` is unchanged.
 
 ## Languages
 

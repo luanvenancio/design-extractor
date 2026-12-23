@@ -7,6 +7,7 @@
     "dev": "bun --watch src/server.ts",
     "reprocess": "bun src/cli/reprocess.ts",
     "import": "bun src/cli/import-bookmarks.ts",
+    "backup": "bun src/cli/backup.ts",
     "jobs": "bun src/cli/jobs.ts",
     "test": "bun test"
   },
@@ -23,6 +24,7 @@
     "effect": "4.2.1",
     "playwright": "^1.57.0",
     "sharp": "^0.34.5",
+    "tldts": "^7.6.10",
     "zod": "^4.3.5"
   }
 }

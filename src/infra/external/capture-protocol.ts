@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import type { HarvestDiagnostics, SignalProfile } from "@core/domain/types";
+import type { HarvestDiagnostics, PageLink, SignalProfile } from "@core/domain/types";
 import { HarvestError } from "@core/errors/harvest";
 
 /**
@@ -13,6 +13,13 @@ export const RunnerRequest = Schema.Union([
     id: Schema.String,
     url: Schema.String,
     /** The server's span, so the runner's spans join its trace. */
+    trace: Schema.optional(Schema.Struct({ traceId: Schema.String, spanId: Schema.String, sampled: Schema.Boolean })),
+  }),
+  /** Read the page's menu links; answered with `{ links: PageLink[] }`. */
+  Schema.Struct({
+    type: Schema.Literal("links"),
+    id: Schema.String,
+    url: Schema.String,
     trace: Schema.optional(Schema.Struct({ traceId: Schema.String, spanId: Schema.String, sampled: Schema.Boolean })),
   }),
   /** Stop a capture; the runner sends nothing back for it. */
@@ -30,9 +37,15 @@ export interface WireCaptureSuccess {
     readonly signals: SignalProfile;
     readonly designDescription: string;
     readonly screenshotPath?: string;
+    readonly links?: readonly PageLink[];
+    readonly text?: string;
   };
   readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string };
   readonly diagnostics: HarvestDiagnostics;
+}
+
+export interface WireLinksSuccess {
+  readonly links: PageLink[];
 }
 
 /**

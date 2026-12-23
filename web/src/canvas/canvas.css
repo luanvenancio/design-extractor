@@ -58,6 +58,7 @@ body,
 }
 
 .cv.gpu .card-shot.pic .card-flag,
+.cv.gpu .card-shot.pic .card-pages,
 .cv.gpu .card-shot.pic .card-versions {
   display: none;
 }
@@ -194,7 +195,8 @@ body,
   text-overflow: ellipsis;
 }
 
-.card-flag {
+.card-flag,
+.card-pages {
   position: absolute;
   left: 8px;
   top: 8px;
@@ -203,6 +205,11 @@ body,
   background: rgba(20, 20, 20, 0.86);
   font-size: 11px;
   font-weight: 500;
+}
+
+.card-pages {
+  left: auto;
+  right: 8px;
 }
 
 .card-versions {
@@ -251,6 +258,7 @@ body,
 /* far zoom: text is unreadable, so drop it and keep the picture */
 .cv.far .card-meta > *,
 .cv.far .card-flag,
+.cv.far .card-pages,
 .cv.far .g-meta > *,
 .cv.far .g-extra {
   visibility: hidden;

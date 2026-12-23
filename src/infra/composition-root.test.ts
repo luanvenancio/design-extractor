@@ -72,7 +72,7 @@ describe("library startup", () => {
     const indexed = () => library.db.query("SELECT capture_id FROM search_fts").all();
     for (let i = 0; i < 100 && !indexed().length; i++) await Bun.sleep(20);
 
-    expect(kinds()).toEqual(["color_palette", "design_description", "signals"]);
+    expect(kinds()).toEqual(["color_palette", "design_description", "page_text", "signals"]);
     expect(indexed()).toEqual([{ capture_id: "half" }]);
     await library.shutdown();
   });

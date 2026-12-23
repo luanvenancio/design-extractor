@@ -15,7 +15,8 @@ RUN bun install --cwd web --frozen-lockfile
 COPY . .
 RUN bun run --cwd web build
 
-ENV PORT=3000 DATA_DIR=/data
+# inside a container "this machine" is the container, so listen on all of its interfaces
+ENV PORT=3000 DATA_DIR=/data HOST=0.0.0.0
 VOLUME /data
 EXPOSE 3000
 CMD ["bun", "src/server.ts"]

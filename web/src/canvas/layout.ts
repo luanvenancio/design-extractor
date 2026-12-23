@@ -1,7 +1,8 @@
 // Pure layout: groups of cards packed with no overlap.
 // Input is group membership and card heights; output is a rectangle per card.
 // Nothing here animates. The surface moves cards toward these rectangles.
-import type { Rect } from "./engine"
+
+export type Rect = { x: number; y: number; w: number; h: number }
 
 export const CARD_W = 240
 export const META_H = 46
@@ -10,7 +11,16 @@ const LABEL_H = 54
 const GROUP_GAP_X = 130
 const GROUP_GAP_Y = 120
 
-export type GroupInput = { key: string; label: string; ids: string[]; ranked?: boolean; wide?: boolean; total?: number }
+export type GroupInput = {
+  key: string
+  label: string
+  ids: string[]
+  ranked?: boolean
+  wide?: boolean
+  total?: number
+  /** The site a card belongs to. Consecutive cards of one site are laid out in level rows. */
+  siteOf?: (id: string) => string | undefined
+}
 /** Remembered column per card, per group. Cleared only when a group's size changes a lot. */
 export type Sticky = Map<string, { cols: number; n: number; map: Map<string, number> }>
 export type Label = { id: string; key: string; text: string; count: number }
@@ -45,7 +55,39 @@ function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sti
     h = y - GAP
   } else {
     const tops = new Array(cols).fill(0)
-    for (const id of group.ids) {
+    const ids = group.ids
+    for (let i = 0; i < ids.length; ) {
+      // a site's pages, two or more in a row, line up level: cols at a time, in adjacent columns
+      const site = group.siteOf?.(ids[i]!)
+      let end = i + 1
+      while (site !== undefined && end < ids.length && group.siteOf!(ids[end]!) === site) end++
+      if (end - i >= 2) {
+        // where the run's first row starts; the rows after it start there too, so they read as one block
+        let first = -1
+        for (let at = i; at < end; at += cols) {
+          const chunk = ids.slice(at, Math.min(at + cols, end))
+          const k = chunk.length
+          const top = (s: number) => Math.max(...tops.slice(s, s + k))
+          let start = at === i ? (memo?.map.get(chunk[0]!) ?? -1) : first
+          if (start >= 0) start = Math.min(start, cols - k)
+          else {
+            start = 0
+            for (let s = 1; s <= cols - k; s++) if (top(s) < top(start) - 0.5) start = s
+          }
+          if (at === i) first = start
+          const y = top(start)
+          chunk.forEach((id, j) => {
+            const c = start + j
+            const ch = heightOf(id)
+            memo?.map.set(id, c)
+            local.set(id, { x: c * (CARD_W + GAP), y, w: CARD_W, h: ch })
+            tops[c] = y + ch + GAP
+          })
+        }
+        i = end
+        continue
+      }
+      const id = ids[i++]!
       let c = memo?.map.get(id) ?? -1
       if (c < 0 || c >= cols) {
         c = 0
@@ -109,7 +151,7 @@ export function computeLayout(groups: GroupInput[], heightOf: (id: string) => nu
 }
 
 /** Where a new card should go when dropped at a world point: which group, and which position in it. */
-export function nearestSlot(layout: Layout, order: Map<string, string[]>, p: { x: number; y: number }): { group: string; index: number; col?: number } | null {
+export function nearestSlot(layout: Layout, order: Map<string, string[]>, p: { x: number; y: number }): { group: string; index: number; col?: number | undefined } | null {
   let best: string | null = null
   let bestD = Infinity
   for (const [key, r] of layout.groups) {
