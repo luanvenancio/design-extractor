@@ -1,4 +1,4 @@
-// The canvas chrome: no top bar, the label and count in the corner, grouping as an icon beside the
+// The canvas chrome: no top bar, the label and count in the corner, Sets beside the
 // zoom, a "?" for the shortcuts, and a first-time hint that goes away once used.
 // usage: node web/bench/chrome-check.mjs <folder for the screenshots> [base url]
 import { chromium } from "playwright"
@@ -32,18 +32,15 @@ ok("the dock carries the count", (placeholder ?? "").includes(apiCount.toLocaleS
 const hint = page.getByText("to capture it, or press")
 ok("first-time hint is shown", (await hint.count()) === 1)
 
-// the grouping icon
-const group = page.getByRole("button", { name: "Group by page type" })
-ok("grouping is a button in the top right", (await group.boundingBox())?.x > 1200)
-await group.hover()
-await settle(900)
-await page.screenshot({ path: path.join(out, "c2-group-tooltip.png") })
-await group.click()
-await settle(2500)
-ok("grouping on: labels appear and the button is pressed", (await page.locator(".cv-label strong").count()) > 3 && (await group.getAttribute("aria-pressed")) === "true")
-await page.screenshot({ path: path.join(out, "c3-grouped.png") })
-await group.click()
-await settle(1500)
+// the Sets button
+const sets = page.getByRole("button", { name: "Sets", exact: true })
+ok("Sets is a button in the top right", (await sets.boundingBox())?.x > 1200)
+await sets.click()
+await settle(500)
+await page.screenshot({ path: path.join(out, "c2-sets-menu.png") })
+ok("its menu opens", (await page.locator("[data-sets-menu]").count()) === 1)
+await sets.click()
+await settle(400)
 
 // shortcuts
 await page.getByRole("button", { name: "Keyboard shortcuts" }).click()

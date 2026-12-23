@@ -122,7 +122,7 @@ export function computeLayout(groups: GroupInput[], heightOf: (id: string) => nu
   const place = (b: (typeof blocks)[number], gx: number, gy: number) => {
     groupRects.set(b.g.key, { x: gx, y: gy, w: b.w, h: b.h + LABEL_H })
     rects.set(`label:${b.g.key}`, { x: gx, y: gy, w: b.w, h: LABEL_H })
-    if (b.g.label) labels.push({ id: `label:${b.g.key}`, key: b.g.key, text: b.g.label, count: b.g.ids.length })
+    if (b.g.label) labels.push({ id: `label:${b.g.key}`, key: b.g.key, text: b.g.label, count: b.g.total ?? b.g.ids.length })
     for (const [id, r] of b.local) rects.set(id, { ...r, x: gx + r.x, y: gy + LABEL_H + r.y })
   }
   for (const b of blocks) {
