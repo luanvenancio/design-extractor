@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { Cause, Deferred, Effect, Exit, Scope } from "effect";
 import { recordLogs } from "@infra/observability/testing";
 import { openDatabase } from "@infra/sqlite/db";
+import { createSet, listSets } from "@infra/sqlite/sets-repository";
 import { makeCaptureQueue, type JobEvent, type JobOutcome } from "./in-process-queue";
 
 const tick = () => Bun.sleep(5);
@@ -57,6 +58,19 @@ describe("capture queue", () => {
     expect(t.started).toEqual([A, B, C]);
     expect(t.events.filter((e) => e.url === A).map((e) => e.state)).toEqual(["queued", "running", "done"]);
     expect((await t.run(t.queue.status)).counts).toMatchObject({ done: 1, running: 2, queued: 0 });
+  });
+
+  it("adds a captured page to the set it was asked for", async () => {
+    const t = await setup();
+    Effect.runSync(createSet(t.db, { id: "s", name: "S" }));
+    await t.run(t.queue.enqueue([A], "s"));
+    await tick();
+    t.db.run(
+      `INSERT INTO captures (id, url, url_raw, content_hash, captured_at, status, screenshot_asset, dom_asset) VALUES (?, ?, ?, 'h', 1, 'complete', 's', 'd')`,
+      [`c-${A}`, "https://a.example", A],
+    );
+    await t.finish(A);
+    expect(Effect.runSync(listSets(t.db))[0]!.urls).toEqual(["https://a.example"]);
   });
 
   it("runs one page of a site at a time", async () => {

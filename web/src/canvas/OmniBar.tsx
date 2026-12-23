@@ -3,10 +3,11 @@
 // closing are instant; by pointer, the list rises out of the field (see omni.css).
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react"
 import { Command as CommandPrimitive } from "cmdk"
-import { History, ListFilter, Plus, Search, Type, X } from "lucide-react"
+import { History, Layers, ListFilter, Plus, Search, Type, X } from "lucide-react"
 import { cn } from "cn"
 import { toast } from "sonner"
 
+import { SetChip, drawSetRow, isSetRow, type BarSets, type Row } from "@/components/sets/bar-rows"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Kbd } from "@/components/ui/kbd"
@@ -26,7 +27,6 @@ type Props = {
   status: BarStatus
   jump: JumpItem[]
   options: FilterOption[]
-  grouped: boolean
   /** The fonts and colours in the library, to suggest. */
   facets: Facets
   /** Chips changed while nothing is being searched: they wait for Enter. */
@@ -43,9 +43,9 @@ type Props = {
   onCommand: (key: string) => void
   /** A large import, as part of the panel. */
   queue?: (barOpen: boolean, onJump: (id: string) => void) => ReactNode
+  sets: BarSets
 }
 
-type Row = { value: string; node: ReactNode; hint?: ReactNode; run: () => void }
 type Section = { key: string; heading?: ReactNode | undefined; chips?: boolean | undefined; rows: Row[] }
 
 const CHIPS = "**:[[cmdk-group-items]]:flex **:[[cmdk-group-items]]:flex-wrap **:[[cmdk-group-items]]:gap-1.5 **:[[cmdk-group-items]]:px-1 **:[[cmdk-group-items]]:pb-1"
@@ -226,7 +226,10 @@ export function OmniBar(p: Props) {
 
   // ---------- what the list offers ----------
 
-  const { sections: listed, word, offers } = omniList({ text, filter, active: status.active, grouped: p.grouped, jump: p.jump, options: p.options, facets: p.facets, recent, material: document.documentElement.dataset.omniGlass })
+  const bs = p.sets
+  const cur = bs.current
+  const asking = bs.asking
+  const { sections: listed, first, word, offers } = omniList({ text, filter, active: status.active, searching: status.searching, q: status.q, sets: bs, jump: p.jump, options: p.options, facets: p.facets, recent, material: document.documentElement.dataset.omniGlass })
 
   const run = (key: string) => () => {
     if (key === "clear-recent") {
@@ -261,6 +264,7 @@ export function OmniBar(p: Props) {
   }
   const draw = (r: ListRow): Row => {
     const { value } = r
+    if (isSetRow(r)) return drawSetRow(r, bs, { clear: () => p.onText(""), done, close, search: (q) => search(q, {}) })
     switch (r.kind) {
       case "capture":
         return {
@@ -280,7 +284,7 @@ export function OmniBar(p: Props) {
               )}
             </>
           ),
-          hint: "Lands in the centre of the view",
+          hint: cur ? `Into ${cur.name}` : "Lands in the centre of the view",
           run: () => {
             p.onCapture(r.links)
             p.onText("")
@@ -386,9 +390,17 @@ export function OmniBar(p: Props) {
   )
   const sections: Section[] = listed.map((s) => ({ key: s.key, chips: s.chips, heading: s.heading === "Recent" ? recentHeading : s.heading, rows: s.rows.map(draw) }))
 
-  // Enter always acts on the row nearest the field unless the arrows moved away from it
-  const first = sections[0]?.rows[0]?.value ?? ""
+  // what the search found, when the list offers to keep it
+  const found = status.active && !status.searching && bs.results.length > 0 && (!text.trim() || text.trim() === status.q)
+
+  // Enter takes `first` unless the arrows moved away from it
   useEffect(() => setSel(first), [first, text, open])
+
+  // the list reads from the field upward, so it opens at its end: a long one would open on its far rows
+  useLayoutEffect(() => {
+    const list = frameRef.current?.querySelector("[cmdk-list]")
+    if (open && list) list.scrollTop = list.scrollHeight
+  }, [open, text, first])
 
   // With the list above the field, "up" has to mean "the next row away from the field".
   const swapArrows = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -456,14 +468,23 @@ export function OmniBar(p: Props) {
       if (q) return (forget(q), true)
     }
     if (e.key === "Backspace" && !text && chipSpecs.length) return (chipSpecs.at(-1)!.remove(), true)
+    if (e.key === "Backspace" && !text && cur && !asking) return (bs.leave(), true)
     return false
   }
+
+  // a list folding away keeps what it held: leaving can change what the bar would offer (a new set
+  // is no longer being named), and the new rows made it jump to full height on the way out
+  const [held, setHeld] = useState<typeof sections>([])
+  const holding = useRef(sections)
+  if (open) holding.current = sections
 
   const list = (open || closing) && (
     <div className="omni-drawer" data-closing={!open}>
       <div>
     <CommandList className={LIST_UP} style={{ maxHeight: 372 }}>
-      {sections.map((s) => (
+      {/* the list highlights its first row by itself: where Enter must do nothing, that row is one that does nothing */}
+      {open && first === "none" && <CommandItem value="none" aria-hidden className="sr-only" onSelect={() => {}} />}
+      {(open ? sections : held).map((s) => (
         <CommandGroup key={s.key} heading={s.heading} className={s.chips ? CHIPS : ROWS_UP}>
           {s.rows.map((r) => (
             <CommandItem key={r.value} value={r.value} onSelect={r.run} className={s.chips ? CHIP : undefined}>
@@ -484,6 +505,7 @@ export function OmniBar(p: Props) {
     <div className="omni-field flex min-h-9 shrink-0 items-start gap-2 rounded-lg bg-input/30 px-2.5" onClick={(e) => !(e.target as HTMLElement).closest("button") && inputRef.current?.focus()}>
       <Search className="mt-2.5 size-4 shrink-0 opacity-50" />
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 py-1.5">
+      <SetChip sets={bs} filtered={hasFilter(filter)} />
       {chipSpecs.map((c, i) => (
         <span key={c.key} data-on={i === onChip} className="omni-chip flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-white/10 pl-2 text-xs ring-1 ring-white/15 ring-inset data-[on=true]:ring-ring">
           {c.face}
@@ -503,7 +525,7 @@ export function OmniBar(p: Props) {
           p.onText("")
           chips({ ...filter, terms: [...(filter.terms ?? []), exact] }, "")
         }}
-        placeholder={hasFilter(filter) ? "" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
+        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
         aria-label="Search or add"
         autoComplete="off"
         spellCheck={false}
@@ -520,6 +542,8 @@ export function OmniBar(p: Props) {
         }}
         onBlur={() => {
           setChipAt(null)
+          setHeld(holding.current)
+          if (asking) bs.cancelNew()
           setMotion(byPointer.current)
           // the list stays for as long as it takes to fold away
           if (byPointer.current) {
@@ -561,12 +585,17 @@ export function OmniBar(p: Props) {
           <X />
         </Button>
       )}
+      {found && !open && (
+        <Button variant="secondary" size="xs" className="omni-press mt-1.5" onClick={() => inputRef.current?.focus()}>
+          <Layers /> {cur ? "Add all" : "Keep"}
+        </Button>
+      )}
       {!status.active && !open && <Kbd className="omni-key mt-2">/</Kbd>}
     </div>
   )
 
   return (
-    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 -translate-x-1/2", open || status.active || hasFilter(filter) ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
+    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 -translate-x-1/2", cur ? "w-[min(680px,calc(100%-32px))]" : open || status.active || hasFilter(filter) || asking ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
       <div ref={frameRef} className="omni-focus" data-busy={busy}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
           {p.queue?.(open, p.onJump)}

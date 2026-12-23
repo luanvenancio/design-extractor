@@ -12,7 +12,9 @@ const base: ListInput = {
   text: "",
   filter: {},
   active: false,
-  grouped: false,
+  searching: false,
+  q: "",
+  sets: { list: [], current: null, asking: false, results: [], suggestions: [], options: [] },
   recent: [],
   material: "frost",
   jump: [tailwind, linear, notion],
@@ -30,7 +32,7 @@ describe("nothing typed", () => {
     expect(outline()).toEqual([
       "recent: past-0 past-1 past-2",
       "filters: show-type-docs show-status-partial",
-      "commands: do-fit do-zoom100 do-group look",
+      "commands: do-fit do-zoom100 look",
     ]);
   });
 
@@ -65,12 +67,10 @@ describe("nothing typed", () => {
     expect(section("chips", {})).toBeUndefined();
   });
 
-  it("offers to clear only when there is something to clear, and to ungroup when grouped", () => {
-    expect(commandKeys({ active: true })).toEqual(["fit", "zoom100", "group", "clear", "appearance"]);
-    const rows = section("commands", { grouped: true })!.rows;
-    expect(rows.map((r) => (r.kind === "command" ? r.command.label : r.kind))).toEqual(["Fit everything", "Zoom to 100%", "Stop grouping", "appearance"]);
+  it("offers to clear only when there is something to clear", () => {
+    expect(commandKeys({ active: true })).toEqual(["fit", "zoom100", "clear", "appearance"]);
     const off = section("commands", { active: true })!.rows.map((r) => (r.kind === "command" ? [r.command.label, r.command.hint] : null));
-    expect(off).toEqual([["Fit everything", ""], ["Zoom to 100%", ""], ["Group by page type", ""], ["Clear search", ""], null]);
+    expect(off).toEqual([["Fit everything", ""], ["Zoom to 100%", ""], ["Clear search", ""], null]);
   });
 
   it("names the key of a command only on a typed row, not on a chip", () => {
@@ -100,7 +100,7 @@ describe("links", () => {
   });
 
   it("a link among words is searched, and can still be captured", () => {
-    expect(outline({ text: "pricing stripe.com" })).toEqual(["search: search", "add: capture"]);
+    expect(outline({ text: "pricing stripe.com" })).toEqual(["search: search", "newset: set-new", "add: capture"]);
   });
 
   it("an entry with no address is not a saved page", () => {
@@ -111,20 +111,20 @@ describe("links", () => {
 
 describe("words", () => {
   it("searches, with nothing else to offer", () => {
-    expect(outline({ text: "bakery" })).toEqual(["search: search"]);
+    expect(outline({ text: "bakery" })).toEqual(["search: search", "newset: set-new"]);
   });
 
   it("puts the suggestion first for a word typed alone", () => {
-    expect(outline({ text: "blu" })).toEqual(["suggest: sug-0", "search: search"]);
+    expect(outline({ text: "blu" })).toEqual(["suggest: sug-0", "search: search", "newset: set-new"]);
   });
 
   it("keeps search first inside a sentence", () => {
-    expect(outline({ text: "dark blu" })).toEqual(["search: search", "suggest: sug-0"]);
+    expect(outline({ text: "dark blu" })).toEqual(["search: search", "newset: set-new", "suggest: sug-0"]);
   });
 
   it("puts a saved site before a font that only looks like it", () => {
-    expect(outline({ text: "notion" })).toEqual(["search: search", "suggest: sug-0", "jump: go-0"]);
-    expect(outline({ text: "inter" })).toEqual(["suggest: sug-0", "search: search"]);
+    expect(outline({ text: "notion" })).toEqual(["search: search", "newset: set-new", "suggest: sug-0", "jump: go-0"]);
+    expect(outline({ text: "inter" })).toEqual(["suggest: sug-0", "search: search", "newset: set-new"]);
   });
 
   it("keeps a colour or a filter first even when a site matches", () => {
@@ -144,16 +144,16 @@ describe("words", () => {
 
 describe("commands typed", () => {
   it("runs a command typed on its own before searching for the word", () => {
-    expect(outline({ text: "fit" })).toEqual(["commands: do-fit", "search: search"]);
+    expect(outline({ text: "fit" })).toEqual(["commands: do-fit", "search: search", "newset: set-new"]);
     expect(section("commands", { text: "fit" })!.heading).toBe("Canvas");
   });
 
   it("searches first when the word only sits inside a command's name", () => {
-    expect(outline({ text: "rything" })).toEqual(["search: search", "commands: do-fit"]);
+    expect(outline({ text: "rything" })).toEqual(["search: search", "newset: set-new", "commands: do-fit"]);
   });
 
   it("searches first when more than the command was typed", () => {
-    expect(outline({ text: "fit everything" })).toEqual(["search: search", "commands: do-fit"]);
+    expect(outline({ text: "fit everything" })).toEqual(["search: search", "newset: set-new", "commands: do-fit"]);
   });
 
   it("finds a command by its other words", () => {
@@ -166,7 +166,7 @@ describe("commands typed", () => {
 
   it("keeps the command ahead of a suggestion for the same word", () => {
     const options = [{ dim: "type" as const, key: "fit", label: "Fitness", count: 1 }];
-    expect(outline({ text: "fit", options })).toEqual(["commands: do-fit", "search: search", "suggest: sug-0"]);
+    expect(outline({ text: "fit", options })).toEqual(["commands: do-fit", "search: search", "newset: set-new", "suggest: sug-0"]);
   });
 
   it("offers clearing recent searches only when there are some", () => {
@@ -223,20 +223,17 @@ describe("every command by its words", () => {
     expect(commandKeys({ text: "fi" })).toEqual(["fit"]);
   });
 
-  it("puts zoom, group, ungroup and reset ahead of a search", () => {
+  it("puts zoom and reset ahead of a search", () => {
     for (const [text, key, over] of [
       ["zoom", "zoom100", {}],
-      ["group", "group", {}],
-      ["ungroup", "group", { grouped: true }],
       ["reset", "clear", { active: true }],
     ] as const) {
-      expect(outline({ ...over, text })).toEqual([`commands: do-${key}`, "search: search"]);
+      expect(outline({ ...over, text })).toEqual([`commands: do-${key}`, "search: search", "newset: set-new"]);
     }
   });
 
   it("shows no key for commands that have none", () => {
     expect(commands({ text: "zoom" })).toEqual([{ key: "zoom100", label: "Zoom to 100%", hint: "" }]);
-    expect(commands({ text: "group" })).toEqual([{ key: "group", label: "Group by page type", hint: "" }]);
     expect(commands({ text: "recent", recent: ["x"] })).toEqual([{ key: "clear-recent", label: "Clear recent searches", hint: "" }]);
   });
 });
@@ -245,6 +242,162 @@ describe("what each row is", () => {
   it("says so, since that decides what it runs", () => {
     const kinds = (over: Partial<ListInput>) => list(over).map((s) => s.rows[0]!.kind);
     expect(kinds({ filter: { terms: ["red"] } })).toEqual(["chips", "past", "filter", "command"]);
-    expect(kinds({ text: "blu" })).toEqual(["suggest", "search"]);
+    expect(kinds({ text: "blu" })).toEqual(["suggest", "search", "new-set"]);
+  });
+});
+
+// ---------- sets ----------
+
+const set = (id: string, name: string, urls: string[] = []) => ({ id, name, urls });
+const atlas = set("s1", "Atlas", [linear.address]);
+const folio = set("s2", "Folio ideas");
+const sets = (over: Partial<ListInput["sets"]> = {}): ListInput["sets"] => ({ ...base.sets, list: [atlas, folio], ...over });
+/** filling Atlas */
+const filling = (over: Partial<ListInput["sets"]> = {}) => sets({ current: atlas, ...over });
+const first = (over: Partial<ListInput> = {}) => omniList({ ...base, ...over }).first;
+const values = (key: string, over: Partial<ListInput>) => section(key, over)?.rows.map((r) => r.value);
+
+describe("the row Enter takes", () => {
+  it("is the one nearest the field", () => {
+    expect(first()).toBe("past-0");
+    expect(first({ text: "blu" })).toBe("sug-0");
+  });
+
+  it("is none on an empty field while a set is being filled", () => {
+    expect(first({ sets: filling() })).toBe("none");
+  });
+
+  it("is none on an empty field with results that could all be kept", () => {
+    expect(first({ active: true, sets: sets({ results: [notion.address] }) })).toBe("none");
+  });
+
+  it("is still the waiting chips", () => {
+    expect(first({ filter: { terms: ["blue"] }, sets: filling() })).toBe("chips");
+  });
+});
+
+describe("with a set chosen", () => {
+  it("offers its suggestions, more to add and examples, and no canvas commands or other sets", () => {
+    const more = { dim: "type" as const, key: "saas", label: "SaaS landing", count: 2 };
+    const over = { sets: filling({ suggestions: [{ id: "c", why: "Docs page" }], options: [more] }) };
+    expect(outline(over)).toEqual(["suggested: addto-c", "filters: show-type-saas", "try: try-0 try-1 try-2"]);
+    expect([section("suggested", over)!.heading, section("filters", over)!.heading]).toEqual(["Suggested for Atlas", "Find more to add"]);
+    expect(section("suggested", over)!.rows[0]).toEqual({ kind: "add", value: "addto-c", item: notion, has: false, why: "Docs page" });
+  });
+
+  it("lists typed saved pages to add, saying which it has, in place of Go to", () => {
+    const over = { text: "pricing", sets: filling() };
+    expect(outline(over)).toEqual(["addto: addto-b", "search: search"]);
+    expect(section("addto", over)!.rows[0]).toEqual({ kind: "add", value: "addto-b", item: linear, has: true });
+  });
+
+  it("offers no new set for typed words", () => {
+    expect(section("newset", { text: "zzz", sets: filling() })).toBeUndefined();
+  });
+});
+
+describe("outside a set", () => {
+  it("lists the sets on the empty field", () => {
+    expect(values("sets", { sets: sets() })).toEqual(["set-s1", "set-s2"]);
+  });
+
+  it("goes to a set by name, and makes one of other words", () => {
+    expect(values("sets", { text: "foli", sets: sets() })).toEqual(["set-s2"]);
+    expect(values("newset", { text: "Moods", sets: sets() })).toEqual(["set-new"]);
+    expect(values("newset", { text: "atlas", sets: sets() })).toBeUndefined();
+  });
+
+  it("offers a link straight into a set, saved or not", () => {
+    const fresh = { text: "new.example/x", sets: sets() };
+    expect(outline(fresh)).toEqual(["add: capture", "into: into-s1 into-s2", "search: search"]);
+    expect(section("into", fresh)!.heading).toBe("Capture into");
+    expect(section("into", { text: "notion.so", sets: sets() })!.heading).toBe("Add it to");
+  });
+});
+
+describe("after a search", () => {
+  const found = [notion.address, tailwind.address];
+  const done = { active: true, q: "docs", sets: sets({ results: found }) };
+
+  it("keeps the results: a new set named for the search, or one there is", () => {
+    const s = section("keep", { ...done, text: "docs" })!;
+    expect(s.heading).toBe("Keep these 2 results");
+    expect(s.rows).toEqual([
+      { kind: "keep", value: "keep-new", to: null, name: "Docs", found },
+      { kind: "keep", value: "keep-s1", to: atlas, name: "Atlas", found },
+      { kind: "keep", value: "keep-s2", to: folio, name: "Folio ideas", found },
+    ]);
+    expect(outline({ ...done, text: "docs" }).length).toBe(1);
+  });
+
+  it("offers the set being filled first", () => {
+    expect(values("keep", { ...done, sets: filling({ results: found }) })).toEqual(["keep-cur", "keep-new", "keep-s2"]);
+  });
+
+  it("keeps the rest of the list on an empty field, so filters can still be added", () => {
+    expect(outline(done).map((o) => o.split(":")[0])).toEqual(["keep", "recent", "sets", "filters", "commands"]);
+  });
+
+  it("offers nothing to keep while searching, or once other words are typed", () => {
+    expect(section("keep", { ...done, searching: true })).toBeUndefined();
+    expect(section("keep", { ...done, text: "other" })).toBeUndefined();
+  });
+});
+
+describe("naming a new set", () => {
+  it("offers only the name", () => {
+    expect(outline({ sets: sets({ asking: true }) })).toEqual(["name: name-hint"]);
+    expect(outline({ text: "Moods", sets: sets({ asking: true }) })).toEqual(["name: name-ok"]);
+    expect(first({ sets: sets({ asking: true }) })).toBe("name-hint");
+  });
+});
+
+describe("set rows in full", () => {
+  const many = Array.from({ length: 6 }, (_, i) => site(`p${i}`, `Page ${i}`, `page.example/${i}`));
+  const five = Array.from({ length: 5 }, (_, i) => set(`x${i}`, `Board ${i}`));
+  const found = [notion.address];
+  const after = (over: Partial<ListInput> = {}): Partial<ListInput> => ({ active: true, sets: sets({ results: found }), ...over });
+
+  it("says what each one is", () => {
+    expect(section("sets", { text: "foli", sets: sets() })).toEqual({ key: "sets", heading: "Sets", rows: [{ kind: "set", value: "set-s2", set: folio }] });
+    expect(section("sets", { sets: sets({ list: [folio] }) })).toEqual({ key: "sets", heading: "Sets", chips: true, rows: [{ kind: "set", value: "set-s2", set: folio, chip: true }] });
+    expect(section("into", { text: "notion.so", sets: sets({ list: [folio] }) })!.rows).toEqual([{ kind: "into", value: "into-s2", set: folio, links: ["notion.so"], saved: notion }]);
+    expect(section("try", { sets: filling() })).toMatchObject({ heading: "Try", chips: true, rows: [{ kind: "try", value: "try-0", q: "dark minimalist saas landing" }, {}, {}] });
+    expect(section("name", { text: "Moods", sets: sets({ asking: true }) })!.rows).toEqual([{ kind: "name", value: "name-ok", name: "Moods" }]);
+    expect(section("addto", { text: "pricing", sets: filling() })!.heading).toBe("Add to Atlas");
+  });
+
+  it("names a new set after the words, else the filters, else plainly", () => {
+    const name = (over: Partial<ListInput>) => section("keep", after(over))!.rows.map((r) => (r.kind === "keep" ? r.name : ""))[0];
+    expect(name({ filter: { type: "docs" } })).toBe("Docs");
+    expect(name({})).toBe("New set");
+    expect(section("keep", after())!.heading).toBe("Keep this result");
+  });
+
+  it("offers nothing to keep when the search found nothing", () => {
+    expect(section("keep", after({ sets: sets() }))).toBeUndefined();
+  });
+
+  it("lists at most three other sets and five pages", () => {
+    const boards = sets({ list: five, results: found });
+    expect(values("keep", after({ sets: boards }))).toHaveLength(4);
+    expect(values("into", { text: "new.example/x", sets: boards })).toHaveLength(3);
+    expect(values("sets", { text: "board", sets: boards })).toHaveLength(3);
+    expect(values("addto", { text: "page", jump: many, sets: filling() })).toHaveLength(5);
+  });
+
+  it("waits for a second letter before matching pages and sets", () => {
+    expect(section("addto", { text: "p", jump: many, sets: filling() })).toBeUndefined();
+    expect(section("sets", { text: "f", sets: sets() })).toBeUndefined();
+  });
+
+  it("takes a suggestion's or a page's row for Enter once something is typed or a name is asked", () => {
+    expect(first({ text: "pricing", sets: filling() })).toBe("addto-b");
+    expect(first({ sets: filling({ asking: true }) })).toBe("name-hint");
+    expect(first({ text: "@nothing-like-it" })).toBe("");
+  });
+
+  it("puts a saved page before a font that only looks like it, while filling a set too", () => {
+    expect(outline({ text: "notion", sets: filling() })).toEqual(["addto: addto-c", "search: search", "suggest: sug-0"]);
   });
 });

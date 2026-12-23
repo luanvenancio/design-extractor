@@ -92,6 +92,8 @@ export class Surface {
   onHover: ((id: string | null) => void) | null = null
   /** Things a person does when they do not know how it works: scrolling to zoom, dragging a card. */
   onSignal: ((name: "plain-wheel" | "card-drag") => void) | null = null
+  /** Called in the same frame the canvas is drawn, for what has to sit exactly on a card. */
+  onFrame: (() => void) | null = null
   private hovered: string | null = null
   private pressed: string | null = null
   /** cards or the camera are travelling on their own: what passes under the pointer is not "hovered" */
@@ -116,7 +118,6 @@ export class Surface {
 
   private nodes = new Map<string, Node>()
   private targets = new Map<string, Rect>()
-  private spawns = new Map<string, { x: number; y: number }>()
   private raf = 0
   private last = 0
   private fly: { cx: number; cy: number; lz: number; rate?: number } | null = null
@@ -166,7 +167,7 @@ export class Surface {
     on(
       "wheel",
       (e) => {
-        if (isUi(e)) return
+        if (isUi(e) && !(e.target as HTMLElement).closest(".card-add, .set-title-actions")) return
         e.preventDefault()
         this.fly = null
         this.inertia = null
@@ -267,6 +268,7 @@ export class Surface {
       this.applyCam()
       // Resizing a WebGL canvas clears it. Drawing here, before the browser paints this
       // frame, keeps it from showing blank for one frame when the details open or close.
+      this.onFrame?.()
       this.gpu.render(performance.now())
     })
     ro.observe(viewport)
@@ -323,7 +325,7 @@ export class Surface {
     for (const [id, el] of els) this.attach(id, el)
     for (const [id, n] of this.nodes) this.refresh(id, n)
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
-    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score"))
+    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score, .set-mark"))
     this.counterScale()
     for (const [id, n] of this.nodes) {
       if (!n.pic) continue
@@ -335,11 +337,6 @@ export class Surface {
     // after the caller has placed the camera, so new cards ask for the right size straight away
     clearTimeout(this.detailTimer)
     this.detailTimer = window.setTimeout(() => this.updateDetail(), 0)
-  }
-
-  /** The next time this node appears it starts from here and travels to its target. */
-  spawnAt(id: string, pos: { x: number; y: number }) {
-    this.spawns.set(id, pos)
   }
 
   positionOf(id: string) {
@@ -355,10 +352,8 @@ export class Surface {
     const n = this.nodes.get(id)
     const t = this.targets.get(id)
     if (!n || !t || n.placed) return
-    const from = this.spawns.get(id) ?? t
-    this.spawns.delete(id)
-    n.x = from.x
-    n.y = from.y
+    n.x = t.x
+    n.y = t.y
     n.placed = true
     n.asleep = false
     this.move(n)
@@ -939,6 +934,7 @@ export class Surface {
       if (this.cullMore) active = true
     }
     // the canvas is drawn in the same frame as the elements above it, so the two never drift
+    this.onFrame?.()
     if (this.gpu.render(now)) active = true
     this.moving = travelling || !!this.fly || !!this.inertia || !!this.next
     this.checkHover()
