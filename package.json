@@ -23,7 +23,7 @@
     "@huggingface/transformers": "^3.8.0",
     "effect": "4.2.1",
     "playwright": "^1.57.0",
-    "sharp": "^0.34.5",
+    "sharp": "^0.35.5",
     "tldts": "^7.6.10",
     "zod": "^4.3.5"
   }
