@@ -56,3 +56,7 @@
   .ca-face > span { display: none; }
 }
 @container (max-width: 40px) { .ca-row, .ca-shade { display: none; } }
+/* while a new arrangement is being dealt in, nothing is drawn over cards that are not there yet */
+.cv-over, .set-mark { transition: opacity 120ms ease-out; }
+.cv[data-dealing] .cv-over, .cv[data-dealing] .set-mark { opacity: 0; transition: none; }
+.cv[data-dealing] .cv-over button { pointer-events: none; }

@@ -105,6 +105,7 @@ export class Surface {
   /** where the camera goes while nothing is on screen */
   private held: { cx: number; cy: number; lz: number } | null = null
   private dealTimer = 0
+  private dealtTimer = 0
   private leaving: Animation[] = []
   private selected: string | null = null
   private readonly selectedRing = ring("selected")
@@ -282,6 +283,8 @@ export class Surface {
     clearTimeout(this.detailTimer)
     clearTimeout(this.shrinkTimer)
     clearTimeout(this.dealTimer)
+    clearTimeout(this.dealtTimer)
+    this.viewport.removeAttribute("data-dealing")
     this.cleanup.forEach((fn) => fn())
     this.gpu.destroy()
     this.selectedRing.remove()
@@ -403,6 +406,8 @@ export class Surface {
   }
 
   private checkHover() {
+    // mid-zoom the pointer crosses gaps and neighbours: what was hovered stays, so nothing on it blinks
+    if (this.zoom) return
     const id = this.pointer && !this.drag?.moved && !this.moving ? this.hit(this.pointer[0], this.pointer[1]) : null
     if (id === this.hovered) return
     this.hovered = id
@@ -445,6 +450,9 @@ export class Surface {
 
   private dealOut(targets: Map<string, Rect>) {
     this.next = targets
+    // what is drawn over the cards waits until they have arrived
+    this.viewport.toggleAttribute("data-dealing", true)
+    clearTimeout(this.dealtTimer)
     this.fly = this.zoom = this.inertia = null
     clearTimeout(this.dealTimer)
     this.leaving.forEach((a) => a.cancel())
@@ -460,6 +468,7 @@ export class Surface {
   }
 
   private dealIn() {
+    this.dealtTimer = window.setTimeout(() => this.viewport.removeAttribute("data-dealing"), DEAL_IN_MS + DEAL_SPREAD_MS)
     const targets = this.next!
     this.next = null
     for (const [id, n] of this.nodes) {
