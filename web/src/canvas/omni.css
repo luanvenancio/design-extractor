@@ -308,3 +308,11 @@ body:has([data-slot="command-input"]:focus) .cv-hint {
     transition: none !important;
   }
 }
+
+.omni-set { animation: omni-set 160ms cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes omni-set { from { opacity: 0; transform: translateX(-4px) scale(0.96); } }
+@media (prefers-reduced-motion: reduce) { .omni-set { animation: none; } }
+/* the set's count answers each add */
+.omni-count { display: inline-block; animation: omni-count 180ms cubic-bezier(0.23, 1, 0.32, 1); }
+@keyframes omni-count { from { opacity: 0; transform: translateY(5px); } }
+@media (prefers-reduced-motion: reduce) { .omni-count { animation: none; } }

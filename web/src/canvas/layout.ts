@@ -109,7 +109,9 @@ export function computeLayout(groups: GroupInput[], heightOf: (id: string) => nu
   const labels: Label[] = []
   const live = groups.filter((g) => g.ids.length)
   const results = live.find((g) => g.key === "results")
-  const home = live.filter((g) => g.key !== "results")
+  // what a search found that the set being filled does not have, between that set and the canvas
+  const matches = live.find((g) => g.key === "matches")
+  const home = live.filter((g) => g.key !== "results" && g.key !== "matches")
   const blocks = home.map((g) => ({ g, ...block(g, heightOf, sticky) }))
 
   // shelves: fill rows left to right, wrapping at a width that keeps the canvas landscape
@@ -138,14 +140,23 @@ export function computeLayout(groups: GroupInput[], heightOf: (id: string) => nu
   }
   let bounds: Rect = { x: 0, y: 0, w: Math.max(maxX, 1), h: Math.max(y + rowH, 1) }
 
+  if (matches) {
+    const m = { g: matches, ...block(matches, heightOf) }
+    const mx = bounds.w / 2 - m.w / 2
+    const my = -(m.h + LABEL_H + GROUP_GAP_Y + 60)
+    place(m, mx, my)
+    const left = Math.min(bounds.x, mx)
+    bounds = { x: left, y: my, w: Math.max(bounds.x + bounds.w, mx + m.w) - left, h: bounds.h - my }
+  }
+
   // search results: one temporary group above everything, centred
   if (results) {
     const b = { g: results, ...block(results, heightOf) }
     const gx = bounds.w / 2 - b.w / 2
-    const gy = -(b.h + LABEL_H + GROUP_GAP_Y + 60)
+    const gy = (matches ? bounds.y : -60) - (b.h + LABEL_H + GROUP_GAP_Y)
     place(b, gx, gy)
-    const left = Math.min(0, gx)
-    bounds = { x: left, y: gy, w: Math.max(bounds.w, gx + b.w) - left, h: bounds.h - gy }
+    const left = Math.min(bounds.x, gx)
+    bounds = { x: left, y: gy, w: Math.max(bounds.x + bounds.w, gx + b.w) - left, h: bounds.y + bounds.h - gy }
   }
   return { rects, labels, groups: groupRects, bounds }
 }

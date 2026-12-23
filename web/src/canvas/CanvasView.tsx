@@ -26,7 +26,9 @@ import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
+import { suggestPages } from "@/lib/set-ideas"
 import { useSets } from "@/lib/sets"
+import type { BarSets } from "@/components/sets/bar-rows"
 import { CARDS_UP_TO, useImport } from "@/lib/use-import"
 import { filterOptions, hasFilter, looksLikeUrl, parseLinks, queryLabel, samePage, type Filter } from "@/lib/omni"
 import { showTip } from "@/lib/tips"
@@ -140,9 +142,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // ---------- sets ----------
 
   // a job that ended may have put its page in a set
-  const store = useSets(allJobs.filter((j) => j.state === "done" || j.state === "unchanged").map((j) => j.id).join())
+  const store = useSets(`${items.length}:` + allJobs.filter((j) => j.state === "done" || j.state === "unchanged").map((j) => j.id).join())
   const sv = useSetsView({ engine, layoutRef, viewportRef, store, items })
   const { opened } = sv
+  /** "New set" was pressed: the bar is waiting for its name. */
+  const [asking, setAsking] = useState(false)
+  /** A set just made from results: its name is offered for change. */
+  const [naming, setNaming] = useState(false)
   /** The set being added to. It stays after a card's Add, while the canvas is left as it is. */
   const [target, setTarget] = useState<string | null>(null)
   const [marked, setMarked] = useState<string[]>([])
@@ -304,19 +310,24 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     return c ? [[c.url, n.id] as [string, string]] : []
   }))
   const members = (urls: readonly string[]) => urls.flatMap((u) => idOfUrl.get(u) ?? [])
-  // an open set gathers in the group a search uses; a search shows instead of it
-  const gathered = opened && !results ? members(opened.urls) : []
-  const resultIds = results ? results.hits.map((h) => h.id).filter((id) => byId.has(id)) : gathered
-  const inResults = new Set(resultIds)
-  capturesRef.current = new Set([...byId.values()].flatMap((n) => (n.kind === "capture" ? [n.id] : [])))
   // where a card's Add goes: the open set, else the one last added to
   const active = opened ? (opened.auto || opened.archived ? undefined : opened) : store.sets.find((x) => x.id === target)
+  // an open set gathers in the group a search uses; a search shows instead of it
+  const gathered = opened && !results ? members(opened.urls) : []
+  const hitIds = results ? results.hits.map((h) => h.id).filter((id) => byId.has(id)) : []
+  // searching with a set chosen, the set stays on top and what matches, but is not in it, sits under it
+  const split = !!active && !!results
+  const inActive = new Set(split ? members(active.urls) : [])
+  const matchIds = split ? hitIds.filter((id) => !inActive.has(id)) : []
+  const resultIds = split ? [...inActive] : results ? hitIds : gathered
+  const inResults = new Set([...resultIds, ...matchIds])
+  const emptyId = opened && !opened.auto && !results && !gathered.length ? `empty:${opened.id}` : null
+  capturesRef.current = new Set([...byId.values()].flatMap((n) => (n.kind === "capture" ? [n.id] : [])))
   const urlOf = (id: string) => {
     const n = byId.get(id)
     return n?.kind === "capture" ? n.url : null
   }
   const urlsOf = (ids: string[]) => ids.flatMap((id) => urlOf(id) ?? [])
-  const emptyId = opened && !opened.auto && !results && !gathered.length ? `empty:${opened.id}` : null
 
   const partOf = (id: string) => results?.sections?.get(id)
   const heightOf = (n: Node | undefined) => (!n ? 0 : n.kind === "job" ? (dyn.current.get(n.id) ?? (overs.current.get(n.job.id) ? CARD_W * captureRatio(overs.current.get(n.job.id)!) : CARD_W * (1080 / 1280)) + META_H) : n.kind === "failure" ? CARD_W * 0.75 + META_H : CARD_W * (partOf(n.id) ? sectionRatio(partOf(n.id)!) : captureRatio(n)) + META_H)
@@ -325,8 +336,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const ids = order.current.filter((id) => !inResults.has(id))
     const groups: GroupInput[] = [{ key: "all", label: "", ids, wide: true, total: ids.length, siteOf }]
     // search results, or the open set, flow into one temporary group, in columns like the rest of the canvas
-    if (resultIds.length) groups.unshift({ key: "results", label: results ? (results.label ?? queryLabel(results.q, results.filter)) : opened!.name, ids: resultIds })
+    if (resultIds.length) groups.unshift({ key: "results", label: split ? active.name : results ? (results.label ?? queryLabel(results.q, results.filter)) : opened!.name, ids: resultIds })
     else if (emptyId) groups.unshift({ key: "results", label: opened!.name, ids: [emptyId], total: 0 })
+    if (matchIds.length) groups.unshift({ key: "matches", label: `Not in the set${results!.q ? `, matching “${results!.q}”` : results!.filter.type || results!.filter.status ? `: ${queryLabel("", results!.filter)}` : ""}. Click to add`, ids: matchIds })
     return computeLayout(groups, (id) => (isEmptySet(id) ? 160 : heightOf(byId.get(id))), sticky.current)
   }
   const layout = buildLayout()
@@ -369,7 +381,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     }
     s.onCamera()
     s.onNodeDoubleClick = (id) => {
-      if (id.startsWith("label:") || id.startsWith("job:") || isEmptySet(id)) return
+      if (id.startsWith("label:") || id.startsWith("job:") || isEmptySet(id) || viewportRef.current!.dataset.adding) return
       window.clearTimeout(revealTimer.current)
       setSelected(id)
       requestAnimationFrame(() => {
@@ -393,7 +405,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       // search answered: the camera goes to the results group
       flyToResults.current = false
       const r = layout.groups.get("results")
-      if (r) s.flyTo(r)
+      const m = layout.groups.get("matches")
+      if (r && m) s.flyTo({ x: Math.min(r.x, m.x), y: r.y, w: Math.max(r.x + r.w, m.x + m.w) - Math.min(r.x, m.x), h: m.y + m.h - r.y })
+      else if (r ?? m) s.flyTo((r ?? m)!)
     } else if (!fitted.current && nodes.length) {
       // frame everything once the library has something in it
       s.jumpTo(layout.bounds)
@@ -575,7 +589,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   // Several links at once land side by side around the spot, each taking the place of the card nearest to it.
   /** True when the server took at least one of the links. */
-  const addLinks = async (links: string[], at?: { x: number; y: number }): Promise<boolean> => {
+  const addLinks = async (links: string[], at?: { x: number; y: number }, into?: string): Promise<boolean> => {
     const s = engine.current
     if (!s || !links.length || adding.current) return false
     const p = at ?? s.centerWorld()
@@ -590,7 +604,12 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setSending(links.length)
     dismissHint()
     try {
-      const { jobs: made, rejected, capped, error } = await startCaptures(links)
+      // while a set is being filled, what is added joins it: the server does that when the page is saved
+      const set = into ?? active?.id
+      const { jobs: made, rejected, capped, error } = await startCaptures(links, set)
+      // an address with no room for another version is saved already, so it joins at once
+      const there = items.flatMap((it) => (it.kind === "capture" && capped.some((u) => samePage(it.url, u)) ? [it.url] : []))
+      if (set && there.length) store.put(set, there, true)
       const taken = links.map((_, i) => i).filter((i) => !rejected.includes(links[i]!))
       made.forEach((job, k) => slots.current.set(job.jobId, wanted[taken[k] ?? 0] ?? { before: null }))
       if (error && !rejected.length && !capped.length) toast(error)
@@ -622,6 +641,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   const select = (id: string | null) => {
     if (id && (id.startsWith("job:") || isEmptySet(id))) return
+    // a click on a found card that is not in the set puts it in
+    const url = id && split && matchIds.includes(id) ? urlOf(id) : null
+    if (url) return store.put(active!.id, [url], true)
     window.clearTimeout(revealTimer.current)
     const next = id && id === selected ? null : id
     setSelected(next)
@@ -629,7 +651,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   }
   // the order the captures read in, for the arrows and "3 of 47"
   const rest = order.current.filter((id) => !inResults.has(id) && !id.startsWith("job:"))
-  const flat = [...resultIds, ...rest]
+  const flat = [...resultIds, ...matchIds, ...rest]
   const step = (dir: 1 | -1) => {
     const next = flat[flat.indexOf(selected ?? "") + dir]
     if (!next) return
@@ -650,7 +672,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setText("")
     if (live.current.searchActive) clearSearch()
     // a page type or an archived set cannot be added to, so it never becomes the set being filled
-    if (id) setTarget(store.sets.some((s) => s.id === id) || !id.startsWith("auto:") ? id : null)
+    if (id) setTarget(id.startsWith("auto:") ? null : id)
+    setNaming(false)
     setSelected(null)
     setMarked([])
     sv.closeMenu()
@@ -806,7 +829,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           const has = !!active?.urls.includes(url)
           const hovering = id === over
           const leaving = !hovering && id === left
-          const resting: BarState | null = has && !opened && !results ? "added" : null
+          // what a search found can be added, and what the set being filled has says so
+          const resting: BarState | null = split && matchIds.includes(id) ? "add" : has && !opened && !results ? "added" : null
           const state: BarState | null = hovering || (leaving && !resting) ? (has ? "added" : "add") : resting
           if (!state) return null
           const put = (on: boolean) => {
@@ -831,6 +855,66 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     return c.kind === "capture" ? [`${imageBase(c.id)}?w=240`] : []
   })
 
+  // ---------- sets in the bar ----------
+
+  const captured = items.flatMap((it) => (it.kind === "capture" ? [it] : []))
+  const leaveSet = () => {
+    sv.setOpenSet(null)
+    setTarget(null)
+  }
+  const makeSet = (name: string, urls: string[]) => {
+    const id = store.create(name, urls)
+    if (urls.length) openTheSet(id)
+    else {
+      // nothing in it yet: opening it would hide what could go in
+      sv.setOpenSet(null)
+      setTarget(id)
+    }
+    const undo = () => {
+      store.remove(id)
+      leaveSet()
+    }
+    toast(urls.length ? `Saved ${urls.length} ${urls.length === 1 ? "page" : "pages"} as a set` : `New set “${name}”. Point at a card to add it.`, { action: { label: "Undo", onClick: undo } })
+  }
+  const barSets: BarSets = {
+    list: store.sets,
+    current: active ?? null,
+    results: results ? urlsOf(hitIds) : [],
+    suggestions: active ? suggestPages(active, captured) : [],
+    options: active ? filterOptions(captured.filter((c) => !active.urls.includes(c.url))).filter((o) => o.dim === "type") : [],
+    naming,
+    named: () => setNaming(false),
+    rename: store.rename,
+    enter: openTheSet,
+    leave: () => {
+      if (live.current.searchActive) clearSearch()
+      leaveSet()
+    },
+    create: (name, urls) => {
+      makeSet(name, urls)
+      // kept from a search: the name is a guess, so it is offered for change at once
+      setNaming(urls.length > 0)
+    },
+    add: (id, urls) => {
+      const set = store.sets.find((x) => x.id === id)
+      if (!set) return
+      const more = urls.filter((u) => !set.urls.includes(u))
+      if (!more.length) return void toast(`Already in “${set.name}”`)
+      store.put(id, more, true)
+      toast(`Added ${more.length} ${more.length === 1 ? "page" : "pages"} to “${set.name}”`, { action: { label: "Undo", onClick: () => store.put(id, more, false) } })
+    },
+    toggle: (id, url) => store.put(id, [url], !store.sets.find((x) => x.id === id)?.urls.includes(url)),
+    captureInto: (id, links) => void addLinks(links, undefined, id),
+    asking,
+    cancelNew: () => setAsking(false),
+    // a name the person typed is not offered for change; cards already selected start the set
+    submitNew: (name) => {
+      setAsking(false)
+      makeSet(name, urlsOf(marked))
+      setMarked([])
+    },
+  }
+
   // ---------- render ----------
 
   const failureOf = (job: Job): Failure | undefined => items.find((it): it is Failure => it.kind === "failure" && it.id === job.failureId)
@@ -841,6 +925,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     <div className="flex min-h-0 flex-1">
       <div
         ref={viewportRef}
+        data-adding={split ? "1" : undefined}
         className="cv"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
@@ -902,9 +987,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
         <OmniBar
           {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
+          sets={barSets}
           text={text}
           filter={filter}
-          status={{ searching, active: !!results || searching, q: searching ? text.trim() : (results?.q ?? ""), count: resultIds.length, slow: slowNote }}
+          status={{ searching, active: !!results || searching, q: searching ? text.trim() : (results?.q ?? ""), count: results ? hitIds.length : 0, slow: slowNote }}
           jump={jumpItems}
           options={filterOptions(items)}
           total={items.length}
@@ -955,7 +1041,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               onPeek={sv.setPeek}
               onNew={() => {
                 sv.closeMenu()
-                openTheSet(null)
+                sv.setOpenSet(null)
+                setAsking(true)
+                window.setTimeout(() => document.querySelector<HTMLInputElement>("[data-slot=command-input]")?.focus(), 0)
               }}
             />
           )}
@@ -1007,7 +1095,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         </div>
 
         {/* one line, until the person has searched or added a link */}
-        {hint && !imp && !opened && loaded && nodes.length > 0 && !results && !searching && !hasFilter(filter) && (
+        {hint && !imp && !opened && !active && !asking && loaded && nodes.length > 0 && !results && !searching && !hasFilter(filter) && (
           <p className="cv-hint pointer-events-none absolute bottom-[68px] left-1/2 -translate-x-1/2 text-xs whitespace-nowrap text-muted-foreground">
             Paste a link with <Kbd>Ctrl V</Kbd> to capture it, or press <Kbd>/</Kbd> to search. <Kbd>?</Kbd> lists the shortcuts.
           </p>

@@ -3,10 +3,11 @@
 // closing are instant; by pointer, the list rises out of the field (see omni.css).
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react"
 import { Command as CommandPrimitive } from "cmdk"
-import { History, ListFilter, Plus, Search, Type, X } from "lucide-react"
+import { History, Layers, ListFilter, Plus, Search, Type, X } from "lucide-react"
 import { cn } from "cn"
 import { toast } from "sonner"
 
+import { SetChip, addRow, goSetsSection, intoSection, keepSection, nameSection, newSetSection, setChips, type BarSets, type Row, type Section } from "@/components/sets/bar-rows"
 import { Button } from "@/components/ui/button"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { Kbd } from "@/components/ui/kbd"
@@ -41,10 +42,8 @@ type Props = {
   onCommand: (key: string) => void
   /** A large import, as part of the panel. */
   queue?: (barOpen: boolean, onJump: (id: string) => void) => ReactNode
+  sets: BarSets
 }
-
-type Row = { value: string; node: ReactNode; hint?: ReactNode; run: () => void }
-type Section = { key: string; heading?: ReactNode; chips?: boolean; rows: Row[] }
 
 const CHIPS = "**:[[cmdk-group-items]]:flex **:[[cmdk-group-items]]:flex-wrap **:[[cmdk-group-items]]:gap-1.5 **:[[cmdk-group-items]]:px-1 **:[[cmdk-group-items]]:pb-1"
 const CHIP = "omni-press w-auto gap-1.5! rounded-full! border px-2.5! py-1! text-xs!"
@@ -244,6 +243,20 @@ export function OmniBar(p: Props) {
     done()
   }
   const pick = (o: FilterOption) => () => search(status.q, { ...filter, [o.dim]: o.key })
+  const bs = p.sets
+  const cur = bs.current
+  const asking = bs.asking
+  const enterSet = (id: string) => {
+    p.onText("")
+    bs.enter(id)
+    close()
+  }
+  // inside a set, typing lists saved pages to add, and the field stays so several can be added
+  const addable = cur && !only && tl.length > 1 ? p.jump.filter((j) => `${j.title} ${j.address}`.toLowerCase().includes(tl)).slice(0, 5) : []
+  // what the search is showing can be kept
+  const found = status.active && !status.searching && bs.results.length > 0 && (!t || t === status.q) ? bs.results : null
+  const keepName = status.q ? status.q[0]!.toUpperCase() + status.q.slice(1) : filterLabel(filter) || "New set"
+  const keep = found && keepSection(bs, found, keepName, done, () => { p.onText(""); close() })
   const captureRow = (): Row => ({
     value: "capture",
     node: (
@@ -261,7 +274,7 @@ export function OmniBar(p: Props) {
         )}
       </>
     ),
-    hint: "Lands in the centre of the view",
+    hint: cur ? `Into ${cur.name}` : "Lands in the centre of the view",
     run: () => {
       p.onCapture(links)
       p.onText("")
@@ -317,6 +330,9 @@ export function OmniBar(p: Props) {
 
 
   const sections: Section[] = []
+  // nearest the field: what a finished search offers to keep
+  if (keep && !only) sections.push(keep)
+  if (addable.length && !found) sections.push({ key: "addto", heading: `Add to ${cur!.name}`, rows: addable.map((j) => addRow(bs, j)) })
   if (only) {
     const here = links.length === 1 ? p.jump.find((j) => j.address && samePage(j.address, links[0]!)) : undefined
     if (here)
@@ -340,10 +356,11 @@ export function OmniBar(p: Props) {
         ],
       })
     sections.push({ key: "add", rows: [captureRow()] })
+    sections.push(intoSection(bs, links, here, () => { p.onText(""); close() }))
     if (links.length === 1) sections.push({ key: "search", rows: [searchRow] })
   } else if (word.startsWith("@")) {
     sections.push(offerSection)
-  } else if (t) {
+  } else if (t && !found) {
     const starts = (words: string) => words.split(" ").some((w) => w.startsWith(tl))
     const cmds = tl.length < 2 ? [] : typedCommands.filter((c) => c.label.toLowerCase().includes(tl) || starts(c.words))
     const cmdSection: Section = { key: "commands", heading: "Canvas", rows: cmds.map((c) => ({ value: `do-${c.key}`, node: c.label, hint: c.hint && <Kbd>{c.hint}</Kbd>, run: run(c.key) })) }
@@ -364,21 +381,23 @@ export function OmniBar(p: Props) {
     }
     // "fit" or "zoom" typed on its own means the command, not a search for the word
     const commandFirst = !/\s/.test(t) && cmds.some((c) => starts(c.words))
-    const found = p.jump.filter((j) => `${j.title} ${j.address}`.toLowerCase().includes(tl)).slice(0, 5)
+    const goTo = addable.length ? [] : p.jump.filter((j) => `${j.title} ${j.address}`.toLowerCase().includes(tl)).slice(0, 5)
     // "notion" is a saved site before it is the font NotionInter
-    const fontOnly = offers[0]?.kind === "term" && !offers[0].swatch && found.length > 0
+    const fontOnly = offers[0]?.kind === "term" && !offers[0].swatch && (goTo.length > 0 || addable.length > 0)
     const offersFirst = offers.length > 0 && word === t && !fontOnly
     if (commandFirst) sections.push(cmdSection)
     // a word typed alone is a suggestion first; inside a sentence, Enter searches and Tab takes the suggestion
     else if (offersFirst) sections.push(offerSection)
+    sections.push(goSetsSection(bs, t, enterSet))
     sections.push({ key: "search", rows: [searchRow] })
+    sections.push(newSetSection(bs, t, () => p.onText("")))
     if (offers.length && !(offersFirst && !commandFirst)) sections.push(offerSection)
     if (links.length) sections.push({ key: "add", rows: [captureRow()] })
-    if (found.length)
+    if (goTo.length)
       sections.push({
         key: "jump",
         heading: "Go to",
-        rows: found.map((j, i) => ({
+        rows: goTo.map((j, i) => ({
           value: `go-${i}`,
           node: (
             <>
@@ -395,7 +414,8 @@ export function OmniBar(p: Props) {
       })
     if (!commandFirst && cmds.length) sections.push(cmdSection)
     if (looks.length) sections.push(lookSection)
-  } else {
+  } else if (!t) {
+    if (cur) sections.push({ key: "suggested", heading: `Suggested for ${cur.name}`, rows: bs.suggestions.flatMap((x) => p.jump.filter((j) => j.id === x.id).map((j) => addRow(bs, j, x.why))) })
     if (hasFilter(filter) && !status.active)
       sections.push({
         key: "chips",
@@ -436,12 +456,14 @@ export function OmniBar(p: Props) {
     ) : (
       "Try"
     )
-    sections.push({ key: "recent", heading, rows: pastRows })
-    const shows = p.options.filter((o) => filter[o.dim] !== o.key)
+    // while a set is being filled, its own suggestions lead, and the kinds are counted over what could still be added
+    if (!cur) sections.push({ key: "recent", heading, rows: pastRows })
+    if (!cur && bs.list.length) sections.push(setChips(bs, enterSet))
+    const shows = (cur ? bs.options : p.options).filter((o) => filter[o.dim] !== o.key)
     if (shows.length)
       sections.push({
         key: "filters",
-        heading: "Show only",
+        heading: cur ? "Find more to add" : "Show only",
         chips: true,
         rows: shows.map((o) => ({
           value: `show-${o.dim}-${o.key}`,
@@ -454,7 +476,8 @@ export function OmniBar(p: Props) {
           run: pick(o),
         })),
       })
-    sections.push({
+    if (cur) sections.push({ key: "try", heading: "Try", chips: true, rows: (recent.length ? recent : EXAMPLES).slice(0, 3).map((q, i) => ({ value: `try-${i}`, node: <><Search />{q}</>, run: () => search(q, {}) })) })
+    else sections.push({
       key: "commands",
       heading: "Canvas",
       chips: true,
@@ -462,8 +485,13 @@ export function OmniBar(p: Props) {
     })
   }
 
-  // Enter always acts on the row nearest the field unless the arrows moved away from it
-  const first = sections[0]?.rows[0]?.value ?? ""
+  if (asking) sections.splice(0, sections.length, nameSection(bs, t, () => p.onText("")))
+  const shown = sections.filter((s) => s.rows.length)
+
+  // Enter always acts on the row nearest the field unless the arrows moved away from it. On an empty
+  // field it adds nothing: not while a set is being filled, nor with results that could all be kept.
+  const chipsRow = shown.find((s) => s.key === "chips")?.rows[0]?.value
+  const first = !t && !asking && (cur || found) ? (chipsRow ?? "none") : (shown[0]?.rows[0]?.value ?? "")
   useEffect(() => setSel(first), [first, text, open])
 
   // With the list above the field, "up" has to mean "the next row away from the field".
@@ -532,14 +560,23 @@ export function OmniBar(p: Props) {
       if (q) return (forget(q), true)
     }
     if (e.key === "Backspace" && !text && chipSpecs.length) return (chipSpecs.at(-1)!.remove(), true)
+    if (e.key === "Backspace" && !text && cur && !asking) return (bs.leave(), true)
     return false
   }
+
+  // a list folding away keeps what it held: leaving can change what the bar would offer (a new set
+  // is no longer being named), and the new rows made it jump to full height on the way out
+  const [held, setHeld] = useState<Section[]>([])
+  const holding = useRef(shown)
+  if (open) holding.current = shown
 
   const list = (open || closing) && (
     <div className="omni-drawer" data-closing={!open}>
       <div>
     <CommandList className={LIST_UP} style={{ maxHeight: 372 }}>
-      {sections.map((s) => (
+      {/* the list highlights its first row by itself: where Enter must do nothing, that row is one that does nothing */}
+      {open && first === "none" && <CommandItem value="none" aria-hidden className="sr-only" onSelect={() => {}} />}
+      {(open ? shown : held).map((s) => (
         <CommandGroup key={s.key} heading={s.heading} className={s.chips ? CHIPS : ROWS_UP}>
           {s.rows.map((r) => (
             <CommandItem key={r.value} value={r.value} onSelect={r.run} className={s.chips ? CHIP : undefined}>
@@ -560,6 +597,7 @@ export function OmniBar(p: Props) {
     <div className="omni-field flex min-h-9 shrink-0 items-start gap-2 rounded-lg bg-input/30 px-2.5" onClick={(e) => !(e.target as HTMLElement).closest("button") && inputRef.current?.focus()}>
       <Search className="mt-2.5 size-4 shrink-0 opacity-50" />
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 py-1.5">
+      <SetChip sets={bs} filtered={hasFilter(filter)} />
       {chipSpecs.map((c, i) => (
         <span key={c.key} data-on={i === onChip} className="omni-chip flex h-6 shrink-0 items-center gap-1.5 rounded-md bg-white/10 pl-2 text-xs ring-1 ring-white/15 ring-inset data-[on=true]:ring-ring">
           {c.face}
@@ -579,7 +617,7 @@ export function OmniBar(p: Props) {
           p.onText("")
           chips({ ...filter, terms: [...(filter.terms ?? []), exact] }, "")
         }}
-        placeholder={hasFilter(filter) ? "" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
+        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
         aria-label="Search or add"
         autoComplete="off"
         spellCheck={false}
@@ -596,6 +634,8 @@ export function OmniBar(p: Props) {
         }}
         onBlur={() => {
           setChipAt(null)
+          setHeld(holding.current)
+          if (asking) bs.cancelNew()
           setMotion(byPointer.current)
           // the list stays for as long as it takes to fold away
           if (byPointer.current) {
@@ -637,12 +677,17 @@ export function OmniBar(p: Props) {
           <X />
         </Button>
       )}
+      {found && !open && (
+        <Button variant="secondary" size="xs" className="omni-press mt-1.5" onClick={() => inputRef.current?.focus()}>
+          <Layers /> {cur ? "Add all" : "Keep"}
+        </Button>
+      )}
       {!status.active && !open && <Kbd className="omni-key mt-2">/</Kbd>}
     </div>
   )
 
   return (
-    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 -translate-x-1/2", open || status.active || hasFilter(filter) ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
+    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 -translate-x-1/2", cur ? "w-[min(680px,calc(100%-32px))]" : open || status.active || hasFilter(filter) || asking ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
       <div ref={frameRef} className="omni-focus" data-busy={busy}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
           {p.queue?.(open, p.onJump)}
