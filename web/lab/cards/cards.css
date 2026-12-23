@@ -1,42 +1,29 @@
 /* THROWAWAY */
-.lab { position: fixed; z-index: 100; left: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 10px; width: 244px; padding: 10px; border-radius: 14px; background: rgb(20 20 20 / 0.94); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1); font: 12px/1 system-ui, sans-serif; user-select: none; }
-.lab[hidden] { display: none; }
-.lab span { display: block; padding: 0 2px 5px; color: rgb(255 255 255 / 0.45); }
-.lab div div { display: flex; gap: 2px; }
-.lab button { all: unset; flex: 1; text-align: center; padding: 7px 4px; border-radius: 7px; color: rgb(255 255 255 / 0.6); cursor: pointer; }
-.lab button[aria-pressed="true"] { background: rgb(255 255 255 / 0.15); color: #fff; }
+.lab { position: fixed; z-index: 100; left: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 4px; width: 180px; padding: 8px; border-radius: 14px; background: rgb(20 20 20 / 0.94); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1); font: 12px/1 system-ui, sans-serif; user-select: none; }
+.lab button { all: unset; text-align: center; padding: 9px; border-radius: 8px; color: rgb(255 255 255 / 0.8); cursor: pointer; }
+.lab button:hover { background: rgb(255 255 255 / 0.1); }
 .lab button:focus-visible { outline: 2px solid rgb(255 255 255 / 0.7); }
-
-/* failed cards are elements, not GPU drawings */
-html:not([data-hover="off"]) .cv button.card { cursor: pointer; }
-@media (hover: hover) {
-  html:not([data-hover="off"]) .cv button.card:hover .hatch { box-shadow: 0 0 0 1px rgb(255 255 255 / 0.34); transition: box-shadow 100ms ease; }
-}
-html:not([data-press="off"]) .cv button.card { transition: scale 120ms cubic-bezier(0.23, 1, 0.32, 1); }
-html[data-press="0.99"] .cv button.card:active { scale: 0.99; }
-html[data-press="0.985"] .cv button.card:active { scale: 0.985; }
-html[data-press="0.98"] .cv button.card:active { scale: 0.98; }
-
-@media (prefers-reduced-motion: reduce) {
-  .cv button.card { transition: none; }
-  .cv button.card:active { scale: none !important; }
-}
-
-.lab .lab-play { display: block; margin-top: 4px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14); color: rgb(255 255 255 / 0.85); }
-.lab-stage { position: fixed; z-index: 90; top: 80px; left: 50%; translate: -50% 0; display: flex; gap: 32px; padding: 16px 24px 24px; border-radius: 16px; background: var(--background); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 60px rgb(0 0 0 / 0.5); }
+.lab-stage { position: fixed; z-index: 90; top: 64px; left: 50%; translate: -50% 0; display: flex; gap: 32px; min-height: 490px; padding: 16px 24px 24px; border-radius: 16px; background: var(--background); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 60px rgb(0 0 0 / 0.5); }
 .lab-stage > div { width: 240px; }
 .lab-stage p { margin-bottom: 8px; font-size: 12px; color: var(--faint); }
 .lab-stage > .lab-close { all: unset; position: absolute; top: 12px; right: 14px; font-size: 12px; color: var(--faint); cursor: pointer; }
-.lab-stage { min-height: 500px; }
+
 .alt-shot { position: relative; overflow: hidden; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.07); }
 .alt-frame { position: absolute; top: 0; left: 0; width: 100%; }
 .alt-full { position: absolute; inset: 0; background: no-repeat top / 100% auto; }
+.alt-ghost { filter: grayscale(1) brightness(0.28) blur(3px); background-color: var(--card); }
 .alt-bar { position: absolute; z-index: 1; left: 0; top: 0; width: 100%; height: 2px; background: #fff; transform-origin: 0 0; }
-.alt-edge { position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: #fff; box-shadow: 0 0 18px 3px rgb(255 255 255 / 0.55); }
-.alt-strip { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 38px; border-radius: 10px; background: rgb(20 20 20 / 0.9); }
-.alt-dot { position: absolute; width: 22px; height: 22px; border-radius: 50%; box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.8), 0 2px 8px rgb(0 0 0 / 0.5); }
-.alt-font { position: absolute; left: 8px; bottom: 54px; display: flex; align-items: baseline; gap: 8px; max-width: calc(100% - 16px); padding: 6px 10px; border-radius: 10px; background: rgb(20 20 20 / 0.9); font-size: 12px; white-space: nowrap; overflow: hidden; }
-.alt-font b { font-size: 20px; font-weight: 600; }
+/* the sweep: a bright line with its light trailing above it */
+.alt-edge { position: absolute; left: 0; right: 0; top: 0; height: 56px; border-bottom: 2px solid #fff; background: linear-gradient(to top, rgb(255 255 255 / 0.3), transparent); }
 .alt-read { display: flex; align-items: center; gap: 4px; }
 .alt-read i { width: 11px; height: 11px; flex: none; border-radius: 50%; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.25); }
+.alt-read .alt-big { width: 13px; height: 13px; }
 .alt-read span { margin-left: 4px; overflow: hidden; text-overflow: ellipsis; }
+.alt-band { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 22px; display: flex; overflow: hidden; border-radius: 7px; box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.85), 0 4px 14px rgb(0 0 0 / 0.6); }
+.alt-band i { flex-basis: 0; min-width: 6px; box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.2), inset 0 -1px 0 rgb(255 255 255 / 0.2); }
+.alt-mask { overflow: hidden; }
+.alt-mask span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.alt-sample { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: baseline; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgb(20 20 20 / 0.92); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.1); white-space: nowrap; overflow: hidden; }
+.alt-sample b { font-size: 34px; font-weight: 600; line-height: 1; }
+.alt-sample span { font-size: 12px; }
+.alt-sample em { font-style: normal; white-space: pre; }
