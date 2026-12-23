@@ -175,7 +175,7 @@ None of these is built, in the prototype or the product. Only the first carries 
 
 ### Organising
 
-- **Sets.** A named group of captures that you own, for example "references for project X". Today the only organisation is the page-type toggle, and cards cannot be dragged or arranged by similarity. Your words: "is a good idea." Not designed yet: how a capture joins a set, whether it can be in several, and how a set appears on the canvas.
+- **Sets.** A named group of captures that you own. Designed in a prototype on 23 Dec 2026; see section 11.
 - **Bookmarks import.** Drop a browser's exported bookmarks file on the canvas. Each folder becomes a set. A review step comes before any capture: pick folders, see the count, then the queue runs in the background. Links already captured are skipped; failed and blocked ones are kept for retry. The tool is browser-only, so it reads an exported file, never the browser's bookmarks directly.
 - **Bookmarks export.** A set written back as a bookmarks file.
 
@@ -224,3 +224,45 @@ Script: `node embed-trial.mjs`, run inside `prototype/trial`. Results page: `pro
 **Limits of the trial.** 45 captures is a small set, and there are no agreed correct answers, so "better" here is a judgment by eye.
 
 **Found on the way:** the repo's installed `@xenova/transformers` cannot load on this machine, because its copy of `sharp` (0.32.6) has no Windows build. The trial uses its own install in `prototype/trial`. The product's AI adapter would fail the same way.
+
+## 11. Sets (23 Dec 2026)
+
+Prototype: `prototype/sets` (throwaway, not committed), one version since round 18. Run `bun prototype/sets/run.mjs`. It runs on a copy of the main checkout's bar (chips, autocomplete) and server. Nothing is built in the product.
+
+*Decided:*
+
+- **A capture can be in several sets.**
+- **A "Sets" button in the top right bar opens a menu** as wide as that bar, with each set's pages. Picking a set gathers its captures.
+- **Sets are part of the normal search and add flow,** not a separate screen or mode. Adding to a set is finding something the usual way, then adding it.
+- **While a set is open, search still looks everywhere.** The open set is where things are added, not a limit on the search.
+- **Adding, both ways together:** from the list in the bar, and by clicking found cards that then move up into the set.
+- **Creating a set from the menu uses the bar,** not a dialog: "New set" asks for a name in the field.
+- **One button shape on a card:** a bar along the bottom of the picture, for add, added and remove. Its menu shows the sets as a grid of covers.
+- **The set stays chosen after adding from the canvas,** as it does after a search: "Adding to" in the bar, and the next card adds in one press.
+- **A set is archived, not deleted,** as the first step. Delete stays, on archived sets. An archived set still shows its pages.
+- **No areas view.** The menu and gathering cover it, and it showed a capture in two sets only once.
+- Rejected: sets as permanent areas, a list at the top left, sets as stacked cards, separate creation screens (dialog on canvas picking, side tray, select-then-name), and search limited to the open set.
+
+*As prototyped (not confirmed):*
+
+- **In the bar.** An open set is a chip, "Adding to <name>"; Backspace or × leaves. Typing lists saved pages with Add or Added. Pasting a link captures it into the set, or, outside a set, offers "Capture into". After a search outside a set, "Keep" offers "Save as a new set" or "Add to".
+- **On the canvas.** Searching inside a set keeps the set on top, with "Not in the set" below; a click adds. "Add all" takes every match.
+- **Adding from a card.** A soft shade at the foot of the picture, a white "Add" pill at the right; "Added" is dark and quiet, "Remove" replaces it when the pointer is on the button, but not right after adding, until the pointer has left. Once a set is chosen its name, or a chevron on a small card, sits at the left to choose another. The button and ring move with the card, frame by frame. `S`, the details panel and the selection bar open the same grid of covers where you clicked.
+- **Suggestions.** With a set chosen, the empty bar offers up to three saved pages with a reason, and says it: a page from a site already in the set, or of the kind the set is about (from its name, or most of its members). Nothing when there is no reason. Above them: "Find more to add" (page types, counted over what is not in the set) and "Try" searches. Other sets and canvas commands are hidden meanwhile, and `Enter` on the empty field adds nothing.
+- **After naming a new, empty set you stay on the canvas,** with it chosen ("Adding to …"), so every card offers Add. It opens only when asked. A set made from search results or selected cards opens, since it has pages.
+- **Creating a set.** Three ways: "New set" in the Sets menu (the field asks for a name, cards already selected start it); typing a new name in the bar; "Save as a new set" from search results (the name comes from the search and is selected for renaming). The add menu can also make one. A new empty set shows a placeholder that says how to fill it.
+- **Removing a capture.** × on the card in an open set, × in the details, or untick in the add menu.
+- **Renaming and archiving.** The ⋯ on a set in the Sets menu. Both deletion and archiving offer Undo.
+- **A set holds the page's address,** not one capture, so "Capture again" keeps the page in its sets.
+- **Components:** shadcn and ReUI, with the app's scroll bar. "Send to AI" was restyled to match (prototype only).
+
+*Trying (agreed to try, not decided):*
+
+- **Page types are automatic sets.** The Sets menu has a switch between "My sets" and "Page types"; picking one gathers it like a set. They cannot be edited; "Save as set" makes an editable copy. An open one keeps its title on the canvas like any set, with "Automatic" and "Save as set" beside it. The group-by-type button and command are gone in the prototype.
+
+*Open:*
+
+- A capture pasted into a set has not been run.
+- The Sets menu with many sets: about four fit a 650 px tall window.
+- Bookmarks import (each folder a set) is not explored.
+- Automatic sets (below): does it replace grouping by page type, decided in section 3? Seeing all groups side by side would be lost.
