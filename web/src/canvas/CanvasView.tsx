@@ -26,7 +26,7 @@ import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
-import { suggestPages } from "@/lib/set-ideas"
+import { savedOnly, suggestPages } from "@/lib/set-ideas"
 import { useSets } from "@/lib/sets"
 import type { BarSets } from "@/components/sets/bar-rows"
 import { CARDS_UP_TO, useImport } from "@/lib/use-import"
@@ -877,8 +877,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     toast(urls.length ? `Saved ${urls.length} ${urls.length === 1 ? "page" : "pages"} as a set` : `New set “${name}”. Point at a card to add it.`, { action: { label: "Undo", onClick: undo } })
   }
   const barSets: BarSets = {
-    list: store.sets,
-    current: active ?? null,
+    list: savedOnly(store.sets, captured),
+    current: active ? savedOnly([active], captured)[0]! : null,
     results: results ? urlsOf(hitIds) : [],
     suggestions: active ? suggestPages(active, captured) : [],
     options: active ? filterOptions(captured.filter((c) => !active.urls.includes(c.url))).filter((o) => o.dim === "type") : [],
@@ -1042,6 +1042,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               onNew={() => {
                 sv.closeMenu()
                 sv.setOpenSet(null)
+                // what was typed for a search is not the name
+                setText("")
                 setAsking(true)
                 window.setTimeout(() => document.querySelector<HTMLInputElement>("[data-slot=command-input]")?.focus(), 0)
               }}

@@ -3,12 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import type { SetView } from "./set-ideas"
-
-const send = async (method: string, path: string, body?: unknown) => {
-  const res = await fetch(`/api/sets${path}`, { method, ...(body ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}), keepalive: method !== "GET" })
-  if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `The library answered ${res.status}`)
-  return res.status === 204 ? null : ((await res.json()) as unknown)
-}
+import { send } from "./sets-api"
 
 /** `finished` changes when a capture job ends: the server may have put its page in a set. */
 export function useSets(finished = "") {

@@ -17,6 +17,12 @@ export const pageTypeSets = (items: readonly Item[]): SetView[] =>
     urls: items.flatMap((it) => (it.kind === "capture" && it.status !== "blocked" && it.pageType === g.key ? [it.url] : [])),
   })).filter((s) => s.urls.length)
 
+/** Each set with the pages that are saved now: one whose captures were all deleted has no card, so it is not counted. */
+export function savedOnly<S extends { urls: string[] }>(sets: readonly S[], captures: readonly Capture[]): S[] {
+  const saved = new Set(captures.map((c) => c.url))
+  return sets.map((s) => ({ ...s, urls: s.urls.filter((u) => saved.has(u)) }))
+}
+
 /** Up to three saved pages for a set, each with its reason: from a member's site, or of the kind the set is about. */
 export function suggestPages(set: SetView, captures: readonly Capture[]): { id: string; why: string }[] {
   const has = new Set(set.urls)

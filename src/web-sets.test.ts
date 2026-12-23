@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Capture, Item } from "../web/src/lib/api";
-import { pageTypeSets, suggestPages, type SetView } from "../web/src/lib/set-ideas";
+import { pageTypeSets, savedOnly, suggestPages, type SetView } from "../web/src/lib/set-ideas";
+import { send } from "../web/src/lib/sets-api";
 
 const cap = (id: string, over: Partial<Capture> = {}): Capture => ({
   kind: "capture", id, url: `https://${id}.example`, title: id, capturedAt: 1, status: "complete", pageType: null,
@@ -47,5 +48,26 @@ describe("suggestions for a set", () => {
   it("offers nothing without a reason", () => {
     const all = [cap("a", { pageType: "docs" }), cap("b", { pageType: "saas" })];
     expect(suggestPages(set("Atlas", []), all)).toEqual([]);
+  });
+});
+
+describe("a page whose captures were deleted", () => {
+  it("is not counted, and counts again once captured again", () => {
+    const [a, b] = [cap("a"), cap("b")];
+    const both = set("S", [a, b]);
+    expect(savedOnly([both], [a])[0]!.urls).toEqual([a.url]);
+    expect(savedOnly([both], [a, b])[0]!.urls).toEqual([a.url, b.url]);
+  });
+});
+
+describe("sending a change", () => {
+  it("asks to outlive the page only when the browser allows the body", async () => {
+    const real = globalThis.fetch;
+    const kept: unknown[] = [];
+    globalThis.fetch = ((_: string, init: RequestInit) => (kept.push(init.keepalive), Promise.resolve(new Response(null, { status: 204 })))) as unknown as typeof fetch;
+    await send("PUT", "/s/pages", { add: ["https://a.example"] });
+    await send("PUT", "/s/pages", { add: Array.from({ length: 2000 }, (_, i) => `https://a.example/a-long-enough-address/${i}`) });
+    globalThis.fetch = real;
+    expect(kept).toEqual([true, false]);
   });
 });
