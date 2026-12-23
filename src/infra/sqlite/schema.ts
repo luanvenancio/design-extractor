@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS capture_jobs (
   url_key    TEXT NOT NULL DEFAULT ''
 );
 
+-- The sets a job's page is to join when it is saved. Cleared with the finished job rows.
+CREATE TABLE IF NOT EXISTS job_sets (job_id TEXT NOT NULL, set_id TEXT NOT NULL, PRIMARY KEY (job_id, set_id));
+
 CREATE TABLE IF NOT EXISTS queue_settings (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL

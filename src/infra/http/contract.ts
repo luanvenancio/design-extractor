@@ -18,6 +18,8 @@ export const StatusParam = Schema.Literals(STATUS_FILTERS);
 
 export const CaptureBody = Schema.Struct({
   urls: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_LINKS_PER_REQUEST)),
+  /** The set each saved page joins. */
+  set: Schema.optionalKey(Schema.String),
 });
 
 const Limit1to8 = Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 8 }));
