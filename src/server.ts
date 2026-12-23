@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { loadEnv } from "@config/env";
+import { startObservability } from "@infra/observability/observability";
 import { createLibrary } from "@infra/composition-root";
 import { createApiHandler } from "@infra/http/handlers";
 import { serveStatic } from "@infra/http/static";
@@ -12,7 +13,9 @@ const JOBS_TOPIC = "jobs";
 // the queue publishes through the server, which only exists once it is listening
 let publish: (event: JobEvent) => void = () => {};
 let publishProgress: (jobId: string, progress: CaptureProgress) => void = () => {};
+const observability = startObservability({ level: env.LOG_LEVEL, endpoint: env.OTEL_EXPORTER_OTLP_ENDPOINT, serviceName: "design-extractor" });
 const library = createLibrary(env, {
+  observability: observability.layer,
   onJobEvent: (event) => publish(event),
   onProgress: (jobId, progress) => publishProgress(jobId, progress),
 });
@@ -56,6 +59,7 @@ const stop = async () => {
   server.stop();
   await api.dispose();
   await library.shutdown();
+  await observability.shutdown();
   process.exit(0);
 };
 process.on("SIGINT", stop);

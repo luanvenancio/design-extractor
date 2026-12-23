@@ -7,6 +7,8 @@ const EnvSchema = z.object({
   /** Where the library lives: the database, the content-addressed blobs, derived pictures. One folder, copy it to move. */
   DATA_DIR: z.string().default("data"),
   CAPTURE_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),
+  /** Where traces, metrics and logs are sent (OTLP/HTTP). Unset: nothing is sent. */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
 });
 
