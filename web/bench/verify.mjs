@@ -57,10 +57,5 @@ await settle(400)
 await shot("4-selected")
 await page.keyboard.press("Escape")
 
-await page.getByRole("button", { name: "Group by page type" }).click()
-await settle(2500)
-await report("grouped")
-await shot("5-grouped")
-
 console.log("problems:", problems.length ? problems : "none")
 await browser.close()

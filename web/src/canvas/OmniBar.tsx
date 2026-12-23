@@ -25,7 +25,6 @@ type Props = {
   status: BarStatus
   jump: JumpItem[]
   options: FilterOption[]
-  grouped: boolean
   /** The fonts and colours in the library, to suggest. */
   facets: Facets
   /** Chips changed while nothing is being searched: they wait for Enter. */
@@ -231,7 +230,6 @@ export function OmniBar(p: Props) {
   const commands = [
     { key: "fit", label: "Fit everything", words: "fit everything all", hint: "F" },
     { key: "zoom100", label: "Zoom to 100%", words: "zoom 100 actual", hint: "" },
-    { key: "group", label: p.grouped ? "Stop grouping" : "Group by page type", words: p.grouped ? "ungroup stop grouping group" : "group page type", hint: "" },
     ...(status.active ? [{ key: "clear", label: "Clear search", words: "clear reset", hint: "Esc" }] : []),
   ]
   // typed, not listed: in the open list it is the "Clear" beside the heading
@@ -364,7 +362,7 @@ export function OmniBar(p: Props) {
         },
       })),
     }
-    // "fit" or "group" typed on its own means the command, not a search for the word
+    // "fit" or "zoom" typed on its own means the command, not a search for the word
     const commandFirst = !/\s/.test(t) && cmds.some((c) => starts(c.words))
     const found = p.jump.filter((j) => `${j.title} ${j.address}`.toLowerCase().includes(tl)).slice(0, 5)
     // "notion" is a saved site before it is the font NotionInter
