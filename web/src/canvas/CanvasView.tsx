@@ -18,6 +18,7 @@ import { SetsMenu } from "@/components/sets/SetsMenu"
 import { TitleActions } from "@/components/sets/TitleActions"
 import "@/components/sets/sets.css"
 import { CaptureCard, FailedCard, GeneratingCard, captureRatio, sectionRatio } from "@/components/cards"
+import { TypedText, type SetText } from "@/components/TypedText"
 import { CapturePanel } from "@/components/CapturePanel"
 import { ImportStatus } from "@/components/ImportStatus"
 import { versionDate } from "@/components/VersionHistory"
@@ -142,7 +143,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   // ---------- search ----------
 
-  const [text, setText] = useState("")
+  // the text itself is held beside the bar (TypedText): a key pressed does not render the canvas
+  const textSetter = useRef<SetText>(() => {})
+  const setText: SetText = (value) => textSetter.current(value)
   const [filter, setFilter] = useState<Filter>({})
   const [facets, setFacets] = useState<Facets>({ fonts: [], colors: [] })
   // what the bar suggests changes only when the library does
@@ -971,31 +974,36 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         {marked.length > 0 && <SelectionBar count={marked.length} onSets={() => pickFor(urlsOf(marked))} onClear={() => setMarked([])} />}
         {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onClose={() => setPicking(null)} />}
 
-        <OmniBar
-          {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
-          sets={barSets}
-          text={text}
-          filter={filter}
-          status={{ searching, active: isActive(search), q: searching ? text.trim() : (results?.q ?? ""), count: results ? hitIds.length : 0, slow: isSlow(search) }}
-          jump={jumpItems}
-          options={filterOptions(items)}
-          total={items.length}
-          facets={facets}
-          onFilter={setFilter}
-          onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
-          onText={setText}
-          onSearch={runSearch}
-          onClear={clearSearch}
-          // links the server did not take go back in the bar, unless something else was typed since
-          onCapture={(links) => void addLinks(links).then((taken) => taken || setText((now) => now || links.join(" ")))}
-          onJump={jumpTo}
-          onCommand={(key) => {
-            const s = engine.current
-            if (key === "fit") {
-              if (layoutRef.current) s?.flyTo(layoutRef.current.bounds)
-            } else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
-            else if (key === "clear") clearSearch()
-          }}
+        <TypedText
+          set={textSetter}
+          render={(text, type) => (
+            <OmniBar
+              {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
+              sets={barSets}
+              text={text}
+              filter={filter}
+              status={{ searching, active: isActive(search), q: searching ? text.trim() : (results?.q ?? ""), count: results ? hitIds.length : 0, slow: isSlow(search) }}
+              jump={jumpItems}
+              options={filterOptions(items)}
+              total={items.length}
+              facets={facets}
+              onFilter={setFilter}
+              onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
+              onText={type}
+              onSearch={runSearch}
+              onClear={clearSearch}
+              // links the server did not take go back in the bar, unless something else was typed since
+              onCapture={(links) => void addLinks(links).then((taken) => taken || setText((now) => now || links.join(" ")))}
+              onJump={jumpTo}
+              onCommand={(key) => {
+                const s = engine.current
+                if (key === "fit") {
+                  if (layoutRef.current) s?.flyTo(layoutRef.current.bounds)
+                } else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
+                else if (key === "clear") clearSearch()
+              }}
+            />
+          )}
         />
 
         {/* what this is and how much is in it: a label on the canvas, not a bar above it */}
