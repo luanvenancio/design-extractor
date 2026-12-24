@@ -153,6 +153,7 @@ export class Surface {
     this.vh = viewport.clientHeight
     this.gpu = new GpuPictures(viewport, () => this.wake())
     this.gpu.onSettled = (id) => this.pictureSettled(id)
+    this.gpu.floor = (left, right) => this.floor(left, right)
     viewport.classList.add("gpu")
     // under the elements and the controls, over the pictures
     viewport.insertBefore(this.selectedRing, world)
@@ -294,6 +295,23 @@ export class Surface {
     this.viewport.classList.remove("gpu")
   }
 
+  private bar: { left: number; right: number; top: number; read: number } | null = null
+
+  /**
+   * How far down, in screen pixels, something at the foot of a card may sit: the screen's edge, or
+   * the top of the search bar where the bar is over that card. The bar is measured now and then,
+   * not every frame: asking for it makes the browser lay the page out.
+   */
+  floor(left: number, right: number) {
+    const now = performance.now()
+    if (!this.bar || now - this.bar.read > 250) {
+      const view = this.viewport.getBoundingClientRect()
+      const r = this.viewport.querySelector(".omni-focus")?.getBoundingClientRect()
+      this.bar = r ? { left: r.left - view.left, right: r.right - view.left, top: r.top - view.top, read: now } : { left: 0, right: 0, top: this.vh, read: now }
+    }
+    return right > this.bar.left && left < this.bar.right ? Math.min(this.vh, this.bar.top) : this.vh
+  }
+
   // ---------- nodes ----------
 
   attach(id: string, el: HTMLElement) {
@@ -330,7 +348,7 @@ export class Surface {
     for (const [id, el] of els) this.attach(id, el)
     for (const [id, n] of this.nodes) this.refresh(id, n)
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
-    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score, .set-mark"))
+    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score, .set-mark, .card-shot.hatch"))
     this.counterScale()
     for (const [id, n] of this.nodes) {
       if (!n.pic) continue
@@ -393,7 +411,7 @@ export class Surface {
     el.style.transform = `translate(${x}px, ${y}px)`
     el.style.width = `${w * k}px`
     el.style.height = `${h * k}px`
-    el.style.borderRadius = `${(w * k * 8) / t!.w}px`
+    el.style.borderRadius = `${Math.min((w * k * 8) / t!.w, 8)}px`
   }
 
   private outlines() {

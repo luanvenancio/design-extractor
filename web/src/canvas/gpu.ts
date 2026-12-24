@@ -42,7 +42,9 @@ const TEXT_SHARE = 0.2
 const TEXT_BURST_MS = 1.5
 const CARD_W = 240
 const META_H = 46 // the title and address block under the picture, in card pixels
-const CORNER = 8 / CARD_W // the card's 8 px radius, as a share of its width
+const RADIUS = 8 // the card's corner, in screen pixels at 100% and above
+const CAP_PIXELS = 64
+const PAGES_H = 26
 /** How small a card gets while it is pressed. */
 const PRESS_SCALE = 0.99
 const FONT = `"Geist Variable", sans-serif`
@@ -103,6 +105,10 @@ type Card = {
   /** the badge as drawn, so a changed count swaps only it */
   badgeSprite: Sprite | null
   flagSpriteDrawn: Sprite | null
+  /** there is something whose corners need rounding */
+  rounded: boolean
+  /** the zoom the flag was last laid out for */
+  pinnedFor: number
   /** title and address, cut to fit once */
   fitted: [string, string] | null
   tbox: Container | null
@@ -130,6 +136,10 @@ export class GpuPictures {
   private stage = new Container()
   private world = new Container({ isRenderGroup: true })
   private cardLayer = new Container()
+  private capLayer = new Container()
+  /** corner pieces, four to a card in view; shared, so their number follows the screen and not the library */
+  private corners: Sprite[] = []
+  private cornersUsed = 0
   // its own group, so fading every title in or out is one number and not a thousand
   private textLayer = new Container({ isRenderGroup: true })
   private tweens = new Map<string, { k0: number; k1: number; a0: number; a1: number; start: number; ms: number; done: (() => void) | undefined }>()
@@ -147,24 +157,39 @@ export class GpuPictures {
   private flags = new Map<string, { texture: Texture; w: number; h: number }>()
   private scratch = new Map<number, OffscreenCanvas>()
   private fontsReady = false
-  private ink = { text: "#ebebeb", faint: "#747474" }
+  private ink = { text: "#ebebeb", faint: "#747474", ground: "#1b1b1b" }
   private nextKey = 1
   private dirty = true
   private dead = false
   private textAlpha = -1
   private zoom = 1
+  private camY = 0
+  private camX = 0
+  // the viewport's size, kept here: asking the element mid-frame makes the browser lay out
+  private vw = 0
+  private vh = 0
+  /** by the hairline's width, in screen pixels */
+  private capTextures = new Map<number, Texture>()
+  /** Where a label at the foot of a card may sit, in screen pixels: set by the Surface, which knows what covers the bottom. */
+  floor: (left: number, right: number) => number = () => Infinity
   private still = matchMedia("(prefers-reduced-motion: reduce)").matches
   private viewport: HTMLElement
   private wake: () => void
 
   constructor(viewport: HTMLElement, wake: () => void) {
     this.viewport = viewport
+    this.vw = viewport.clientWidth
+    this.vh = viewport.clientHeight
     this.wake = wake
-    this.world.addChild(this.cardLayer, this.textLayer)
+    this.world.addChild(this.cardLayer, this.capLayer, this.textLayer)
     this.stage.addChild(this.world)
+    // nothing drawn here takes the pointer (the Surface finds the card itself), and left on, PixiJS
+    // walked every sprite on every move of it
+    this.stage.eventMode = "none"
+    this.stage.interactiveChildren = false
     this.worker.onmessage = (e: MessageEvent<{ key: number; width?: number; height?: number; strips?: ImageBitmap[]; error?: string }>) => this.onArrive(e.data)
     const css = getComputedStyle(viewport)
-    this.ink = { text: css.getPropertyValue("--foreground").trim() || this.ink.text, faint: css.getPropertyValue("--faint").trim() || this.ink.faint }
+    this.ink = { text: css.getPropertyValue("--foreground").trim() || this.ink.text, faint: css.getPropertyValue("--faint").trim() || this.ink.faint, ground: css.getPropertyValue("--background").trim() || this.ink.ground }
     // text drawn before the font has loaded would be drawn in the wrong font, for good
     void Promise.all([TITLE_FONT, SUB_FONT, FLAG_FONT].map((f) => document.fonts.load(f))).then(() => {
       this.fontsReady = true
@@ -219,11 +244,14 @@ export class GpuPictures {
     for (const a of this.arrived) this.abandon(a)
     for (const id of [...this.cards.keys()]) this.remove(id)
     for (const f of this.flags.values()) f.texture.destroy(true)
+    for (const t of this.capTextures.values()) t.destroy(true)
     this.renderer?.destroy(true)
     this.renderer = null
   }
 
   resize(w: number, h: number) {
+    this.vw = w
+    this.vh = h
     if (!this.renderer || w < 1 || h < 1) return
     this.renderer.resize(w, h, window.devicePixelRatio || 1)
     this.dirty = true
@@ -235,7 +263,7 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, missing: null, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, flagSpriteDrawn: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, missing: null, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, flagSpriteDrawn: null, rounded: false, pinnedFor: 0, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
   }
 
@@ -309,15 +337,25 @@ export class GpuPictures {
       c.missing?.scale.set(w / CARD_W)
     }
     this.transform(c)
+    if (c.badgeSprite) this.pinLabels(c)
     this.dirty = true
   }
 
   camera(x: number, y: number, z: number) {
     this.world.position.set(x, y)
     this.world.scale.set(z)
-    if (z !== this.zoom) {
-      this.zoom = z
-      for (const c of this.cards.values()) this.pinLabels(c)
+    this.zoom = z
+    this.camX = x
+    this.camY = y
+    // Labels keep their size on screen, and the count of pages follows the bottom
+    // edge. Only for cards in view: a thousand laid out on every frame cost more than the frame.
+    const vw = this.vw
+    const vh = this.vh
+    for (const c of this.cards.values()) {
+      const left = x + c.x * z
+      const top = y + c.y * z
+      if (left > vw || top > vh || left + c.w * z < 0 || top + c.w * c.ratio * z < 0) continue
+      if (c.badgeSprite || (c.flagSpriteDrawn && c.pinnedFor !== z)) this.pinLabels(c)
     }
     // text is unreadable below about half size: it fades out there instead of popping
     const a = smooth(0.4, 0.5, z)
@@ -385,7 +423,7 @@ export class GpuPictures {
     const key = this.nextKey++
     c.loads.set(size, key)
     this.requests.set(key, { id, size })
-    this.worker.postMessage({ type: "load", key, url: `${c.base}?w=${size}`, radius: CORNER, edge: 1 / CARD_W })
+    this.worker.postMessage({ type: "load", key, url: `${c.base}?w=${size}`, edge: 1 / CARD_W })
   }
 
   private cancel(key: number) {
@@ -415,9 +453,10 @@ export class GpuPictures {
     const chip = this.flagSprite("No picture")
     chip.position.set((CARD_W - chip.width) / 2, (h - chip.height) / 2)
     c.missing = new Container()
-    c.missing.addChild(new Graphics().roundRect(0, 0, CARD_W, h, CORNER * CARD_W).fill(PLATE), chip)
+    c.missing.addChild(new Graphics().rect(0, 0, CARD_W, h).fill(PLATE), chip)
     c.missing.scale.set(c.w / CARD_W)
     c.box.addChild(c.missing)
+    c.rounded = true
     this.dirty = true
   }
 
@@ -551,6 +590,7 @@ export class GpuPictures {
         c.box.addChild(layer.sprite)
       }
       layer.sprite.alpha = layer.from ? 0 : 1
+      c.rounded = true
       if (layer.from) this.fading.add(a.id)
       else this.settle(a.id, c)
       this.dirty = true
@@ -682,15 +722,88 @@ export class GpuPictures {
     }
   }
 
-  // The flag and the badge stay 8 screen pixels into their corner, at one size whatever the zoom.
-  private pinLabels(c: Card) {
-    const s = 1 / this.zoom
-    for (const [sprite, right] of [[c.flagSpriteDrawn, false], [c.badgeSprite, true]] as const) {
-      if (!sprite) continue
-      const w = sprite.texture.width / FLAG_SCALE
-      sprite.setSize(w * s, (sprite.texture.height / FLAG_SCALE) * s)
-      sprite.position.set(right ? CARD_W - (8 + w) * s : 8 * s, 8 * s)
+  // Pictures are square textures; their corners are painted over with the canvas's own colour.
+  // Drawn this way the radius can stay 8 screen pixels at any zoom above 100%, at no cost of a mask.
+  // Done as the frame is drawn, for the cards in view only.
+  private placeCorners() {
+    const z = this.zoom
+    // further out a corner is under 3 px: not worth a sprite, let alone four a card
+    const shown = RADIUS * z >= 3
+    if (this.capLayer.visible !== shown) this.capLayer.visible = shown
+    if (!shown) return
+    const r = RADIUS / Math.max(1, z)
+    // the straight hairline is part of the picture and grows with it: the arc has to match
+    const texture = this.cornerTexture(Math.round(Math.max(1, z) * 4) / 4)
+    let used = 0
+    for (const c of this.cards.values()) {
+      if (!c.rounded) continue
+      const w = c.w * c.k
+      const h = w * c.ratio
+      const x = c.box.x
+      const y = c.box.y
+      if (this.camX + x * z > this.vw || this.camY + y * z > this.vh || this.camX + (x + w) * z < 0 || this.camY + (y + h) * z < 0) continue
+      for (let i = 0; i < 4; i++) {
+        let sprite = this.corners[used]
+        if (!sprite) this.capLayer.addChild((sprite = this.corners[used] = new Sprite(texture)))
+        used++
+        const right = i % 2 === 1
+        const bottom = i > 1
+        if (sprite.texture !== texture) sprite.texture = texture
+        sprite.scale.set(((right ? -r : r) * c.k) / CAP_PIXELS, ((bottom ? -r : r) * c.k) / CAP_PIXELS)
+        sprite.position.set(right ? x + w : x, bottom ? y + h : y)
+        sprite.alpha = c.box.alpha
+      }
     }
+    for (let i = used; i < this.cornersUsed; i++) this.corners[i].scale.set(0)
+    this.cornersUsed = used
+  }
+
+  // the top left corner: what is outside the arc, and the hairline just inside it
+  private cornerTexture(line: number) {
+    let texture = this.capTextures.get(line)
+    if (texture) return texture
+    const n = CAP_PIXELS
+    const stroke = (n * line) / RADIUS
+    const cv = new OffscreenCanvas(n, n)
+    const ctx = cv.getContext("2d", SOFTWARE)!
+    ctx.fillStyle = this.ink.ground
+    ctx.moveTo(0, 0)
+    ctx.lineTo(n, 0)
+    ctx.arc(n, n, n, -Math.PI / 2, Math.PI, true)
+    ctx.closePath()
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(n, n, n - stroke / 2, Math.PI, -Math.PI / 2)
+    ctx.lineWidth = stroke
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
+    ctx.stroke()
+    const source = new ImageSource({ resource: cv.transferToImageBitmap(), autoGenerateMipmaps: true, scaleMode: "linear", mipmapFilter: "linear", alphaMode: "premultiplied-alpha" })
+    this.capTextures.set(line, (texture = new Texture({ source })))
+    return texture
+  }
+
+  // The flag and the count of pages keep one size on screen: the flag 8 pixels into the top left,
+  // the count at the bottom left on the line of the card's button, and lifted with it when the
+  // card runs off the bottom of the screen.
+  private pinLabels(c: Card) {
+    c.pinnedFor = this.zoom
+    const s = 1 / this.zoom
+    const flag = c.flagSpriteDrawn
+    if (flag) {
+      flag.setSize((flag.texture.width / FLAG_SCALE) * s, (flag.texture.height / FLAG_SCALE) * s)
+      flag.position.set(8 * s, 8 * s)
+    }
+    const badge = c.badgeSprite
+    if (!badge) return
+    const h = c.w * c.ratio
+    const top = this.camY + c.y * this.zoom
+    let foot = top + h * this.zoom
+    if (foot > this.vh - 120) {
+      const left = this.camX + c.x * this.zoom
+      foot = Math.max(top + 44, Math.min(foot, this.floor(left, left + c.w * this.zoom)))
+    }
+    badge.setSize((badge.texture.width / FLAG_SCALE) * s, (badge.texture.height / FLAG_SCALE) * s)
+    badge.position.set(8 * s, (foot - top) * s - (8 + PAGES_H) * s)
   }
 
   // "Blocked" and the count of pages: one texture per word and side, shared by every card that
@@ -703,18 +816,21 @@ export class GpuPictures {
       probe.font = FLAG_FONT
       const icon = right ? 15 : 0
       const w = Math.ceil(probe.measureText(label).width) + 14 + icon
-      const h = 20.5
+      // the count of pages is a pill as tall as the button beside it
+      const h = right ? PAGES_H : 20.5
       const cv = new OffscreenCanvas(Math.ceil(w * FLAG_SCALE), Math.ceil(h * FLAG_SCALE))
       const ctx = cv.getContext("2d", SOFTWARE)!
       ctx.setTransform(FLAG_SCALE, 0, 0, FLAG_SCALE, 0, 0)
       ctx.fillStyle = "rgba(20, 20, 20, 0.86)"
       ctx.beginPath()
-      ctx.roundRect(0, 0, w, h, 4)
+      ctx.roundRect(0, 0, w, h, right ? h / 2 : 4)
       ctx.fill()
       ctx.font = FLAG_FONT
       ctx.fillStyle = this.ink.text
       ctx.textBaseline = "alphabetic"
-      ctx.fillText(label, 7 + icon, 14.3)
+      const drop = right ? (PAGES_H - 20.5) / 2 : 0
+      ctx.fillText(label, 7 + icon, 14.3 + drop)
+      ctx.translate(0, drop)
       if (right) {
         // 11 px: the front square, and the two edges of the one behind it that show
         ctx.strokeStyle = this.ink.text
@@ -733,7 +849,7 @@ export class GpuPictures {
       this.flags.set(key, (f = { texture: new Texture({ source }), w, h }))
     }
     const sprite = new Sprite(f.texture)
-    sprite.position.set(right ? CARD_W - 8 - f.w : 8, 8)
+    sprite.position.set(8, 8)
     sprite.setSize(f.w, f.h)
     return sprite
   }
@@ -771,6 +887,7 @@ export class GpuPictures {
     this.step(now)
     if (this.dirty) {
       const t2 = performance.now()
+      this.placeCorners()
       this.renderer.render(this.stage)
       this.timing.render = performance.now() - t2
       this.dirty = false

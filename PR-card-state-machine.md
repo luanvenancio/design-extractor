@@ -47,6 +47,13 @@ A key typed in the bar no longer re-renders the canvas (`TypedText`). Main-threa
 - Refreshing no longer flashes white in dev, shows "100%" or the empty-library placeholder first, or swaps fonts.
 - A card's first picture appears without a fade; a sharper one still fades in over it.
 
+## Corners and the foot of a card
+
+- The corner stays 8 screen pixels at 100% and above (it grew to 24 px at 300%). Pictures are now square textures; corner pieces in the canvas's colour are drawn over the cards in view.
+- The count of pages is a pill at the bottom left, on the line of the card's button, and lifted with it on a cut card.
+- PixiJS no longer hit-tests the canvas's sprites on every pointer move.
+- With 1,000 cards, engine time per frame is about where it was: zoom and pan p95 3–4.5 ms (headless).
+
 ## Checked
 
 - `bun test src/`: 527 pass. `tsc -b`: clean.

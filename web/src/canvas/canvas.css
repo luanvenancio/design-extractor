@@ -291,6 +291,11 @@ body,
 }
 
 /* failed: carried by pattern and words, not by hue */
+.cv-node .card-shot.hatch,
+.cv-node .g-shot {
+  border-radius: calc(8px / max(1, var(--z, 1)));
+}
+
 .hatch {
   background: repeating-linear-gradient(135deg, #232323 0 7px, #2b2b2b 7px 8px);
   display: grid;

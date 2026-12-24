@@ -766,14 +766,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     if (!e) return
     const { x, y, z } = e.cam
     const px = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio
-    // where the search bar is, on this canvas; asked for once, and only when a card runs off the bottom
-    let bar: { left: number; right: number; top: number } | undefined
-    const barBox = () => {
-      if (bar) return bar
-      const view = viewportRef.current!.getBoundingClientRect()
-      const r = viewportRef.current!.querySelector(".omni-focus")?.getBoundingClientRect()
-      return (bar = r ? { left: r.left - view.left, right: r.right - view.left, top: r.top - view.top } : { left: 0, right: 0, top: view.height })
-    }
     viewportRef.current!.querySelectorAll<HTMLElement>("[data-follow]").forEach((el) => {
       const id = el.dataset.follow!
       const t = e.targetOf(id)
@@ -791,15 +783,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       const height = px(y + (at.y + t.h - META_H) * z + 0.5) - top
       el.style.width = `${px(x + (at.x + t.w) * z + 0.5) - left}px`
       el.style.height = `${height}px`
-      el.style.borderRadius = `${8 * z}px`
-      // a card that runs off the bottom keeps its button on screen: at the screen's edge, or above
-      // the search bar where the bar would cover it (the button is at most 120 wide, at the right)
-      let floor = viewportRef.current!.clientHeight
-      const right = left + px(t.w * z)
-      if (top + height > floor - 120) {
-        const b = barBox()
-        if (right > b.left && right - 128 < b.right) floor = Math.min(floor, b.top)
-      }
+      el.style.borderRadius = `${Math.min(8 * z, 8)}px`
+      // a card that runs off the bottom keeps its button on screen, on the line of its page count
+      const floor = e.floor(left, left + px(t.w * z))
       el.style.setProperty("--lift", `${Math.max(0, Math.min(top + height - floor, height - 44))}px`)
       el.style.transform = `translate(${left}px, ${top}px)`
     })

@@ -1,6 +1,6 @@
 /* What is drawn over cards (which the GPU draws). The rings keep their size on screen at any zoom:
    --z is handed to them by the engine. */
-.set-mark { position: absolute; left: 0; top: 0; pointer-events: none; border-radius: 8px; }
+.set-mark { position: absolute; left: 0; top: 0; pointer-events: none; border-radius: calc(8px / max(1, var(--z, 1))); }
 .set-mark.ring { box-shadow: 0 0 0 calc(2px / min(1, var(--z, 1))) var(--ring); }
 .set-mark.dim { background: rgba(27, 27, 27, 0.76); }
 .set-mark > i { position: absolute; right: 8px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ring); color: #111; font: 700 13px/1 sans-serif; font-style: normal; transform: scale(clamp(1, calc(0.8 / var(--z, 1)), 5)); transform-origin: 100% 0; }

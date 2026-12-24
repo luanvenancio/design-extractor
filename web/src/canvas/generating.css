@@ -204,8 +204,16 @@
   transform-origin: 0 0;
 }
 
+/* the count of pages is a pill at the foot, as tall as the card's button */
 .g-shot .card-pages {
-  transform-origin: 100% 0;
+  top: auto;
+  right: auto;
+  bottom: 8px;
+  left: 8px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  transform-origin: 0 100%;
 }
 
 .g-shot .card-pages {
