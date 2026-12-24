@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { freshIds, gatherSites, noteJobs, pendingRank } from "../web/src/canvas/sites";
+import { leadsOf, freshIds, gatherSites, noteJobs, pendingRank } from "../web/src/canvas/sites";
 
 // the site is the id's first letter, the rank its number
 const siteOf = (id: string) => id[0];
@@ -67,5 +67,12 @@ describe("which cards count as new", () => {
 
   it("counts the added cards as new once a saved card is there", () => {
     expect([...freshIds(["job:a", "b1"], ["a1"])]).toEqual(["a1"]);
+  });
+});
+
+describe("leadsOf", () => {
+  it("is the first card of each site, in the order given", () => {
+    const site: Record<string, string | undefined> = { a: "x", b: "x", c: "y", d: undefined, e: "y" };
+    expect([...leadsOf(["b", "a", "d", "c", "e"], (id) => site[id])]).toEqual(["b", "c"]);
   });
 });

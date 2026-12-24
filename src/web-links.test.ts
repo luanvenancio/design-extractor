@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { fileRefusal, inBatches, type CaptureAnswer } from "../web/src/lib/links";
+import { addressOf, fileRefusal, inBatches, type CaptureAnswer } from "../web/src/lib/links";
 
 const links = (n: number) => Array.from({ length: n }, (_, i) => `https://s${i}.example`);
 const accepted = (urls: string[]): CaptureAnswer => ({ ok: true, jobs: urls.map((url) => ({ jobId: url, url })), rejected: [], capped: [] });
@@ -39,4 +39,17 @@ describe("a file dropped or pasted on the canvas", () => {
     expect(fileRefusal(["bookmarks_12_22.HTML"], "Drop")).toContain("bun run import");
     expect(fileRefusal(["shot.png"], "Paste")).toBe("Images and videos cannot be added yet. Paste a link instead.");
   });
+});
+
+describe("addressOf", () => {
+  it("names the page, so two pages of one site read apart", () => {
+    expect(addressOf("https://linear.app/pricing")).toBe("linear.app/pricing");
+    expect(addressOf("https://www.linear.app/docs/start/?a=1#b")).toBe("linear.app/docs/start");
+  });
+  it("is the host alone for a front page", () => expect(addressOf("https://www.linear.app/")).toBe("linear.app"));
+  it("reads an escaped path, and keeps one that cannot be read", () => {
+    expect(addressOf("https://a.example/caf%C3%A9")).toBe("a.example/café");
+    expect(addressOf("https://a.example/%E0%A4%A")).toBe("a.example/%E0%A4%A");
+  });
+  it("gives back what is not an address", () => expect(addressOf("not a link")).toBe("not a link"));
 });

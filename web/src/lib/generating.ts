@@ -5,10 +5,15 @@
 // Read: once the capture is stored, the visit dims and one sweep uncovers the finished picture;
 // a bar of its palette draws across it, and the font and colour count rise into the caption.
 // It only dresses up what is already stored, so nothing waits on it.
-import { hostOf, type CaptureDetail, type ProgressMsg } from "./api"
+import { hostOf, type CaptureDetail } from "./api"
+import { isAddress } from "./cut"
+import { addressOf, readableHost } from "./links"
+import type { Step } from "./card-machine"
 
 const OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
 const IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)"
+/** The two overlapping squares of the "N pages" badge, as the canvas draws them (gpu.ts). */
+const PAGES_ICON = '<svg viewBox="7 4.8 11 11" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="7.6" y="8.1" width="7" height="7" rx="1.5"/><path d="M10.4 5.4H16Q17.4 5.4 17.4 6.8V12.4"/></svg>'
 /** The card picture is at most this many times as tall as wide. */
 const MAX_RATIO = 1.7
 const VIEWPORT = 1080 / 1280
@@ -23,8 +28,14 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, ...kids:
 }
 
 export type GeneratingHandle = {
-  /** A step or a frame from the server. */
-  progress: (msg: ProgressMsg) => void
+  /** A frame of the page being visited. */
+  frame: (data: string) => void
+  /** Queued: nothing has started. */
+  wait: () => void
+  /** What the server is doing now. */
+  step: (step: Step) => void
+  /** The server cannot be reached, so what the card shows is old. The next step or wait puts the words back. */
+  online: (connected: boolean) => void
   /** The capture is stored: play the read pass over its picture, then call onDone. */
   finish: (detail: CaptureDetail, pictureUrl: string, onDone: () => void) => void
   /** The capture failed: show why for a moment, then call onDone. */
@@ -34,9 +45,9 @@ export type GeneratingHandle = {
   stop: () => void
 }
 
-export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight?: (h: number) => void; from?: { pictureUrl: string; height: number } }): GeneratingHandle {
+export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight?: (h: number) => void; from?: { pictureUrl: string; height: number; /** what the old card says, kept while the new one is made */ title: string; flag?: string | undefined; pages?: string | undefined } }): GeneratingHandle {
   const W = root.clientWidth || 240
-  const host = hostOf(url)
+  const host = readableHost(hostOf(url))
   const dpr = window.devicePixelRatio || 1
   const viewH = W * VIEWPORT
   // capturing an address that is already on the canvas: the card starts as the old card, dimmed, with the page loading on top
@@ -50,7 +61,9 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   const load = h("div", "g-load")
   const addr = h("div", "g-addr", url.replace(/^https?:\/\//, ""))
   const shot = h("div", "g-shot", frame, base, addr, load)
-  const title = h("div", "g-title", host)
+  const name = opts.from?.title ?? addressOf(url)
+  // an address too long for the line is cut in the middle (see .mid in canvas.css)
+  const title = h("div", "g-title", ...(isAddress(name) && name.length > 24 ? [h("span", "mid", h("span", undefined, name.slice(0, -18)), h("span", undefined, name.slice(-18)))] : [name]))
   const cap = h("div", "g-cap")
   const card = h("div", "g-card", shot, h("div", "g-meta", title, cap))
   root.replaceChildren(card)
@@ -60,7 +73,17 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     card.animate([{ opacity: 0, ...(still ? {} : { scale: "0.96" }) }, { opacity: 1, ...(still ? {} : { scale: "1" }) }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" })
   }
   shot.style.height = startH + "px"
+  const badges: HTMLElement[] = []
   if (opts.from) {
+    // the old card's title says what this is, so the address does not cover its badges
+    addr.remove()
+    if (opts.from.flag) badges.push(h("span", "card-flag", opts.from.flag))
+    if (opts.from.pages) {
+      const pages = h("span", "card-pages", opts.from.pages)
+      pages.insertAdjacentHTML("afterbegin", PAGES_ICON)
+      badges.push(pages)
+    }
+    shot.append(...badges)
     base.style.backgroundImage = `url("${opts.from.pictureUrl}")`
     base.style.opacity = String(dimmed)
     frame.style.bottom = "auto"
@@ -70,8 +93,6 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   const setCap = (t: string) => {
     if (cap.textContent !== t) cap.textContent = t
   }
-  setCap(`Loading ${host}`)
-  load.style.width = "20%"
   addr.style.opacity = "1"
 
   const timers: number[] = []
@@ -105,10 +126,22 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   }
 
   let finished = false
-  const progress = (msg: ProgressMsg) => {
+  const frameIn = (data: string) => {
+    if (!over && !finished) showFrame(data)
+  }
+
+  const wait = () => {
     if (over || finished) return
-    if (msg.type === "frame") return showFrame(msg.data)
-    switch (msg.stage) {
+    drawn++
+    frame.style.opacity = "0"
+    addr.style.opacity = "1"
+    load.style.width = "0"
+    setCap("Waiting")
+  }
+
+  const step = (s: Step) => {
+    if (over || finished) return
+    switch (s.stage) {
       case "loading":
         load.style.width = "40%"
         return setCap(`Loading ${host}`)
@@ -116,7 +149,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
         load.style.width = "70%"
         return setCap(`Loading ${host}`)
       case "scrolling":
-        return setCap(`Scrolling, ${fmt(Math.min(msg.y + 1080, msg.pageHeight))} of ${fmt(msg.pageHeight)} px`)
+        return setCap(`Scrolling, ${fmt(Math.min(s.y + 1080, s.pageHeight))} of ${fmt(s.pageHeight)} px`)
       case "extracting":
         return setCap("Reading the page")
       case "screenshot":
@@ -126,6 +159,11 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
       case "reading":
         return setCap("Reading the screenshot")
     }
+  }
+
+  const online = (connected: boolean) => {
+    shot.classList.toggle("stale", !connected && !finished)
+    if (!connected && !finished) setCap("Connection lost")
   }
 
   // ---------- read: the sweep over the stored picture ----------
@@ -140,7 +178,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     const done = () => {
       shot.style.height = finalH + "px"
       title.textContent = detail.title || host
-      setCap(detail.status === "blocked" ? "Blocked: the site showed a bot check" : host)
+      setCap(host)
       onDone()
     }
 
@@ -154,6 +192,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
         base.style.backgroundImage = `url("${pictureUrl}")`
         base.style.opacity = "1"
         frame.style.opacity = "0"
+        for (const b of badges) b.remove()
         done()
       })
 
@@ -167,6 +206,8 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
 
     void ready.then(() => {
       if (over) return
+      // they were the old capture's: the new one has its own
+      for (const b of badges) b.remove()
       addr.style.opacity = "0"
       load.style.width = "0"
       setCap("Reading the page")
@@ -223,8 +264,9 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     frame.style.opacity = "0"
     addr.style.opacity = "0"
     load.style.width = "0"
+    card.classList.add("failed")
     if (!opts.from) {
-      shot.style.height = W * 0.75 + "px"
+      shot.style.height = W * 0.675 + "px"
       shot.classList.add("failed")
     }
     shot.append(h("div", "g-failed", h("span", undefined, "Failed")))
@@ -248,5 +290,5 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     timers.push(window.setTimeout(() => !over && onDone(), 1800))
   }
 
-  return { progress, finish, fail, checked, stop }
+  return { frame: frameIn, wait, step, online, finish, fail, checked, stop }
 }

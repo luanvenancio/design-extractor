@@ -32,7 +32,8 @@ type Props = {
   /** Chips changed while nothing is being searched: they wait for Enter. */
   onFilter: (filter: Filter) => void
   /** How many captures there are: the bar says so, since it is where a person looks for one. */
-  total: number
+  /** null until the library has answered */
+  total: number | null
   /** The bar was opened and closed three times with nothing typed. */
   onStuck?: () => void
   onText: (text: string) => void
@@ -525,7 +526,7 @@ export function OmniBar(p: Props) {
           p.onText("")
           chips({ ...filter, terms: [...(filter.terms ?? []), exact] }, "")
         }}
-        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
+        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total === null ? "" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
         aria-label="Search or add"
         autoComplete="off"
         spellCheck={false}

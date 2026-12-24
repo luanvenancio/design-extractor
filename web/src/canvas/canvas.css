@@ -87,8 +87,7 @@ body,
 }
 
 .cv.gpu .card-shot.pic .card-flag,
-.cv.gpu .card-shot.pic .card-pages,
-.cv.gpu .card-shot.pic .card-versions {
+.cv.gpu .card-shot.pic .card-pages {
   display: none;
 }
 
@@ -215,6 +214,34 @@ body,
   padding: 8px 2px 0;
 }
 
+/* a failed card gives its reason two lines */
+.card.failed .card-meta {
+  height: 64px;
+}
+
+.card.failed .card-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+/* cut in the middle: the first part gives way, the last stays */
+.mid {
+  display: flex;
+  white-space: pre;
+}
+
+.mid > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mid > :last-child {
+  flex: none;
+}
+
 .card-title {
   font-size: 13px;
   font-weight: 500;
@@ -248,18 +275,6 @@ body,
   right: 8px;
 }
 
-.card-versions {
-  position: absolute;
-  right: 8px;
-  top: 8px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: rgba(20, 20, 20, 0.86);
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
 .card-score {
   position: absolute;
   right: 8px;
@@ -276,6 +291,11 @@ body,
 }
 
 /* failed: carried by pattern and words, not by hue */
+.cv-node .card-shot.hatch,
+.cv-node .g-shot {
+  border-radius: calc(8px / max(1, var(--z, 1)));
+}
+
 .hatch {
   background: repeating-linear-gradient(135deg, #232323 0 7px, #2b2b2b 7px 8px);
   display: grid;

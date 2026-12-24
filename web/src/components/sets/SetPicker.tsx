@@ -10,7 +10,7 @@ import type { Sets } from "@/lib/sets"
 /** Where the person clicked (or the pointer was): the menu opens from there. */
 export type At = { x: number; y: number }
 
-export function SetPicker({ store, urls, at, covers, onUsed, onClose }: { store: Sets; urls: string[]; at: At; covers: (s: SetView) => string[]; onUsed: (id: string) => void; onClose: () => void }) {
+export function SetPicker({ store, urls, at, covers, onClose }: { store: Sets; urls: string[]; at: At; covers: (s: SetView) => string[]; onClose: () => void }) {
   const [q, setQ] = useState("")
   const name = q.trim()
   const shown = store.sets.filter((s) => s.name.toLowerCase().includes(name.toLowerCase()))
@@ -32,7 +32,6 @@ export function SetPicker({ store, urls, at, covers, onUsed, onClose }: { store:
                 value={s.id}
                 className="block rounded-lg p-1.5"
                 onSelect={() => {
-                  if (!has(s)) onUsed(s.id)
                   store.put(s.id, urls, !has(s))
                 }}
               >
@@ -58,7 +57,7 @@ export function SetPicker({ store, urls, at, covers, onUsed, onClose }: { store:
                 value="new"
                 className="col-span-2 h-8 rounded-md px-2 py-0"
                 onSelect={() => {
-                  onUsed(store.create(name, urls))
+                  store.create(name, urls)
                   setQ("")
                 }}
               >

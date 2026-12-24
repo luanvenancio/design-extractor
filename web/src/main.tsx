@@ -13,7 +13,10 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 
 document.documentElement.dataset.omniGlass = savedMaterial()
 
-createRoot(document.getElementById("root")!).render(
+const root = createRoot(document.getElementById("root")!)
+// drawn once, in its own font: the file is local, and a slow one is not waited for past this
+await Promise.race([Promise.all(["400", "500", "600"].map((w) => document.fonts.load(`${w} 13px "Geist Variable"`))), new Promise((done) => setTimeout(done, 200))])
+root.render(
   <StrictMode>
     <TooltipProvider delayDuration={300}>
       <ErrorBoundary>

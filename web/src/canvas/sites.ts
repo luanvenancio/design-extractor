@@ -39,3 +39,13 @@ export function freshIds(have: Iterable<string>, added: readonly string[]): Set<
   for (const id of have) if (!id.startsWith("job:")) return new Set(added)
   return new Set()
 }
+
+/** The first card of each site, which speaks for it: it carries the count of the site's pages. */
+export function leadsOf(order: readonly string[], siteOf: (id: string) => string | undefined): Set<string> {
+  const seen = new Map<string, string>()
+  for (const id of order) {
+    const site = siteOf(id)
+    if (site !== undefined && !seen.has(site)) seen.set(site, id)
+  }
+  return new Set(seen.values())
+}

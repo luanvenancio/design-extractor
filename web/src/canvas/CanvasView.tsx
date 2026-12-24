@@ -8,15 +8,17 @@ import { toast } from "sonner"
 import { STEP_RATE, Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
-import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
+import { freshIds, gatherSites, leadsOf, noteJobs, pendingRank } from "./sites"
 import { useSetsView } from "./use-sets-view"
 import { CardMarks, Lasso, SelectionBar, type Box, type Mark } from "@/components/sets/SetOverlay"
 import { CardBar, type BarState } from "@/components/sets/CardBar"
+import { HoverLayer } from "@/components/sets/HoverLayer"
 import { SetPicker, type At } from "@/components/sets/SetPicker"
 import { SetsMenu } from "@/components/sets/SetsMenu"
 import { TitleActions } from "@/components/sets/TitleActions"
 import "@/components/sets/sets.css"
 import { CaptureCard, FailedCard, GeneratingCard, captureRatio, sectionRatio } from "@/components/cards"
+import { TypedText, type SetText } from "@/components/TypedText"
 import { CapturePanel } from "@/components/CapturePanel"
 import { ImportStatus } from "@/components/ImportStatus"
 import { versionDate } from "@/components/VersionHistory"
@@ -24,7 +26,7 @@ import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
-import { fileRefusal } from "@/lib/links"
+import { fileRefusal, readableHost } from "@/lib/links"
 import { savedOnly, suggestPages } from "@/lib/set-ideas"
 import { useSets } from "@/lib/sets"
 import type { BarSets } from "@/components/sets/bar-rows"
@@ -81,6 +83,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   useEffect(() => {
     if (imp) for (const j of allJobs) if (j.state !== "queued" && j.state !== "running") onJobDone(j.id)
   })
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
   const viewportRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const engine = useRef<Surface | null>(null)
@@ -99,32 +103,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const revealTimer = useRef(0)
   // a capture of an address that is already on the canvas plays on top of its card: job id -> that card
   const overs = useRef(new Map<string, Capture>())
-  // how many versions each card stands for, read when the pointer rests on one
-  const versionsRef = useRef(new Map<string, number>())
-  // the cards with an "N pages" badge: it has the top right, so the pill goes under it
-  const badgedRef = useRef(new Set<string>())
   const hovered = useRef<string | null>(null)
-  const pill = useRef<HTMLDivElement>(null)
-  const pillText = useRef<HTMLSpanElement>(null)
-  const placePill = () => {
-    const el = pill.current
-    const s = engine.current
-    if (!el || !s) return
-    const id = hovered.current
-    const at = id ? (s.positionOf(id) ?? s.targetOf(id)) : null
-    const t = id ? s.targetOf(id) : null
-    const n = id ? (versionsRef.current.get(id) ?? 0) : 0
-    const w = t ? t.w * s.cam.z : 0
-    if (!at || !t || n < 2 || w < 90) {
-      el.style.display = "none"
-      return
-    }
-    el.style.display = "flex"
-    // the badge grows with the zoom, from 8z to 28.5z below the card's top; it is hidden at 0.4 and under
-    const below = badgedRef.current.has(id!) && s.cam.z > 0.4 ? Math.max(8, 28.5 * s.cam.z + 6) : 8
-    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + below}px) translateX(-100%)`
-    if (pillText.current) pillText.current.textContent = `${n} versions`
-  }
   const [, bump] = useReducer((x: number) => x + 1, 0)
 
   const [selected, setSelected] = useState<string | null>(null)
@@ -147,16 +126,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const [marked, setMarked] = useState<string[]>([])
   const [picking, setPicking] = useState<{ urls: string[]; at: At } | null>(null)
   const [lasso, setLasso] = useState<Box | null>(null)
-  // the card under the pointer, and the one just left, whose button fades out
-  const [over, setOver] = useState<string | null>(null)
-  const [left, setLeft] = useState<string | null>(null)
-  const last = useRef<string | null>(null)
-  useLayoutEffect(() => {
-    setLeft(last.current)
-    last.current = over
-    const t = window.setTimeout(() => setLeft(null), 120)
-    return () => window.clearTimeout(t)
-  }, [over])
+  // told of the card under the pointer by the layer that draws on it, not by state here
+  const hoverBars = useRef<(id: string | null) => void>(() => {})
   // the last place the pointer was: the menu of sets opens from there, whether a click or a key asked for it
   const mouse = useRef({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
   useEffect(() => {
@@ -174,7 +145,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   // ---------- search ----------
 
-  const [text, setText] = useState("")
+  // the text itself is held beside the bar (TypedText): a key pressed does not render the canvas
+  const textSetter = useRef<SetText>(() => {})
+  const setText: SetText = (value) => textSetter.current(value)
   const [filter, setFilter] = useState<Filter>({})
   const [facets, setFacets] = useState<Facets>({ fonts: [], colors: [] })
   // what the bar suggests changes only when the library does
@@ -213,10 +186,25 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // job id -> its place in the order the jobs were submitted in
   const submitted = useRef(new Map<string, number>())
 
+  // A job that is over leaves the card it played on: that card takes back the job's place.
+  const release = (jobId: string) => {
+    overs.current.delete(jobId)
+    slots.current.delete(jobId)
+    dyn.current.delete(jobNodeId(jobId))
+  }
+  const giveBack = (jobId: string) => {
+    const there = overs.current.get(jobId)
+    if (there) replaces.current.set(there.id, jobNodeId(jobId))
+  }
+  // cancelled, or forgotten by a server that restarted: the job leaves the list without ending here
+  for (const jobId of overs.current.keys())
+    if (!allJobs.some((j) => j.id === jobId)) {
+      giveBack(jobId)
+      release(jobId)
+    }
+
   noteJobs(submitted.current, jobs.map((j) => j.id))
   const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
-  versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
-  badgedRef.current = new Set(items.flatMap((it) => (it.kind === "capture" && it.pages >= 2 ? [it.id] : [])))
   {
     // the card an address already has is found when its job starts, and remembered: once the new
     // capture is in, the newest card of that address is a different one
@@ -367,13 +355,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     s.onNodeClick = (id) => live.current.select(id)
     s.onCamera = () => {
       const label = `${Math.round(s.cam.z * 100)}%`
-      if (zoomLabel.current && zoomLabel.current.textContent !== label) zoomLabel.current.textContent = label
-      placePill()
+      if (loadedRef.current && zoomLabel.current && zoomLabel.current.textContent !== label) zoomLabel.current.textContent = label
     }
     s.onHover = (id) => {
       hovered.current = id
-      setOver(id)
-      placePill()
+      hoverBars.current(id)
     }
     s.onSignal = (name) => {
       if (name === "plain-wheel") showTip("wheel", "Scrolling moves the canvas. Hold Ctrl and scroll to zoom where the pointer is.")
@@ -418,7 +404,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       // frame everything once the library has something in it
       s.jumpTo(layout.bounds)
       fitted.current = true
-    }
+    } else if (loaded && !nodes.length) s.onCamera?.()
   })
 
   // Shift+click selects a card, Shift+drag everything in a rectangle
@@ -469,14 +455,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   // The real card takes the job card's place, in the same column.
   const jobDone = (job: Job) => {
-    const from = jobNodeId(job.id)
-    const there = overs.current.get(job.id)
     // nothing was kept, or it failed: the card it played over comes back where the job was
-    if (there && (job.state === "unchanged" || job.state === "failed")) {
-      replaces.current.set(there.id, from)
+    if (overs.current.has(job.id) && (job.state === "unchanged" || job.state === "failed")) {
+      giveBack(job.id)
       if (job.failureId) replaces.current.delete(job.failureId)
     }
-    overs.current.delete(job.id)
     if (job.state === "done") showTip("details", "Click a card to open its details. The arrow keys step through the captures.")
     if (job.state === "unchanged") {
       // nothing was stored: the address's existing card is where the visit ends
@@ -488,8 +471,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         if (job.captureId) fresh.current.add(job.captureId)
       }
     }
-    dyn.current.delete(from)
-    slots.current.delete(job.id)
+    release(job.id)
     onJobDone(job.id)
   }
 
@@ -683,7 +665,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setText("")
     if (live.current.searchActive) clearSearch()
     // a page type or an archived set cannot be added to, so it never becomes the set being filled
-    if (id) setTarget(id.startsWith("auto:") ? null : id)
+    setTarget(null)
     setNaming(false)
     setSelected(null)
     setMarked([])
@@ -801,9 +783,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       const height = px(y + (at.y + t.h - META_H) * z + 0.5) - top
       el.style.width = `${px(x + (at.x + t.w) * z + 0.5) - left}px`
       el.style.height = `${height}px`
-      el.style.borderRadius = `${8 * z}px`
-      // a card taller than the view keeps its button on screen, above the bar at the bottom
-      el.style.setProperty("--lift", `${Math.max(0, Math.min(top + height - (viewportRef.current!.clientHeight - 72), height - 44))}px`)
+      el.style.borderRadius = `${Math.min(8 * z, 8)}px`
+      // a card that runs off the bottom keeps its button on screen, on the line of its page count
+      const floor = e.floor(left, left + px(t.w * z))
+      el.style.setProperty("--lift", `${Math.max(0, Math.min(top + height - floor, height - 44))}px`)
       el.style.transform = `translate(${left}px, ${top}px)`
     })
   }
@@ -822,23 +805,25 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const cls = tick || kept || peeked ? "ring" : sv.peeked ? "dim" : null
     return cls ? [{ id: n.id, cls, tick }] : []
   })
-  /** Add, or Added, on the card pointed at; "Added" stays on the cards of the set being filled. */
-  const cardBars = () =>
-    opened?.archived || marked.length
-      ? null
-      : [...capturesRef.current].map((id) => {
+  /** Add, or Added, on the card pointed at: a picture at rest carries nothing about sets. */
+  const cardBars = (over: string | null, left: string | null) => {
+    if (opened?.archived || marked.length) return null
+    // the pages that are in some set, gathered once: this runs on every move of the pointer onto a card
+    const kept = new Set(store.sets.flatMap((x) => x.urls))
+    return [...capturesRef.current].map((id) => {
           const url = urlOf(id)
           if (!layout.rects.has(id) || !url) return null
-          const has = !!active?.urls.includes(url)
+          const into = opened ? active : undefined
+          const has = into ? into.urls.includes(url) : kept.has(url)
           const hovering = id === over
           const leaving = !hovering && id === left
-          // what a search found can be added, and what the set being filled has says so
-          const resting: BarState | null = split && matchIds.includes(id) ? "add" : has && !opened && !results ? "added" : null
+          // what a search found that the open set does not have offers itself without being pointed at
+          const resting: BarState | null = split && matchIds.includes(id) ? "add" : null
           const state: BarState | null = hovering || (leaving && !resting) ? (has ? "added" : "add") : resting
           if (!state) return null
           const put = (on: boolean) => {
-            store.put(active!.id, [url], on)
-            toast(on ? `Added to “${active!.name}”` : `Removed from “${active!.name}”`, { id: "set-put", action: { label: "Undo", onClick: () => store.put(active!.id, [url], !on) } })
+            store.put(into!.id, [url], on)
+            toast(on ? `Added to “${into!.name}”` : `Removed from “${into!.name}”`, { id: "set-put", action: { label: "Undo", onClick: () => store.put(into!.id, [url], !on) } })
           }
           return (
             <CardBar
@@ -846,12 +831,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               id={id}
               state={state}
               leaving={leaving && !resting}
-              set={hovering ? active?.name : undefined}
-              onPress={() => (active ? put(!has) : pickFor([url]))}
-              onChoose={active && hovering ? () => pickFor([url]) : undefined}
+              removes={!!into}
+              onPress={() => (into ? put(!has) : pickFor([url]))}
             />
           )
         })
+  }
+  const leads = leadsOf([...resultIds, ...matchIds, ...order.current.filter((id) => !inResults.has(id))], siteOf)
   const actionsOnTitle = !results && !!opened && (!!opened.auto || opened.archived)
   const covers = (urls: readonly string[]) => members(urls).flatMap((id) => {
     const c = cardOf(id)
@@ -859,6 +845,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   })
 
   // ---------- sets in the bar ----------
+
 
   const captured = items.flatMap((it) => (it.kind === "capture" ? [it] : []))
   const leaveSet = () => {
@@ -922,7 +909,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   const failureOf = (job: Job): Failure | undefined => items.find((it): it is Failure => it.kind === "failure" && it.id === job.failureId)
   // what the bar can go to by name: one entry per capture
-  const jumpItems: JumpItem[] = items.flatMap((it) => (it.kind === "capture" ? [{ id: it.id, title: titleOf(it), sub: hostOf(it.url), address: it.url, thumb: `${imageBase(it.id)}?w=120` }] : []))
+  const jumpItems: JumpItem[] = items.flatMap((it) => (it.kind === "capture" ? [{ id: it.id, title: titleOf(it), sub: readableHost(hostOf(it.url)), address: it.url, thumb: `${imageBase(it.id)}?w=120` }] : []))
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -968,11 +955,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
             <div key={n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
-                <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
+                <GeneratingCard job={n.job} failure={failureOf(n.job)} connected={connected} from={overs.current.get(n.job.id) && { lead: leads.has(n.id), capture: overs.current.get(n.job.id)!, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
                 <FailedCard failure={n} selected={selected === n.id} />
               ) : (
-                <CaptureCard capture={n} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} part={partOf(n.id)} />
+                <CaptureCard capture={n} lead={leads.has(n.id)} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} part={partOf(n.id)} />
               )}
             </div>
           ))}
@@ -983,36 +970,43 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           )}
           <CardMarks marks={marks} />
         </div>
-        <div className="cv-over">{cardBars()}</div>
+        <div className="cv-over">
+          <HoverLayer hover={hoverBars} render={cardBars} placed={() => follow.current()} />
+        </div>
         {lasso && <Lasso box={lasso} />}
         {marked.length > 0 && <SelectionBar count={marked.length} onSets={() => pickFor(urlsOf(marked))} onClear={() => setMarked([])} />}
-        {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onUsed={setTarget} onClose={() => setPicking(null)} />}
+        {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onClose={() => setPicking(null)} />}
 
-        <OmniBar
-          {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
-          sets={barSets}
-          text={text}
-          filter={filter}
-          status={{ searching, active: isActive(search), q: searching ? text.trim() : (results?.q ?? ""), count: results ? hitIds.length : 0, slow: isSlow(search) }}
-          jump={jumpItems}
-          options={filterOptions(items)}
-          total={items.length}
-          facets={facets}
-          onFilter={setFilter}
-          onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
-          onText={setText}
-          onSearch={runSearch}
-          onClear={clearSearch}
-          // links the server did not take go back in the bar, unless something else was typed since
-          onCapture={(links) => void addLinks(links).then((taken) => taken || setText((now) => now || links.join(" ")))}
-          onJump={jumpTo}
-          onCommand={(key) => {
-            const s = engine.current
-            if (key === "fit") {
-              if (layoutRef.current) s?.flyTo(layoutRef.current.bounds)
-            } else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
-            else if (key === "clear") clearSearch()
-          }}
+        <TypedText
+          set={textSetter}
+          render={(text, type) => (
+            <OmniBar
+              {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
+              sets={barSets}
+              text={text}
+              filter={filter}
+              status={{ searching, active: isActive(search), q: searching ? text.trim() : (results?.q ?? ""), count: results ? hitIds.length : 0, slow: isSlow(search) }}
+              jump={jumpItems}
+              options={filterOptions(items)}
+              total={loaded ? items.length : null}
+              facets={facets}
+              onFilter={setFilter}
+              onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
+              onText={type}
+              onSearch={runSearch}
+              onClear={clearSearch}
+              // links the server did not take go back in the bar, unless something else was typed since
+              onCapture={(links) => void addLinks(links).then((taken) => taken || setText((now) => now || links.join(" ")))}
+              onJump={jumpTo}
+              onCommand={(key) => {
+                const s = engine.current
+                if (key === "fit") {
+                  if (layoutRef.current) s?.flyTo(layoutRef.current.bounds)
+                } else if (key === "zoom100") s?.zoomBy(1 / s.cam.z)
+                else if (key === "clear") clearSearch()
+              }}
+            />
+          )}
         />
 
         {/* what this is and how much is in it: a label on the canvas, not a bar above it */}
@@ -1093,12 +1087,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               </ul>
             </PopoverContent>
           </Popover>
-        </div>
-
-        {/* how many versions a card stands for, while the pointer is on it */}
-        <div ref={pill} aria-hidden style={{ display: "none" }} className="pointer-events-none absolute top-0 left-0 z-10 items-center gap-1 rounded bg-[rgba(20,20,20,0.86)] px-1.5 py-0.5 text-[11px] font-medium shadow-[0_0_0_1px_rgba(255,255,255,0.14)]">
-          <Layers className="size-3" />
-          <span ref={pillText} />
         </div>
 
         {loaded && error && !nodes.length && !imp && (

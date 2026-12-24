@@ -1,9 +1,9 @@
 // Fetches and decodes card pictures away from the main thread, so a
-// picture arriving never costs the canvas a frame. The rounded corners are cut and the hairline
-// is drawn here, once, which lets the GPU draw every card as a plain rectangle.
+// picture arriving never costs the canvas a frame. The hairline is drawn here, once; the canvas
+// rounds the corners (see gpu.ts).
 
-/** radius and edge are shares of the picture width: the card corner, and its 1 px hairline */
-type Load = { type: "load"; key: number; url: string; radius: number; edge: number }
+/** edge is a share of the picture width: the card's 1 px hairline */
+type Load = { type: "load"; key: number; url: string; edge: number }
 type Cancel = { type: "cancel"; key: number }
 
 // Handing decoded pixels to the GPU costs about 5 ms per million of them (measured), and that
@@ -29,15 +29,11 @@ self.onmessage = async (e: MessageEvent<Load | Cancel>) => {
     if (ac.signal.aborted) return raw.close()
     const canvas = new OffscreenCanvas(raw.width, raw.height)
     const ctx = canvas.getContext("2d")!
-    ctx.beginPath()
-    ctx.roundRect(0, 0, raw.width, raw.height, raw.width * m.radius)
-    ctx.clip()
     ctx.drawImage(raw, 0, 0)
-    // the hairline that keeps near-black and near-white screenshots from losing their edge.
-    // Twice the width, because the outer half falls outside the clip.
-    ctx.lineWidth = 2 * raw.width * m.edge
+    // the hairline that keeps near-black and near-white screenshots from losing their edge
+    ctx.lineWidth = raw.width * m.edge
     ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
-    ctx.stroke()
+    ctx.strokeRect(ctx.lineWidth / 2, ctx.lineWidth / 2, raw.width - ctx.lineWidth, raw.height - ctx.lineWidth)
     const { width, height } = raw
     raw.close()
     const strips: ImageBitmap[] = []

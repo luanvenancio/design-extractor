@@ -2,7 +2,7 @@
 // src/infra/sqlite/library-queries.ts and src/core/domain/progress.ts; keep them in step.
 import { useCallback, useEffect, useReducer, useRef, useState } from "react"
 import { libraryReducer, loading, retryIn, view, type LibraryEvent, type LibraryState } from "./library-machine"
-import { inBatches, type CaptureAnswer } from "./links"
+import { inBatches, readableHost, type CaptureAnswer } from "./links"
 
 export type CaptureStatus = "complete" | "partial" | "blocked"
 export type PageType = "saas" | "brand" | "ecommerce" | "editorial" | "docs" | "portfolio" | "apps" | "other"
@@ -246,7 +246,7 @@ export const hostOf = (u: string) => {
     return u
   }
 }
-export const titleOf = (c: Capture) => c.title || hostOf(c.url)
+export const titleOf = (c: Capture) => c.title || readableHost(hostOf(c.url))
 
 const loadList = async (): Promise<Item[]> => {
   const res = await fetch("/api/captures")
