@@ -12,6 +12,7 @@ import { freshIds, gatherSites, leadsOf, noteJobs, pendingRank } from "./sites"
 import { useSetsView } from "./use-sets-view"
 import { CardMarks, Lasso, SelectionBar, type Box, type Mark } from "@/components/sets/SetOverlay"
 import { CardBar, type BarState } from "@/components/sets/CardBar"
+import { HoverLayer } from "@/components/sets/HoverLayer"
 import { SetPicker, type At } from "@/components/sets/SetPicker"
 import { SetsMenu } from "@/components/sets/SetsMenu"
 import { TitleActions } from "@/components/sets/TitleActions"
@@ -122,16 +123,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const [marked, setMarked] = useState<string[]>([])
   const [picking, setPicking] = useState<{ urls: string[]; at: At } | null>(null)
   const [lasso, setLasso] = useState<Box | null>(null)
-  // the card under the pointer, and the one just left, whose button fades out
-  const [over, setOver] = useState<string | null>(null)
-  const [left, setLeft] = useState<string | null>(null)
-  const last = useRef<string | null>(null)
-  useLayoutEffect(() => {
-    setLeft(last.current)
-    last.current = over
-    const t = window.setTimeout(() => setLeft(null), 120)
-    return () => window.clearTimeout(t)
-  }, [over])
+  // told of the card under the pointer by the layer that draws on it, not by state here
+  const hoverBars = useRef<(id: string | null) => void>(() => {})
   // the last place the pointer was: the menu of sets opens from there, whether a click or a key asked for it
   const mouse = useRef({ x: window.innerWidth / 2, y: window.innerHeight / 2 })
   useEffect(() => {
@@ -361,7 +354,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     }
     s.onHover = (id) => {
       hovered.current = id
-      setOver(id)
+      hoverBars.current(id)
     }
     s.onSignal = (name) => {
       if (name === "plain-wheel") showTip("wheel", "Scrolling moves the canvas. Hold Ctrl and scroll to zoom where the pointer is.")
@@ -807,14 +800,15 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     return cls ? [{ id: n.id, cls, tick }] : []
   })
   /** Add, or Added, on the card pointed at: a picture at rest carries nothing about sets. */
-  const cardBars = () =>
-    opened?.archived || marked.length
-      ? null
-      : [...capturesRef.current].map((id) => {
+  const cardBars = (over: string | null, left: string | null) => {
+    if (opened?.archived || marked.length) return null
+    // the pages that are in some set, gathered once: this runs on every move of the pointer onto a card
+    const kept = new Set(store.sets.flatMap((x) => x.urls))
+    return [...capturesRef.current].map((id) => {
           const url = urlOf(id)
           if (!layout.rects.has(id) || !url) return null
           const into = opened ? active : undefined
-          const has = into ? into.urls.includes(url) : savedOnly(store.sets, captured).some((x) => x.urls.includes(url))
+          const has = into ? into.urls.includes(url) : kept.has(url)
           const hovering = id === over
           const leaving = !hovering && id === left
           // what a search found that the open set does not have offers itself without being pointed at
@@ -836,6 +830,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
             />
           )
         })
+  }
   const leads = leadsOf([...resultIds, ...matchIds, ...order.current.filter((id) => !inResults.has(id))], siteOf)
   const actionsOnTitle = !results && !!opened && (!!opened.auto || opened.archived)
   const covers = (urls: readonly string[]) => members(urls).flatMap((id) => {
@@ -969,7 +964,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           )}
           <CardMarks marks={marks} />
         </div>
-        <div className="cv-over">{cardBars()}</div>
+        <div className="cv-over">
+          <HoverLayer hover={hoverBars} render={cardBars} placed={() => follow.current()} />
+        </div>
         {lasso && <Lasso box={lasso} />}
         {marked.length > 0 && <SelectionBar count={marked.length} onSets={() => pickFor(urlsOf(marked))} onClear={() => setMarked([])} />}
         {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onClose={() => setPicking(null)} />}

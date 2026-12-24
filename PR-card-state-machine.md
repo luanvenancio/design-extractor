@@ -30,6 +30,12 @@ Base: `capture-panel` (not yet in `master`). Branch: `t3/canvas-card-state-machi
 - Labels on the picture keep one size on screen at any zoom.
 - The hover button says "Add to set" or "Added" and opens the list of sets. No set stays chosen after adding, or after a set is closed. Inside an open set it still adds or removes directly.
 
+## Hover cost
+
+Moving onto a card no longer re-renders the canvas: the hover button holds that state itself
+(`HoverLayer`). Main-thread time per card crossed, against `capture-panel`: 1,000 cards
+16.9 → 7.8 ms, 520 cards 12.1 → 7.7 ms. Headless Edge; not measured on a display.
+
 ## Checked
 
 - `bun test src/`: 527 pass. `tsc -b`: clean.
