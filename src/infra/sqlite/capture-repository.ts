@@ -16,6 +16,7 @@ export interface SaveCaptureInput {
   readonly urlRaw?: string;
   readonly screenshotPath: string;
   readonly screenshotExtension?: string;
+  readonly videoPath?: string | undefined;
   readonly screenshotSize?: { readonly width: number; readonly height: number };
   readonly captureScale?: number;
   readonly durationMs?: number;
@@ -47,6 +48,7 @@ export const createCaptureRepository = (db: Database, blobs: BlobStore): Capture
     urlRaw,
     screenshotPath,
     screenshotExtension = "png",
+    videoPath,
     screenshotSize = { width: 0, height: 0 },
     captureScale = 1,
     durationMs,
@@ -60,7 +62,23 @@ export const createCaptureRepository = (db: Database, blobs: BlobStore): Capture
         catch: (cause) => new StorageError({ operation: "captures.readScreenshot", cause }),
       });
       const screenshotAsset = yield* blobs.put(picture, screenshotExtension);
-      const domAsset = yield* blobs.put(Buffer.from(JSON.stringify(snapshot)), "json");
+      // font files go to the store first, so the snapshot can name them there
+      const fonts = yield* Effect.forEach(snapshot.look?.fonts ?? [], ({ file, ...face }) =>
+        Effect.tryPromise(() => fs.readFile(file!)).pipe(
+          Effect.flatMap((bytes) => blobs.put(bytes, "font")),
+          Effect.map((asset) => [{ ...face, asset }]),
+          Effect.catch(() => Effect.succeed([])),
+        ),
+      );
+      const stored = snapshot.look ? { ...snapshot, look: { ...snapshot.look, fonts: fonts.flat() } } : snapshot;
+      const domAsset = yield* blobs.put(Buffer.from(JSON.stringify(stored)), "json");
+      // a recording is a bonus: one that cannot be read or stored does not cost the capture
+      const videoAsset = videoPath
+        ? yield* Effect.tryPromise({ try: () => fs.readFile(videoPath), catch: (cause) => new StorageError({ operation: "captures.readVideo", cause }) }).pipe(
+            Effect.flatMap((bytes) => blobs.put(bytes, "webm")),
+            Effect.catch(() => Effect.succeed(null)),
+          )
+        : null;
 
       return yield* query("captures.save", () => {
 
@@ -73,7 +91,7 @@ export const createCaptureRepository = (db: Database, blobs: BlobStore): Capture
           status,
           degradedReasons,
           screenshotAsset,
-          videoAsset: null,
+          videoAsset,
           domAsset,
           screenshotWidth: screenshotSize.width,
           screenshotHeight: screenshotSize.height,
@@ -109,7 +127,7 @@ export const createCaptureRepository = (db: Database, blobs: BlobStore): Capture
           db.run(
             `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json)
              VALUES (?, 'signals', ?, ?, ?, ?)`,
-            [capture.id, SIGNALS_PRODUCER.producer, SIGNALS_PRODUCER.version, Date.now(), JSON.stringify(deriveSignals(snapshot, status))],
+            [capture.id, SIGNALS_PRODUCER.producer, SIGNALS_PRODUCER.version, Date.now(), JSON.stringify(deriveSignals(stored, status))],
           );
         })();
 

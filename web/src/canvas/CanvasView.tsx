@@ -12,7 +12,6 @@ import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
 import { useSetsView } from "./use-sets-view"
 import { CardMarks, Lasso, SelectionBar, type Box, type Mark } from "@/components/sets/SetOverlay"
 import { CardBar, type BarState } from "@/components/sets/CardBar"
-import { PanelSets } from "@/components/sets/PanelSets"
 import { SetPicker, type At } from "@/components/sets/SetPicker"
 import { SetsMenu } from "@/components/sets/SetsMenu"
 import { TitleActions } from "@/components/sets/TitleActions"
@@ -1120,7 +1119,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       {panelItem && (
         <CapturePanel
           item={panelItem}
-          sets={panelItem.kind === "capture" ? <PanelSets store={store} url={panelItem.url} onOpen={openTheSet} onPick={() => pickFor([panelItem.url])} /> : null}
+          sets={panelItem.kind === "capture" ? { store, url: panelItem.url, covers: (s) => covers(s.urls), onPick: () => pickFor([panelItem.url]) } : undefined}
           section={partOf(panelItem.id)}
           position={flat.includes(panelItem.id) ? `${flat.indexOf(panelItem.id) + 1} of ${flat.length.toLocaleString("en-US")}` : ""}
           onClose={() => select(null)}

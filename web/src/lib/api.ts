@@ -66,10 +66,25 @@ export type CaptureDetail = {
     bodyFont: Font
     typographyRatio: number
     dominantColors: string[]
+    /** Missing on captures whose fonts were read the old, less exact way. */
+    bodySize?: number
+    headingSize?: number | null
   } | null
   palette: { colors: PaletteColor[] } | null
   tags: string[]
+  /** How the page is shaped; null on captures made before it was measured. */
+  look: Look | null
+  hasVideo: boolean
+  sections: Section[]
 }
+
+export type Section = { top: number; height: number; kind: string | null; text: string }
+type Box = { top: number; left: number; width: number; height: number }
+export type TextStyle = { font: string; size: number; weight: string; lineHeight: string; spacing: string; transform: string; color: string }
+export type PageButton = { box: Box; radius: number; background: string | null; color: string; border: string | null; label?: string; style?: TextStyle; shadow?: string | null; image?: string | null; backdrop?: string }
+export type TextSample = Box & { text?: string; style?: TextStyle; backdrop?: string }
+export type KeptFont = { family: string; weight: string; style: string; range?: string; asset?: string }
+export type Look = { fonts?: KeptFont[]; radius: { value: number }[]; buttons: PageButton[]; samples: { heading: TextSample | null; body: TextSample | null } }
 
 const detailCache = new Map<string, CaptureDetail>()
 /** A detail already fetched, so stepping back to a capture opens it with its values at once. */

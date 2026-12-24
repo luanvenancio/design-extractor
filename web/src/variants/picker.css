@@ -1,8 +1,0 @@
-/* THROWAWAY: picker chrome, outside the design system on purpose. Sits left of the 520px panel. */
-.variant-picker { position: fixed; z-index: 100; top: 96px; right: 544px; display: flex; flex-direction: column; gap: 16px; width: 148px; padding: 6px; border-radius: 14px; background: rgb(20 20 20 / 0.92); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1); font: 13px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; user-select: none; }
-.variant-picker-group { display: flex; flex-direction: column; gap: 2px; }
-.variant-picker-heading { display: flex; align-items: center; gap: 6px; padding: 4px 10px 6px; font-size: 11px; font-weight: 500; color: rgb(255 255 255 / 0.45); }
-.variant-picker button { all: unset; flex: none; padding: 8px 10px; border-radius: 8px; font: inherit; color: rgb(255 255 255 / 0.6); cursor: pointer; transition: color 200ms ease-out, font-weight 200ms ease-out; }
-.variant-picker button:hover { color: rgb(255 255 255 / 0.85); }
-.variant-picker button[aria-pressed="true"] { background: rgb(255 255 255 / 0.14); color: #fff; font-weight: 500; }
-.variant-picker button:focus-visible { outline: 2px solid rgb(255 255 255 / 0.7); outline-offset: 2px; }

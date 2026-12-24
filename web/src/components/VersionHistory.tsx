@@ -2,7 +2,7 @@
 // and the confirm before one is deleted. A capture is an original and never changes; a new
 // capture of the address is a new version, and what differs is worked out between neighbours.
 import { useState } from "react"
-import { GitCompare, Trash2 } from "lucide-react"
+import { Trash2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -12,7 +12,6 @@ import { imageBase, type History, type HistoryVersion, type VersionChanges } fro
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US")
 export const versionDate = (t: number) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(t)
 const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring"
-const swatch = "size-3.5 shrink-0 rounded-[3px] shadow-[0_0_0_1px_rgba(255,255,255,0.14)]"
 
 /** What changed since the version before, in a few plain lines. */
 export function changeLines(c: VersionChanges | null): string[] {
@@ -25,60 +24,6 @@ export function changeLines(c: VersionChanges | null): string[] {
   if (c.pageHeight) lines.push(`Height: ${fmt(c.pageHeight.from)} → ${fmt(c.pageHeight.to)} px`)
   if (c.contentWidth) lines.push(`Content width: ${c.contentWidth.from ? `${fmt(c.contentWidth.from)} px` : "none"} → ${c.contentWidth.to ? `${fmt(c.contentWidth.to)} px` : "none"}`)
   return lines.length ? lines : ["No visible design change"]
-}
-
-const SHOWN = 6
-
-/** The versions of an address, newest first. Choosing one shows it in the panel. */
-export function VersionList({ history, viewing, onView, onCompare }: { history: History; viewing: string; onView: (id: string) => void; onCompare: () => void }) {
-  const [all, setAll] = useState(false)
-  const rows = all ? history.versions : history.versions.slice(0, SHOWN)
-  return (
-    <div>
-      <ul className="-mx-1 flex flex-col">
-        {rows.map((v, i) => {
-          const lines = changeLines(v.changes)
-          return (
-            <li key={v.id}>
-              <button aria-current={viewing === v.id} onClick={() => onView(v.id)} className={`flex w-full items-start gap-3 rounded-md px-1 py-1.5 text-left hover:bg-secondary aria-[current=true]:bg-secondary ${focusRing}`}>
-                <span className="relative h-11 w-9 shrink-0 overflow-hidden rounded-[3px] bg-card shadow-[0_0_0_1px_rgba(255,255,255,0.14)]">
-                  <img src={`${imageBase(v.id)}?w=120`} alt="" loading="lazy" className="absolute inset-x-0 top-0 block w-full" />
-                </span>
-                <span className="min-w-0 flex-1 text-[13px]">
-                  <span className="flex items-center gap-2 tabular-nums">
-                    {versionDate(v.capturedAt)}
-                    {i === 0 && <span className="text-xs text-muted-foreground">Latest</span>}
-                  </span>
-                  <span className="block text-xs text-muted-foreground [overflow-wrap:anywhere]">{lines.join(" · ")}</span>
-                  {v.changes && !v.changes.same && (v.changes.palette.added.length > 0 || v.changes.palette.removed.length > 0) && (
-                    <span aria-hidden className="mt-1 flex gap-1">
-                      {v.changes.palette.removed.map((h) => (
-                        <i key={"r" + h} className={swatch + " opacity-45"} style={{ background: h }} />
-                      ))}
-                      {v.changes.palette.removed.length > 0 && v.changes.palette.added.length > 0 && <span className="text-xs text-muted-foreground">→</span>}
-                      {v.changes.palette.added.map((h) => (
-                        <i key={"a" + h} className={swatch} style={{ background: h }} />
-                      ))}
-                    </span>
-                  )}
-                </span>
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      <div className="mt-1 flex items-center gap-1">
-        {history.versions.length > SHOWN && (
-          <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setAll((a) => !a)}>
-            {all ? "Show fewer" : `Show all ${history.versions.length}`}
-          </Button>
-        )}
-        <Button variant="ghost" size="xs" className="ml-auto text-muted-foreground" onClick={onCompare}>
-          <GitCompare /> Compare
-        </Button>
-      </div>
-    </div>
-  )
 }
 
 function Side({ v, other }: { v: HistoryVersion; other: HistoryVersion }) {

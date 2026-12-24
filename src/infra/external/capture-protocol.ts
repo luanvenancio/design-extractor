@@ -42,8 +42,9 @@ export interface WireCaptureSuccess {
     readonly links?: readonly PageLink[];
     readonly text?: string;
     readonly sections?: NonNullable<SiteSnapshot["sections"]>;
+    readonly look?: NonNullable<SiteSnapshot["look"]>;
   };
-  readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string };
+  readonly paths: { readonly screenshotRelative: string; readonly screenshotAbsolute: string; readonly videoAbsolute?: string };
   readonly diagnostics: HarvestDiagnostics;
 }
 

@@ -8,6 +8,7 @@ import type { ProgressSink } from "@core/domain/progress";
 import type { PageHints, PageLink, SignalProfile } from "@core/domain/types";
 import { BrowserCrashed, BrowserInitFailed, DomExtractionFailed, NavigationFailed, NavigationTimeout, detailOf, type HarvestError } from "@core/errors/harvest";
 import type { RawSection } from "@core/logic/sections";
+import { PILL, type RawLook } from "@core/logic/look";
 import { BLOCK_PAGE_PATTERN, MAX_SCREENSHOT_HEIGHT } from "@core/logic/assess";
 import { acquireScoped, type ManagedResource } from "./browser-resource";
 import { withCaptureResilience } from "./capture-resilience";
@@ -17,6 +18,8 @@ import { classifyStepError, type CaptureStep } from "./classify";
 export const PAGE_WIDTH = 1280;
 /** Screenshots are taken at this device scale: a 1280 px page is stored 2560 px wide. */
 export const CAPTURE_SCALE = 2;
+import { watchFonts } from "./page-fonts";
+
 const NAVIGATION_TIMEOUT_MS = 20_000;
 const NETWORK_IDLE_WAIT_MS = 8_000;
 /** The most a page is scrolled, in steps of most of a window: about the height a screenshot keeps. */
@@ -32,6 +35,13 @@ const MAX_TEXT = 20_000;
 const LINKS_NETWORK_IDLE_WAIT_MS = 3_000;
 /** The whole links visit (load, wait, read). */
 const LINKS_TIMEOUT_MS = 30_000;
+/** The scroll recording: its picture size, how long it moves, and the most the whole visit may take. */
+const VIDEO_SIZE = { width: 1280, height: 1080 };
+/** The page is held still at its top before scrolling, so a player can start on a loaded page. */
+const VIDEO_HOLD_MS = 1_500;
+const VIDEO_STEPS = 90;
+const VIDEO_STEP_MS = 60;
+const VIDEO_TIMEOUT_MS = 30_000;
 
 type PageSession = { readonly context: BrowserContext; readonly page: Page };
 
@@ -125,7 +135,20 @@ export class PlaywrightHarvesterAdapter implements IHarvester {
         );
       });
 
+      /** Outside the attempt's time limit and never a failure: a page that cannot be recorded is still captured. */
+      const withVideo = (captured: Captured) =>
+        captured.diagnostics.blockPageText
+          ? Effect.succeed(captured)
+          : holder.get.pipe(
+              Effect.flatMap((browser) => Effect.tryPromise(() => recordScroll(browser, captured.snapshot.url, workDir))),
+              Effect.timeout(VIDEO_TIMEOUT_MS),
+              Effect.map((videoAbsolute) => ({ ...captured, paths: { ...captured.paths, videoAbsolute } })),
+              Effect.catch((error) => Effect.logWarning("The page could not be recorded").pipe(Effect.annotateLogs({ url, detail: detailOf(error) }), Effect.as(captured))),
+              Effect.withSpan("capture.video"),
+            );
+
       return withCaptureResilience(attempt, { url, timeoutMs: ATTEMPT_TIMEOUT_MS }).pipe(
+        Effect.flatMap(withVideo),
         Effect.tapError((error) => Effect.logError("Capture failed after retries").pipe(Effect.annotateLogs({ error: error._tag, detail: error.detail }))),
         Effect.map((success) => ({ ...success, diagnostics: { ...success.diagnostics, durationMs: Date.now() - startedAt, attempts } })),
       );
@@ -179,6 +202,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
   const report: ProgressSink = onProgress ?? (() => {});
   report({ stage: "loading" });
   const stopFrames = await startFrames(page, report);
+  const keepFonts = watchFonts(page);
   let response: Awaited<ReturnType<Page["goto"]>>;
   try {
     response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
@@ -211,6 +235,8 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
 
   const links = await readPageLinks(page);
   const sections = await readSections(page);
+  const read = await readLook(page);
+  const look = read && { ...read, fonts: await keepFonts(read, workDir, snapshotId) };
 
   const clipHeight = Math.max(1080, Math.min(docHeight, MAX_SCREENSHOT_HEIGHT));
   await stopFrames();
@@ -239,6 +265,7 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       screenshotPath,
       ...(links && { links }),
       ...(sections && { sections }),
+      ...(look && { look }),
       text: text.slice(0, MAX_TEXT),
     },
     paths: { screenshotRelative: screenshotPath, screenshotAbsolute: screenshotPath },
@@ -256,6 +283,109 @@ async function runCaptureSteps(page: Page, url: string, snapshotId: string, work
       attempts: 1,
     },
   };
+}
+
+/** A visit of its own, so the recording starts at the top and shows nothing but the page being scrolled. */
+async function recordScroll(browser: Browser, url: string, workDir: string): Promise<string> {
+  const context = await browser.newContext({ viewport: { width: PAGE_WIDTH, height: 1080 }, recordVideo: { dir: workDir, size: VIDEO_SIZE } });
+  const page = await context.newPage();
+  const video = page.video();
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: NAVIGATION_TIMEOUT_MS });
+    await page.waitForLoadState("networkidle", { timeout: 3_000 }).catch(() => {});
+    await page.waitForTimeout(VIDEO_HOLD_MS);
+    for (let i = 0; i < VIDEO_STEPS; i++) {
+      await page.mouse.wheel(0, 90);
+      await page.waitForTimeout(VIDEO_STEP_MS);
+    }
+  } finally {
+    await context.close();
+  }
+  if (!video) throw new Error("No video was recorded");
+  return video.path();
+}
+
+/** Measures how the page is shaped, at the top of the page, in the coordinates of the screenshot. */
+async function readLook(page: Page): Promise<RawLook | undefined> {
+  try {
+    return await page.evaluate((pill) => {
+      const clear = (c: string) => c === "transparent" || /,\s*0\)$/.test(c) || /\/\s*0\)$/.test(c);
+      const boxOf = (r: DOMRect) => ({ top: Math.round(r.top + window.scrollY), left: Math.round(r.left), width: Math.round(r.width), height: Math.round(r.height) });
+      const seen = (el: Element, r: DOMRect) => r.width >= 2 && r.height >= 2 && r.right > 0 && r.left < window.innerWidth && el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      const ownText = (el: Element) =>
+        Array.from(el.childNodes)
+          .filter((n) => n.nodeType === Node.TEXT_NODE)
+          .map((n) => n.textContent ?? "")
+          .join("")
+          .trim();
+
+      const styleOf = (s: CSSStyleDeclaration) => ({ font: s.fontFamily, size: parseFloat(s.fontSize) || 16, weight: s.fontWeight, lineHeight: s.lineHeight, spacing: s.letterSpacing, transform: s.textTransform, color: s.color });
+      const behind = (from: Element | null) => {
+        for (let el = from; el; el = el.parentElement) {
+          const c = getComputedStyle(el).backgroundColor;
+          if (!clear(c)) return c;
+        }
+        return "rgb(255, 255, 255)";
+      };
+
+      const radii: number[] = [];
+      const shadows: string[] = [];
+      const buttons: Record<string, unknown>[] = [];
+      const content: [number, number][] = [];
+      const texts: { el: Element; chars: number; size: number; r: DOMRect }[] = [];
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>("body *")).slice(0, 6000)) {
+        const r = el.getBoundingClientRect();
+        if (!seen(el, r)) continue;
+        const s = getComputedStyle(el);
+        const own = ownText(el);
+        const media = /^(IMG|VIDEO|SVG|CANVAS|IFRAME|INPUT)$/i.test(el.tagName);
+        if (own || media) content.push([r.top + window.scrollY, r.bottom + window.scrollY]);
+        if (own) texts.push({ el, chars: own.length, size: parseFloat(s.fontSize) || 16, r });
+
+        const border = parseFloat(s.borderTopWidth) > 0 && !clear(s.borderTopColor) ? s.borderTopColor : null;
+        const background = clear(s.backgroundColor) ? null : s.backgroundColor;
+        const surface = background !== null || border !== null || media || s.boxShadow !== "none";
+        const corner = parseFloat(s.borderTopLeftRadius) || 0;
+        const radius = corner > 0 && (s.borderTopLeftRadius.endsWith("%") ? corner >= 50 : corner >= r.height / 2 - 1) ? pill : corner;
+        if (surface && radius > 0 && r.width >= 40 && r.height >= 24) radii.push(radius);
+        if (s.boxShadow !== "none" && r.width >= 40 && r.height >= 24) shadows.push(s.boxShadow);
+
+        const label = (el.innerText ?? "").trim();
+        if (
+          el.matches('button, a, [role="button"], input[type="submit"]') &&
+          (background !== null || border !== null) &&
+          parseFloat(s.paddingLeft) >= 8 &&
+          r.height >= 24 && r.height <= 80 && r.width >= 48 && r.width <= 400 &&
+          label.length > 0 && label.length <= 30
+        )
+          buttons.push({ box: boxOf(r), radius, background, color: s.color, border, label, style: styleOf(s), shadow: s.boxShadow === "none" ? null : s.boxShadow, image: s.backgroundImage.includes("gradient") ? s.backgroundImage : null, backdrop: behind(el.parentElement) });
+      }
+
+      // the empty bands between one piece of content and the next
+      content.sort((a, b) => a[0] - b[0]);
+      const gaps: number[] = [];
+      let bottom = content[0]?.[1] ?? 0;
+      for (const [top, end] of content) {
+        if (top - bottom > 0 && top - bottom < 600) gaps.push(Math.round(top - bottom));
+        bottom = Math.max(bottom, end);
+      }
+
+      // the headline is what is set largest; the body sample is the longest run near the usual size
+      const headline = texts.filter((t) => t.chars >= 8).sort((a, b) => b.size - a.size || a.r.top - b.r.top)[0];
+      const usual = [...texts].sort((a, b) => b.chars - a.chars)[0];
+      const paragraph = texts.filter((t) => t !== headline && usual && Math.abs(t.size - usual.size) <= 1 && t.r.width >= 200).sort((a, b) => b.chars - a.chars)[0];
+      const sample = (el: Element | undefined, height: number) => {
+        if (!el) return null;
+        const box = boxOf(el.getBoundingClientRect());
+        const text = ((el as HTMLElement).innerText ?? "").trim().slice(0, 240);
+        return { ...box, height: Math.min(box.height, height), text, style: styleOf(getComputedStyle(el)), backdrop: behind(el) };
+      };
+      // a headline is often cut into spans; the heading that holds them is the whole of it
+      return { styled: true as const, radii, shadows, buttons: buttons.slice(0, 80) as unknown as RawLook["buttons"], gaps, heading: sample(headline?.el.closest("h1, h2, h3") ?? headline?.el, 320), body: sample(paragraph?.el, 140) };
+    }, PILL);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

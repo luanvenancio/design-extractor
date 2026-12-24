@@ -1,4 +1,5 @@
 import type { RawSection } from "../logic/sections";
+import type { RawLook } from "../logic/look";
 
 export type SearchResultItem = {
   readonly id: string;
@@ -69,6 +70,8 @@ export type SiteSnapshot = {
   readonly links?: readonly PageLink[];
   /** The page's blocks, one after another; missing on captures made before they were read. */
   readonly sections?: readonly RawSection[];
+  /** How the page is shaped; missing on captures made before it was measured. Left out of the content hash. */
+  readonly look?: RawLook;
 };
 
 export type ProcessingStage =

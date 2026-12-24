@@ -8,12 +8,13 @@ import * as brief from "@app/usecases/capture-brief";
 import type { SearchInput } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
 import { cachedCardPicture } from "@infra/image/card-cache";
+import { cropBox } from "@infra/image/crop";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
 import { cropSection, findSection, searchSections } from "@infra/search/sections";
 import { changeSetPages, createSet, deleteSet, listSets, updateSet } from "@infra/sqlite/sets-repository";
 import { saveLinks } from "@infra/sqlite/site-links";
-import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSearchFacets, getSitePages, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
+import { captureUrl, deleteCapture, getCaptureDetail, getHistory, getScreenshotAsset, getSearchFacets, getSitePages, getVideoAsset, listCaptures, MAX_VERSIONS, setNote, toCanvasFailure, versionCount } from "@infra/sqlite/library-queries";
 import {
   Api, CaptureBody, DEFAULT_RESULT_LIMIT, Limit, MAX_NOTE_LENGTH, MAX_SET_ADDRESSES, MAX_SET_NAME, NoteBody, PageTypeParam, QueueBody, RequestShape,
   SetBody, SetPagesBody, SetPatch, StatusParam,
@@ -196,6 +197,38 @@ const captureHandlers = (library: Library) =>
           if (!asset) return captureNotFound();
           const picture = yield* library.blobs.get(asset);
           return bytes(new Uint8Array(picture), asset.startsWith("png:") ? "image/png" : "image/jpeg");
+        }),
+        ))
+      // the recording of the page being scrolled
+      .handle("video", ({ params }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const asset = yield* getVideoAsset(library.db, params.id);
+          if (!asset) return problem("This capture has no recording", 404);
+          return bytes(new Uint8Array(yield* library.blobs.get(asset)), "video/webm");
+        }),
+        ))
+      // one of the font files the page's text is set in
+      .handle("font", ({ params }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const detail = yield* getCaptureDetail(library.db, params.id);
+          const asset = detail?.look?.fonts?.[Number(params.n)]?.asset;
+          if (!asset) return problem("Font not found", 404);
+          return bytes(new Uint8Array(yield* library.blobs.get(asset)), "font/woff2");
+        }),
+        ))
+      // the headline, the body text or one of the button styles, as they looked: cut from the screenshot
+      .handle("sample", ({ params }) =>
+        orFail500(
+          Effect.gen(function* () {
+          const detail = yield* getCaptureDetail(library.db, params.id);
+          const look = detail?.look;
+          const nth = /^button([0-2])$/.exec(params.what);
+          const box = params.what === "heading" ? look?.samples.heading : params.what === "body" ? look?.samples.body : nth ? look?.buttons[Number(nth[1])]?.box : null;
+          const asset = box && (yield* getScreenshotAsset(library.db, params.id));
+          const picture = box && asset ? yield* Effect.promise(() => cropBox(library.blobs.pathFor(asset), box, nth ? 6 : 12)) : null;
+          return picture ? bytes(new Uint8Array(picture), "image/png") : problem("Sample not found", 404);
         }),
         ))
       // "more like this": the addresses whose screenshot looks closest to this one's, each as its newest capture (the canvas card;

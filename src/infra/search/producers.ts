@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { synthesizeDesignDescription } from "@core/logic/analysis";
+import { summarizeLook, type Look, type RawLook } from "@core/logic/look";
 import type { IModels } from "@core/domain/ports";
 import { EnrichmentFailed } from "@core/errors/domain";
 import type { SignalProfile, SiteSnapshot } from "@core/domain/types";
@@ -28,6 +29,14 @@ const describe = (blobs: BlobStore, kind: string, domAsset: string) =>
       }),
     ),
   );
+
+/** How the page is shaped; nothing for captures made before it was measured. */
+export const lookProducer = (blobs: BlobStore): EnrichmentProducer<Look | null> => ({
+  kind: "look",
+  producer: "dom-shape",
+  producerVersion: "v1",
+  compute: (capture) => Effect.map(readSnapshot<{ look?: RawLook }>(blobs, "look", capture.dom_asset), (s) => (s.look ? summarizeLook(s.look) : null)),
+});
 
 /** The page's visible text, from the snapshot; empty for captures made before it was kept. */
 export const pageTextProducer = (blobs: BlobStore): EnrichmentProducer<{ text: string }> => ({

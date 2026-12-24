@@ -18,7 +18,7 @@ import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent
 import {
   colorPaletteProducer,
   designDescriptionProducer,
-  pageTextProducer,
+  lookProducer, pageTextProducer,
   textEmbeddingProducer,
   visualEmbeddingProducer,
 } from "@infra/search/producers";
@@ -123,7 +123,7 @@ export const createLibrary = (
       const db = yield* Database;
       const models = yield* Models;
       const failures = createFailureRepository(db);
-      const quickProducers = [designDescriptionProducer(blobs), colorPaletteProducer(blobs), pageTextProducer(blobs)];
+      const quickProducers = [designDescriptionProducer(blobs), colorPaletteProducer(blobs), pageTextProducer(blobs), lookProducer(blobs)];
       // the quick ones too: a process killed right after a save leaves them unmade
       const workerProducers = Effect.map(models.ready, (ready) => [
         ...quickProducers,

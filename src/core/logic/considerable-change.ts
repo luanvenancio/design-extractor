@@ -37,9 +37,9 @@ export interface VersionFacts {
   readonly embedding: readonly number[] | null;
 }
 
-/** One point for fonts and colours read from the visible text, one for the page's sections. */
-export const readingOf = (signals: { readonly bodySize?: number; readonly sectionCount?: number } | null): number =>
-  Number(signals?.bodySize !== undefined) + Number(signals?.sectionCount !== undefined);
+/** One point for fonts and colours read from the visible text, one for the page's sections, one for its shape, one for the styles of its text, one for its font files. */
+export const readingOf = (signals: { readonly bodySize?: number; readonly sectionCount?: number; readonly lookRead?: true; readonly lookStyled?: true; readonly lookFonts?: true } | null): number =>
+  Number(signals?.bodySize !== undefined) + Number(signals?.sectionCount !== undefined) + Number(signals?.lookRead === true) + Number(signals?.lookStyled === true) + Number(signals?.lookFonts === true);
 
 export interface Verdict {
   readonly considerable: boolean;
