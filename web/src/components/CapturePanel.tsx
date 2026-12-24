@@ -1,81 +1,60 @@
-// Capture details (layout D, decided 10 Oct 2026).
+// Capture details.
 //
-// A 520 px panel: the page's picture on top, staying put, and one column of values under it.
-// "View full page" (Space, or a click on the picture) lays the whole screenshot over the
-// canvas beside the values; Escape gives the canvas back. Gaps in a capture are said under
-// the title, because most real captures have at least one.
+// A 520 px panel: the page's picture on top, staying put, with its parts and its recording on it;
+// under it what the page is, why it is kept, what to do with it, and three tabs: Design, Pages,
+// History. "View full page" (Space, or a click on the picture) lays the whole screenshot over the
+// canvas beside the values; Escape gives the canvas back. Gaps in a capture are said under the
+// title, because most real captures have at least one. The parts of the panel are in ./panel.
 //
 // Text here is never the "faint" gray: at 3.7:1 on the background it is too weak for labels
 // and numbers that have to be read. Secondary text is the muted gray (7.1:1).
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
-import { ChevronLeft, ChevronRight, Copy, Images, Maximize2, Minimize2, RotateCw, Trash2, X } from "lucide-react"
+import { ChevronLeft, ChevronRight, Copy, Ellipsis, ExternalLink, Files, Images, Maximize2, Minimize2, RotateCw, Trash2, X } from "lucide-react"
 import { toast } from "sonner"
 
+import { Changes } from "@/components/panel/Changes"
+import { useCopied } from "@/components/panel/copied"
+import { Design } from "@/components/panel/Design"
+import { Note } from "@/components/panel/Note"
+import { Notice } from "@/components/panel/Notice"
+import { CaptureDialog, PagesBlock } from "@/components/panel/Pages"
+import { Recording } from "@/components/panel/Recording"
+import { OnDemand, SectionList } from "@/components/panel/Sections"
+import { SetButton, type PanelSetsProps } from "@/components/panel/SetButton"
+import { press, ring, scrolls, small } from "@/components/panel/ui"
+import { usePart } from "@/components/panel/use-part"
+import { VersionDate } from "@/components/panel/VersionDate"
 import { SendToAI } from "@/components/SendToAI"
-import { SitePages } from "@/components/SitePages"
-import { Badge } from "@/components/reui/badge"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Textarea } from "@/components/ui/textarea"
-import { CompareDialog, DeleteDialog, VersionList, versionDate } from "@/components/VersionHistory"
-import { PAGE_WIDTH, type SectionHit, cachedDetail, fetchDetail, fetchHistory, hostOf, imageBase, recapture, removeCapture, saveNote, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor } from "@/lib/api"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { CompareDialog, DeleteDialog } from "@/components/VersionHistory"
+import { PAGE_WIDTH, type SectionHit, cachedDetail, fetchDetail, fetchHistory, fetchSitePages, hostOf, imageBase, recapture, removeCapture, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor, type Section, type SitePages } from "@/lib/api"
 import { arrive, calm, soften } from "@/lib/open-motion"
 
-const SCREEN = 1080 // the height of the window the capture browser used
 const MAX_RATIO = 1.7 // a card shows the top of the page, at most this many times as tall as wide
 const fmt = (n: number) => Math.round(n).toLocaleString("en-US")
 const px = (n: number) => `${fmt(n)} px` // the number and its unit stay on one line
 const fmtDate = (t: number) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(t)
-const FLAG: Record<string, string> = { partial: "Partial", blocked: "Blocked" } // the words the cards use
-const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring"
-const swatch = "size-[18px] shrink-0 rounded shadow-[0_0_0_1px_rgba(255,255,255,0.14)]"
 
-function copy(text: string, what = text) {
-  navigator.clipboard?.writeText(text).catch(() => {})
-  toast(`Copied ${what}`)
-}
-
-/** A value that is copied when clicked. */
-function Val({ text, mono }: { text: string; mono?: boolean }) {
-  return (
-    <button title="Copy" aria-label={`Copy ${text}`} onClick={() => copy(text)} className={`-mx-1 rounded px-1 text-left [overflow-wrap:anywhere] hover:bg-secondary ${focusRing} ${mono ? "font-mono text-xs" : ""}`}>
-      {text}
-    </button>
-  )
-}
-
-function Rows({ rows }: { rows: [string, ReactNode, ReactNode?][] }) {
+function Rows({ rows }: { rows: [string, ReactNode][] }) {
   return (
     <dl className="grid grid-cols-[minmax(0,112px)_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px]">
-      {rows.map(([k, v, extra]) => (
+      {rows.map(([k, v]) => (
         <div key={k} className="contents">
           <dt className="text-muted-foreground">{k}</dt>
-          <dd className="tabular-nums [overflow-wrap:anywhere]">
-            {v}
-            {extra && <span className="ml-2 text-xs text-muted-foreground">{extra}</span>}
-          </dd>
+          <dd className="tabular-nums [overflow-wrap:anywhere]">{v}</dd>
         </div>
       ))}
     </dl>
   )
 }
 
-/** A gap in the capture, said where it matters. Pattern and words, no hue. */
+/** A gap in the capture, said on the full page. Pattern and words, no hue. */
 function Gap({ children }: { children: ReactNode }) {
   return <p className="mt-2.5 border-s border-dashed border-muted-foreground ps-2.5 text-xs text-pretty text-muted-foreground">{children}</p>
-}
-
-function Sec({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="mt-6">
-      <div className="mb-2 flex min-h-6 items-center">
-        <h3 className="text-[13px] font-medium">{title}</h3>
-        {action && <span className="ml-auto flex">{action}</span>}
-      </div>
-      {children}
-    </section>
-  )
 }
 
 // ---------- the screenshot ----------
@@ -87,7 +66,7 @@ const markAt = (c: { width: number; height: number }, p: PaletteColor) => {
 }
 
 /** The whole page, with a labelled sample where a palette colour was found. */
-function Shot({ item, detail, marks, sheet, onOpen, section }: { item: Capture; detail: CaptureDetail | null; marks: PaletteColor[]; sheet: RefObject<HTMLDivElement | null>; onOpen?: () => void; section?: SectionHit | undefined }) {
+function Shot({ item, detail, marks, sheet, onOpen, section, outline }: { outline?: Section | undefined; item: Capture; detail: CaptureDetail | null; marks: PaletteColor[]; sheet: RefObject<HTMLDivElement | null>; onOpen?: () => void; section?: SectionHit | undefined }) {
   const shape = detail?.screenshot ?? { width: item.width, height: item.height }
   return (
     <div ref={sheet} onClick={onOpen} className={"relative w-full overflow-hidden bg-card" + (onOpen ? " cursor-zoom-in" : "")} style={{ aspectRatio: `${shape.width} / ${shape.height}` }}>
@@ -95,7 +74,7 @@ function Shot({ item, detail, marks, sheet, onOpen, section }: { item: Capture; 
       <img aria-hidden src={`${imageBase(item.id)}?w=480`} alt="" className="absolute inset-x-0 top-0 block w-full" />
       <img key={item.id} src={screenshotUrl(item.id)} alt={`Full-page screenshot of ${hostOf(item.url)}`} decoding="async" className="absolute inset-0 size-full" />
       {/* the part a search found */}
-      {section && <span aria-hidden className="pointer-events-none absolute inset-x-0 border-2 border-ring" style={{ top: `${((section.top * shape.width) / PAGE_WIDTH / shape.height) * 100}%`, height: `${((section.height * shape.width) / PAGE_WIDTH / shape.height) * 100}%` }} />}
+      {[outline ?? section].map((o) => o && <span key={o.top} aria-hidden className="pointer-events-none absolute inset-x-0 border-2 border-ring" style={{ top: `${((o.top * shape.width) / PAGE_WIDTH / shape.height) * 100}%`, height: `${((o.height * shape.width) / PAGE_WIDTH / shape.height) * 100}%` }} />)}
       {marks.map((m) => {
         const at = markAt(shape, m)
         return (
@@ -112,11 +91,17 @@ function Shot({ item, detail, marks, sheet, onOpen, section }: { item: Capture; 
 }
 
 /** Scrolls the page. A colour pointed at in the palette is brought into view. */
-function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClassName, onOpen, children, section }: { section?: SectionHit | undefined; item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
+function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClassName, onOpen, children, section, outline, onPosition }: { outline?: Section | undefined; onPosition?: (top: number, seen: number) => void; section?: SectionHit | undefined; item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const colors = detail?.palette?.colors ?? []
   const shownId = useRef(item.id)
+  /** In the page's own 1280 px: how far down the view starts, and how much of it shows. */
+  const report = () => {
+    const s = scroller.current
+    const el = sheet.current
+    if (s && el && el.offsetWidth) onPosition?.((s.scrollTop * PAGE_WIDTH) / el.offsetWidth, (s.clientHeight * PAGE_WIDTH) / el.offsetWidth)
+  }
   useEffect(() => {
     if (shownId.current !== item.id) void scroller.current?.scrollTo({ top: 0 })
     shownId.current = item.id
@@ -141,14 +126,15 @@ function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClas
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hot])
-  const shot = <Shot section={section} item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
+  const shot = <Shot outline={outline} section={section} item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
   return (
     // focusable, so the page can be scrolled with the keyboard
     <ScrollArea
       className={className}
+      {...scrolls}
       orientation="both"
       viewportRef={scroller}
-      viewportProps={{ tabIndex: tabStop ? 0 : -1, role: "region", "aria-label": `Screenshot of ${hostOf(item.url)}, scrollable`, "data-shot-scroller": true, className: `${viewportClassName ?? ""} ${tabStop ? "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" : ""}` }}
+      viewportProps={{ onScroll: report, tabIndex: tabStop ? 0 : -1, role: "region", "aria-label": `Screenshot of ${hostOf(item.url)}, scrollable`, "data-shot-scroller": true, className: `${viewportClassName ?? ""} ${tabStop ? "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset" : ""}` }}
     >
       {children ? children(shot) : shot}
     </ScrollArea>
@@ -164,208 +150,113 @@ const shotGaps = (d: CaptureDetail | null) => {
   return out
 }
 
-// ---------- the note ----------
-
-/** Why this site is kept. Saved on leaving the field, and when the panel moves on with it still focused. */
-function Note({ detail }: { detail: CaptureDetail }) {
-  const [text, setText] = useState(detail.note)
-  const typed = useRef(text)
-  typed.current = text
-  const saved = useRef(detail.note)
-  const save = () => {
-    const note = typed.current.trim()
-    const before = saved.current
-    if (note === before) return
-    saved.current = note
-    saveNote(detail.id, detail.url, note).catch(() => {
-      saved.current = before
-      toast("Could not save the note. Is the server running?")
-    })
-  }
-  const saveNow = useRef(save)
-  saveNow.current = save
-  useEffect(() => () => saveNow.current(), [])
-  return (
-    <Sec title="Note">
-      <Textarea
-        aria-label="Note"
-        value={text}
-        maxLength={2000}
-        placeholder="What does this page solve? Why keep it?"
-        onChange={(e) => setText(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) e.currentTarget.blur()
-        }}
-        className="min-h-16 text-[13px] md:text-[13px]"
-      />
-    </Sec>
-  )
-}
-
 // ---------- the values ----------
-//
-// Kept, and what each is for: the title and address (which capture is this, go to the site);
-// its state and gaps (can I trust what follows); the palette with shares (judge it against
-// the page, copy a value); CSS colours only when they are a real colour; the two fonts and
-// the size ratio (copy, compare); page height and content width (how the page is built);
-// tags (find more like it).
-// Dropped: the "Aa" drawing, elements, nesting and control counts, the generated description,
-// the capture steps and duration, and notes that explain the prototype.
 
-type HistoryProps = { history: History | null; onView: (id: string) => void; onCompare: () => void; onDelete: () => void }
+/** The server's reason codes, as what they mean for the reader. */
+const SAY: Record<string, string> = {
+  network_never_idle: "The page was still loading, so parts may be missing.",
+  blank_screenshot: "The picture is almost one colour, so the page may not have drawn.",
+  bot_challenge: "A bot check appeared instead of the page.",
+  no_title: "The page has no title.",
+}
+const say = (r: { code: string; text: string }) => SAY[r.code] ?? (r.code.startsWith("http_") ? `The server answered ${r.code.slice(5)}.` : r.text + ".")
 
-function Essentials({ sets, item, detail, hot, onHot, onRecapture, onSimilar, capturing, versions, failed, onRetryDetail, sitePages }: { sets?: ReactNode; sitePages: ReactNode; capturing: boolean; item: Capture; detail: CaptureDetail | null; hot: string | null; onHot: (hex: string | null) => void; onRecapture: () => void; onSimilar: () => void; versions: HistoryProps; failed: boolean; onRetryDetail: () => void }) {
+type Pages = { saved: SitePages | null; onOpen: (id: string) => void; onDialog: () => void }
+type Versions = { history: History | null; onView: (id: string) => void; onCompare: () => void }
+
+function Values({ item, detail, onHot, onRecapture, onSimilar, capturing, versions, failed, onRetryDetail, pages, sets }: { item: Capture; detail: CaptureDetail | null; onHot: (hex: string | null) => void; onRecapture: () => void; onSimilar: () => void; capturing: boolean; versions: Versions; failed: boolean; onRetryDetail: () => void; pages: Pages | null; sets?: PanelSetsProps | undefined }) {
+  const [tab, setTab] = useState("Design")
+  const copier = useCopied()
+  const [copied] = copier
   const { history } = versions
-  const at = history ? history.versions.findIndex((v) => v.id === item.id) : -1
-  const before = at >= 0 ? history!.versions[at + 1] : undefined
-  const s = detail?.signals ?? null
-  const colors = detail?.palette?.colors ?? []
+  const many = history && history.count > 1 ? history : null
   const status = detail?.status ?? item.status
-  const gaps = detail ? [...detail.reasons.filter((r) => !["screenshot_truncated", "blank_screenshot", "no_h1"].includes(r.code)).map((r) => r.text + "."), ...shotGaps(detail)] : []
-  const declared = s ? (["Background", "Text"] as const).map((label, i) => [label, s.dominantColors[i]] as const).filter(([, v]) => v && !/rgba\(0, 0, 0, 0\)|transparent/.test(v)) : []
-  const screens = s ? s.pageHeight / SCREEN : 0
-  const width = s?.mainContentWidth || null
-  const share = width && detail ? Math.min(1, width / (detail.screenshot.width / detail.screenshot.scale)) : 0
-  const font = (f: { family: string | null; weight: number | null }) => (
-    <>
-      <Val text={f.family!} />
-      {f.weight && <span className="ml-2 text-xs text-muted-foreground tabular-nums">{f.weight}</span>}
-    </>
-  )
+  // a missing heading is said where the fonts are, not here
+  const gaps = detail?.reasons.filter((r) => r.code !== "no_h1") ?? []
+  const again = capturing ? undefined : "Capture again"
+  const tabs = ["Design", ...(pages ? ["Pages"] : []), ...(many ? ["History"] : [])]
+  const shown = tabs.includes(tab) ? tab : "Design"
   return (
-    // one column, one grid: every label starts on the same edge and every value on the next
-    <div className="p-4 pb-20">
-      {/* focus comes here when another page of the site is opened from this panel */}
-      <h2 data-panel-title tabIndex={-1} className={`-mx-1 rounded-sm px-1 text-base leading-snug font-semibold tracking-tight text-balance [overflow-wrap:anywhere] ${focusRing}`}>
-        {titleOf(item)}
-      </h2>
-      <a href={item.url} target="_blank" rel="noreferrer" className={`mt-1 block rounded-sm text-[13px] text-muted-foreground underline decoration-border underline-offset-4 [overflow-wrap:anywhere] hover:text-foreground ${focusRing}`}>
-        {item.url}
-      </a>
-      {/* capturing again sits with the date it would add to, and next to the gaps it could fix */}
-      <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
-        {FLAG[status] && (
-          <Badge variant="outline" className="font-medium text-foreground">
-            {FLAG[status]}
-          </Badge>
+    <div className="flex flex-col gap-5 p-4 pb-20">
+      {/* what it is, why it is kept, anything wrong with it, then what to do with it */}
+      <div className="flex flex-col gap-3">
+        <header>
+          {/* focus comes here when another page of the site is opened from this panel */}
+          <h2 data-panel-title tabIndex={-1} className={`-mx-1 line-clamp-2 rounded-sm px-1 text-[17px] leading-6 font-semibold tracking-tight text-balance [overflow-wrap:anywhere] ${ring}`}>
+            {titleOf(item)}
+          </h2>
+          <p className={small + " mt-1 flex min-w-0 items-center gap-2"}>
+            <a href={item.url} target="_blank" rel="noreferrer" title="Open the site" className={`flex min-w-0 items-center gap-1 rounded hover:text-foreground ${ring}`}>
+              <span className="truncate">{item.url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</span>
+              <ExternalLink aria-hidden className="size-3 shrink-0" />
+            </a>
+            <span aria-hidden>·</span>
+            <VersionDate history={history} viewing={item.id} date={item.capturedAt} onView={versions.onView} onCompare={versions.onCompare} />
+          </p>
+        </header>
+        {detail && <Note key={detail.id} detail={detail} />}
+        {capturing && <Notice>Capturing it again. It is kept only if the page changed.</Notice>}
+        {status === "blocked" ? (
+          <Notice action={again} onAction={onRecapture}>
+            The site blocked this capture. You are looking at its block page.
+          </Notice>
+        ) : (
+          gaps.length > 0 && (
+            <Notice action={again} onAction={onRecapture}>
+              {gaps.map((r) => (r.code === "screenshot_truncated" ? `A very long page. The picture stops at ${px(detail!.screenshot.height)}.` : say(r))).join(" ")}
+            </Notice>
+          )
         )}
-        <span>Captured {fmtDate(item.capturedAt)}</span>
-        <Button variant="ghost" size="xs" className="-my-1 text-muted-foreground" disabled={capturing} onClick={onRecapture}>
-          <RotateCw className={capturing ? "animate-spin" : undefined} /> {capturing ? "Capturing…" : "Capture again"}
-        </Button>
-        <Button variant="ghost" size="xs" className="-my-1 text-muted-foreground" onClick={versions.onDelete}>
-          <Trash2 /> Delete
-        </Button>
-      </div>
-      {sets}
-      {at >= 0 && at < history!.versions.length - 1 && history!.versions[at]!.changes?.same && before && <Gap>Nothing changed since {versionDate(before.capturedAt)}.</Gap>}
-      {status === "blocked" && <Gap>The site blocked the capture. This is its block page, so the values describe that page, not the site.</Gap>}
-      {gaps.map((g) => (
-        <Gap key={g}>{g}</Gap>
-      ))}
-
-      {!detail && !failed && <p className="mt-6 text-[13px] text-muted-foreground">Reading the capture…</p>}
-      {!detail && failed && (
-        <div className="mt-6 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
-          <span>The capture could not be read. Is the server running?</span>
-          <Button variant="outline" size="xs" onClick={onRetryDetail}>
-            Try again
-          </Button>
-        </div>
-      )}
-
-      <Button variant="outline" size="sm" className="mt-3" onClick={onSimilar}>
-        <Images /> More like this
-      </Button>
-
-      {detail && <Note key={detail.id} detail={detail} />}
-
-      {colors.length > 0 && (
-        <Sec
-          title="Palette"
-          action={
-            <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => copy(colors.map((p) => p.hex).join("\n"), `${colors.length} colours`)}>
-              <Copy /> Copy all
-            </Button>
-          }
-        >
-          <div aria-hidden className="flex h-9 overflow-hidden rounded-md shadow-[0_0_0_1px_rgba(255,255,255,0.09)]" onPointerLeave={() => onHot(null)}>
-            {colors.map((p) => (
-              <i key={p.hex} onPointerEnter={() => onHot(p.hex)} onClick={() => copy(p.hex)} className="h-full min-w-[3px]" style={{ background: p.hex, flex: `${p.share} 1 0` }} />
-            ))}
-          </div>
-          <ul className="-mx-1 mt-1.5 grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-x-3" onPointerLeave={() => onHot(null)}>
-            {colors.map((p) => (
-              <li key={p.hex}>
-                <button aria-label={`Copy ${p.hex}, ${(p.share * 100).toFixed(1)}% of the screenshot`} onClick={() => copy(p.hex)} onPointerEnter={() => onHot(p.hex)} onFocus={() => onHot(p.hex)} onBlur={() => onHot(null)} className={`flex min-h-7 w-full items-center gap-2 rounded px-1 text-[13px] hover:bg-secondary ${focusRing} ${hot === p.hex ? "bg-secondary" : ""}`}>
-                  <i className={swatch} style={{ background: p.hex }} />
-                  <span className="font-mono text-xs">{p.hex}</span>
-                  <span className="ml-auto text-xs text-muted-foreground tabular-nums">{(p.share * 100).toFixed(p.share < 0.1 ? 1 : 0)}%</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {declared.length > 0 && (
-            <dl className="mt-2.5 grid grid-cols-[minmax(0,112px)_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 text-[13px]">
-              {declared.map(([label, value]) => (
-                <div key={label} className="contents">
-                  <dt className="text-muted-foreground">CSS {label.toLowerCase()}</dt>
-                  <dd className="flex items-center gap-2">
-                    <i className={swatch} style={{ background: value }} />
-                    <Val text={value!} mono />
-                  </dd>
-                </div>
-              ))}
-            </dl>
+        {!detail && !failed && <p className={small}>Reading the capture…</p>}
+        {!detail && failed && (
+          <Notice action="Try again" onAction={onRetryDetail}>
+            The capture could not be read. Check that the server is running.
+          </Notice>
+        )}
+        <div className="flex gap-2">
+          {detail && (
+            <span className="contents [&>button]:h-9 [&>button]:flex-1 [&>button]:rounded-[10px] [&>button]:!bg-primary [&>button]:!text-primary-foreground [&>button]:transition-transform [&>button]:active:scale-[0.96]">
+              <SendToAI c={detail} />
+            </span>
           )}
-        </Sec>
-      )}
+          <Button variant="secondary" size="sm" className={`h-9 flex-1 gap-2 rounded-[10px] ${press}`} onClick={onSimilar}>
+            <Images /> Find similar
+          </Button>
+          {sets && <SetButton {...sets} />}
+        </div>
+        {copied === item.url && <p className={small}>Address copied</p>}
+      </div>
 
-      {s && (
-        <>
-          <Sec title="Type">
-            <Rows
-              rows={[
-                ["Headings", s.headingFont.family ? font(s.headingFont) : <span className="text-muted-foreground">None found</span>],
-                ["Body", s.bodyFont.family ? font(s.bodyFont) : <span className="text-muted-foreground">Not detected</span>],
-                ...(s.headingFont.family ? ([["Heading size", `${s.typographyRatio}× body`]] as [string, ReactNode][]) : []),
-              ]}
-            />
-          </Sec>
-
-          <Sec title="Page">
-            <Rows
-              rows={[
-                ["Height", px(s.pageHeight), screens >= 1.5 ? `${screens.toFixed(1)} screens` : "one screen"],
-                ...(width ? ([["Content width", px(width), share >= 0.99 ? "full window" : `${Math.round(share * 100)}% of window`]] as [string, ReactNode, ReactNode][]) : []),
-              ]}
-            />
-          </Sec>
-        </>
-      )}
-
-      {sitePages}
-
-      {history && history.count > 1 && (
-        <Sec title={`History · ${history.count} versions`}>
-          <VersionList history={history} viewing={item.id} onView={versions.onView} onCompare={versions.onCompare} />
-        </Sec>
-      )}
-
-      {detail && detail.tags.length > 0 && (
-        <Sec title="Tags">
-          <ul className="flex flex-wrap gap-1.5">
-            {detail.tags.map((t) => (
-              <li key={t} className="flex">
-                <Badge variant="outline" size="lg" radius="full" className="h-6 px-2.5 font-normal text-muted-foreground">
-                  {t}
-                </Badge>
-              </li>
+      <Tabs value={shown} onValueChange={setTab} className="gap-4">
+        <div className="sticky top-0 z-10 -mx-4 border-b bg-background px-4 pb-1">
+          <TabsList variant="line" className="gap-4 p-0">
+            {tabs.map((name) => (
+              <TabsTrigger key={name} value={name} className="flex-none px-0 text-[13px]">
+                {name}
+              </TabsTrigger>
             ))}
-          </ul>
-        </Sec>
-      )}
+          </TabsList>
+        </div>
+        <TabsContent value={shown}>
+          {shown === "Design" &&
+            (status === "blocked" ? (
+              // a block page's colours and fonts are not the site's
+              <p className={small}>Nothing to read from a block page.</p>
+            ) : (
+              detail && (
+                <Design key={detail.id} id={detail.id} look={detail.look} facts={{ colors: detail.palette?.colors ?? [], signals: detail.signals }} copier={copier} onHot={onHot} tags={detail.tags}>
+                  {detail.signals && detail.signals.bodySize === undefined && (
+                    <Notice action={again} onAction={onRecapture}>
+                      These fonts come from an old reading and are often wrong.
+                    </Notice>
+                  )}
+                </Design>
+              )
+            ))}
+          {shown === "Pages" && pages && <PagesBlock pages={pages.saved} onOpenPage={pages.onOpen} onDialog={pages.onDialog} />}
+          {shown === "History" && many && <Changes history={many} viewing={item.id} onView={versions.onView} onCompare={versions.onCompare} />}
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }
@@ -391,9 +282,10 @@ function FailureDetail({ f, onRetry, onRemove }: { f: Failure; onRetry: () => vo
             Remove
           </Button>
         </div>
-        <Sec title="What happened">
+        <section className="mt-6">
+          <h3 className="mb-2 text-[13px] font-medium">What happened</h3>
           <Rows rows={[["Attempted", fmtDate(f.attemptedAt)], ["Error", f.errorType]]} />
-        </Sec>
+        </section>
       </div>
     </>
   )
@@ -401,11 +293,16 @@ function FailureDetail({ f, onRetry, onRemove }: { f: Failure; onRetry: () => vo
 
 // ---------- the page, opened up over the canvas ----------
 
-function Reader({ item, detail, hot, onClose }: { item: Capture; detail: CaptureDetail | null; hot: string | null; onClose: () => void }) {
+function Reader({ item, detail, hot, onClose, section }: { item: Capture; detail: CaptureDetail | null; hot: string | null; onClose: () => void; section?: SectionHit | undefined }) {
   const [actual, setActual] = useState(false)
   const [all, setAll] = useState(false)
   const toggle = "text-muted-foreground aria-pressed:bg-secondary aria-pressed:text-foreground"
   const shape = detail?.screenshot ?? { width: item.width, height: item.height }
+  const sections = partsOf(detail)
+  const [top, setTop] = useState(0)
+  const body = useRef<HTMLDivElement>(null)
+  const part = usePart(sections, top)
+  const goTo = (i: number) => (part.choose(i), scrollToPart(body.current?.querySelector<HTMLElement>("[data-shot-scroller]"), body.current?.querySelector<HTMLElement>("[data-grow]"), sections[i]!))
   return (
     // beside the values on a wide window; over everything on a narrow one, where there is no room for both
     <div data-reader className="absolute inset-y-0 right-(--values-w) z-20 flex w-[calc(100vw-var(--values-w))] flex-col bg-background max-lg:fixed max-lg:inset-0 max-lg:z-30 max-lg:w-auto">
@@ -434,7 +331,10 @@ function Reader({ item, detail, hot, onClose }: { item: Capture; detail: Capture
           </a>
         </Button>
       </div>
-      <ShotScroller item={item} detail={detail} hot={hot} all={all} tabStop={false} className="relative min-h-0 flex-1" viewportClassName={actual ? "" : "[&>div]:block!"}>
+      <div ref={body} className="flex min-h-0 flex-1">
+      {sections.length > 0 && <SectionList id={item.id} sections={sections} current={part.current} onGo={goTo} className="shrink-0 border-r" />}
+      <div {...part.release} className="flex min-h-0 min-w-0 flex-1">
+      <ShotScroller outline={part.chosen} section={section} onPosition={(at, seen) => setTop(at + seen / 3)} item={item} detail={detail} hot={hot} all={all} tabStop={false} className="relative min-h-0 min-w-0 flex-1" viewportClassName={actual ? "" : "[&>div]:block!"}>
         {(shot) => (
           <div className="mx-auto p-6 max-sm:p-3" style={actual ? { width: shape.width + 48 } : { maxWidth: shape.width + 48 }}>
             <div data-grow className="overflow-hidden rounded-md shadow-[0_0_0_1px_rgba(255,255,255,0.09)]">
@@ -446,11 +346,21 @@ function Reader({ item, detail, hot, onClose }: { item: Capture; detail: Capture
           </div>
         )}
       </ShotScroller>
+      </div>
+      </div>
     </div>
   )
 }
 
 const PANEL_W = 520
+
+/** Only where there is something to move between: a few parts, on a page longer than a screen and a half. */
+const partsOf = (d: CaptureDetail | null) => (d && d.sections.length >= 3 && (d.screenshot.height * PAGE_WIDTH) / d.screenshot.width >= 1620 ? d.sections : [])
+function scrollToPart(scroller: HTMLElement | null | undefined, sheet: HTMLElement | null | undefined, s: Section) {
+  if (!scroller || !sheet) return
+  const top = sheet.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop + (s.top * sheet.offsetWidth) / PAGE_WIDTH
+  scroller.scrollTo({ top: Math.max(0, top - 12), behavior: calm() ? "auto" : "smooth" })
+}
 
 function useWide() {
   const [wide, setWide] = useState(() => matchMedia("(min-width: 1024px)").matches)
@@ -463,19 +373,10 @@ function useWide() {
   return wide
 }
 
-/** Says what a click on the picture does, on the picture: it opens the whole page over the canvas. */
-function OpenHint({ onOpen }: { onOpen: () => void }) {
-  return (
-    <button onClick={onOpen} className={`absolute right-2 bottom-2 flex h-7 items-center gap-1.5 rounded-md bg-[rgba(20,20,20,0.86)] pr-1.5 pl-2 text-xs font-medium shadow-[0_0_0_1px_rgba(255,255,255,0.14)] hover:bg-[rgba(44,44,44,0.94)] ${focusRing}`}>
-      <Maximize2 aria-hidden className="size-3.5" /> View full page <Kbd>Space</Kbd>
-    </button>
-  )
-}
-
 export type PanelProps = {
   item: Capture | Failure
-  /** The sets this capture is in, shown under its date. */
-  sets?: ReactNode
+  /** The sets this capture is in, and the ways to change them. */
+  sets?: PanelSetsProps | undefined
   position: string
   onClose: () => void
   onStep: (dir: 1 | -1) => void
@@ -511,7 +412,11 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
   const [viewId, setViewId] = useState<string | null>(null)
   const [history, setHistory] = useState<History | null>(null)
   const [reload, setReload] = useState(0)
-  const [asking, setAsking] = useState<"compare" | "delete" | null>(null)
+  const [asking, setAsking] = useState<"compare" | "delete" | "pages" | null>(null)
+  const [menu, setMenu] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const [seen, setSeen] = useState(0)
+  const [copied, copy] = useCopied()
   useEffect(() => {
     setViewId(null)
     setAsking(null)
@@ -560,6 +465,30 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
     }
   }, [c?.id, tries]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ---------- the other pages of this site ----------
+  // the last answer stays until this capture's comes, so the tab does not jump
+  const [pages, setPages] = useState<SitePages | null>(null)
+  const openedPage = useRef(false)
+  const hasPages = !!(base && onOpenPage && onAddPages)
+  useEffect(() => {
+    if (!base || !hasPages) return
+    let alive = true
+    fetchSitePages(base.id).then((p) => alive && setPages(p), () => alive && setPages(null))
+    return () => {
+      alive = false
+    }
+  }, [base?.id, siteKey, hasPages]) // eslint-disable-line react-hooks/exhaustive-deps
+  // opening another page took its button away: the focus goes to the new title
+  useEffect(() => {
+    if (!openedPage.current) return
+    openedPage.current = false
+    aside.current?.querySelector<HTMLElement>("[data-panel-title]")?.focus()
+  }, [item.id])
+  const openPage = (id: string) => {
+    openedPage.current = true
+    onOpenPage?.(id)
+  }
+
   // ---------- going to the full page ----------
   // The page opens where the small picture was scrolled to, and zooms in over the canvas.
   const leaving = useRef<number | null>(null)
@@ -590,7 +519,14 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
     const anim = soften(aside.current)
     return () => anim.cancel()
   }, [])
-  useEffect(() => setHot(null), [item.id])
+  const parts = partsOf(detail)
+  const part = usePart(parts, seen)
+  useEffect(() => {
+    setHot(null)
+    setPlaying(false)
+    setSeen(0)
+    part.choose(null)
+  }, [item.id, viewId]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!open) return
     const el = aside.current
@@ -635,48 +571,94 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
     )
   }
 
+  const found = c && c.id === section?.captureId ? section : undefined
+  const picture = () => aside.current?.querySelector<HTMLElement>("[data-values] [data-shot-scroller]")
+  const items = c
+    ? [
+        { icon: Copy, label: "Copy address", hint: "", run: () => copy(c.url) },
+        ...(hasPages ? [{ icon: Files, label: "Capture more pages…", hint: pages ? (pages.links === "unread" ? "Menu not read yet" : `${pages.saved.length} saved, ${pages.candidates.length} more on its menu`) : "", run: () => setAsking("pages") }] : []),
+        { icon: RotateCw, label: "Capture again", hint: "Adds a version if the page changed", run: again },
+        { icon: Trash2, label: mine && mine.count > 1 ? "Delete this version…" : "Delete capture…", hint: "Cannot be undone", run: () => setAsking("delete") },
+      ]
+    : []
+
   return (
     // the panel keeps its width when the page opens up, so the canvas underneath is not resized
     <aside ref={aside} aria-label="Capture details" data-open={open} style={{ width: wide ? panelW : undefined, "--values-w": `${panelW}px` } as React.CSSProperties} className="relative flex shrink-0 border-l bg-background max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:w-full max-lg:max-w-[420px]">
-      {open && c && <Reader item={c} detail={detail} hot={hot} onClose={() => setOpen(false)} />}
+      {open && c && <Reader item={c} detail={detail} hot={hot} section={found} onClose={() => setOpen(false)} />}
       <div data-values className="ml-auto flex min-h-0 w-(--values-w) max-w-full flex-col max-lg:w-full">
-        <div className="flex min-h-11 shrink-0 items-center justify-between border-b pr-2 pl-4">
-          <span className="text-xs text-muted-foreground tabular-nums">{position}</span>
-          <span className="flex items-center gap-0.5">
-            {detail && (
-              <>
-                <SendToAI c={detail} />
-                <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
-              </>
-            )}
-            <Button variant="ghost" size="icon-sm" aria-label="Previous capture" title="Previous (Left arrow)" onClick={() => onStep(-1)}>
-              <ChevronLeft />
-            </Button>
-            <Button variant="ghost" size="icon-sm" aria-label="Next capture" title="Next (Right arrow)" onClick={() => onStep(1)}>
-              <ChevronRight />
-            </Button>
-            {c && (
-              <Button ref={openButton} variant="ghost" size="icon-sm" aria-label={open ? "Back to canvas" : "View full page"} title={open ? "Back to canvas (Esc)" : "View full page (Space)"} onClick={toggle}>
+        <div className="flex min-h-11 shrink-0 items-center gap-0.5 border-b pr-2 pl-4">
+          <span className={small + " mr-auto tabular-nums"}>{position}</span>
+          <Button variant="ghost" size="icon-sm" className={press} aria-label="Previous capture" title="Previous (Left arrow)" onClick={() => onStep(-1)}>
+            <ChevronLeft />
+          </Button>
+          <Button variant="ghost" size="icon-sm" className={press} aria-label="Next capture" title="Next (Right arrow)" onClick={() => onStep(1)}>
+            <ChevronRight />
+          </Button>
+          {c && (
+            <>
+              <Button ref={openButton} variant="ghost" size="icon-sm" className={press} aria-label={open ? "Back to canvas" : "View full page"} title={open ? "Back to canvas (Esc)" : "View full page (Space)"} onClick={toggle}>
                 {open ? <Minimize2 /> : <Maximize2 />}
               </Button>
-            )}
-            <Button variant="ghost" size="icon-sm" aria-label="Close details" onClick={onClose}>
-              <X />
-            </Button>
-          </span>
+              <Popover open={menu} onOpenChange={setMenu}>
+                <PopoverTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" className={press} aria-label="More">
+                    <Ellipsis />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-64 gap-0 rounded-[14px] p-1">
+                  {items.map((m) => (
+                    <Button key={m.label} variant="ghost" size="sm" className={`h-auto min-h-10 justify-start gap-2.5 rounded-[10px] py-1.5 text-left ${press}`} onClick={() => (setMenu(false), m.run())}>
+                      <m.icon />
+                      <span>
+                        {m.label}
+                        {m.hint && <span className={small + " block font-normal"}>{m.hint}</span>}
+                      </span>
+                    </Button>
+                  ))}
+                </PopoverContent>
+              </Popover>
+            </>
+          )}
+          <Button variant="ghost" size="icon-sm" className={press} aria-label="Close details" onClick={onClose}>
+            <X />
+          </Button>
         </div>
         {c && !open && (
-          <div className="relative shrink-0 border-b">
-            <ShotScroller section={c.id === section?.captureId ? section : undefined} item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="bg-card" viewportClassName="max-h-[38vh] [&>div]:block!" />
-            <OpenHint onOpen={toggle} />
+          // the recording's own shape, so playing it moves nothing; a short window crops both alike
+          <div className="relative aspect-[640/540] max-h-[46vh] w-full shrink-0 overflow-hidden border-b bg-card">
+            <div {...part.release} className="absolute inset-0">
+            <ShotScroller outline={part.chosen} section={found} onPosition={(at, h) => setSeen(at + h / 3)} item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="!absolute inset-0" viewportClassName="[&>div]:block!" />
+            </div>
+            {parts.length > 0 && !playing && <OnDemand key={"parts-" + c.id} id={c.id} sections={parts} current={part.current} onGo={(i) => (part.choose(i), scrollToPart(picture(), picture()?.querySelector("img")?.parentElement, parts[i]!))} startOpen={!!found} />}
+            {detail?.hasVideo && c.status !== "blocked" && <Recording key={"recording-" + c.id} id={c.id} onPlaying={(on) => (on && picture()?.scrollTo({ top: 0 }), setPlaying(on))} />}
           </div>
         )}
-        <ScrollArea className="min-h-0 flex-1">
-          {c ? <Essentials sets={sets} item={c} detail={detail} hot={hot} onHot={setHot} onRecapture={again} onSimilar={() => onSimilar(c.id, hostOf(c.url))} capturing={capturing} failed={!!c && failedId === c.id && !detail} onRetryDetail={() => setTries((n) => n + 1)} sitePages={base && onOpenPage && onAddPages ? <SitePages item={base} refreshKey={siteKey} onOpen={onOpenPage} onAdd={onAddPages} wrap={(body) => <Sec title="More pages of this site">{body}</Sec>} /> : null} versions={{ history: mine, onView: (id) => setViewId(id === base?.id ? null : id), onCompare: () => setAsking("compare"), onDelete: () => setAsking("delete") }} /> : <FailureDetail f={item as Failure} onRetry={() => onRetry(item as Failure)} onRemove={() => onRemove(item as Failure)} />}
+        <ScrollArea {...scrolls} className="min-h-0 flex-1" viewportProps={{ className: "overscroll-contain [&>div]:block!" }}>
+          {c ? (
+            <Values
+              key={base!.id}
+              item={c}
+              detail={detail}
+              sets={sets}
+              onHot={setHot}
+              onRecapture={again}
+              onSimilar={() => onSimilar(c.id, hostOf(c.url))}
+              capturing={capturing}
+              failed={failedId === c.id && !detail}
+              onRetryDetail={() => setTries((n) => n + 1)}
+              pages={hasPages ? { saved: pages, onOpen: openPage, onDialog: () => setAsking("pages") } : null}
+              versions={{ history: mine, onView: (id) => setViewId(id === base?.id ? null : id), onCompare: () => setAsking("compare") }}
+            />
+          ) : (
+            <FailureDetail f={item as Failure} onRetry={() => onRetry(item as Failure)} onRemove={() => onRemove(item as Failure)} />
+          )}
         </ScrollArea>
+        <span role="status" className="sr-only">{copied ? "Copied" : ""}</span>
       </div>
       {asking === "compare" && mine && c && <CompareDialog history={mine} initial={c.id} onClose={() => setAsking(null)} />}
       {asking === "delete" && c && <DeleteDialog version={c} count={mine?.count ?? base?.versions ?? 1} onCancel={() => setAsking(null)} onConfirm={() => void remove()} />}
+      {asking === "pages" && c && onAddPages && <CaptureDialog pages={pages} id={c.id} host={hostOf(c.url)} onAdd={onAddPages} onClose={() => setAsking(null)} />}
     </aside>
   )
 }
