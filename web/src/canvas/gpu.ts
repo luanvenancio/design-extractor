@@ -23,12 +23,13 @@
 //
 // What stays in DOM, above this canvas: cards that are being captured, failed cards, added
 // images and videos, group labels and match scores. The Surface keeps the two in step.
-import { Container, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
+import { Container, Graphics, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
 import { toast } from "sonner"
 
 const FADE_MS = 140
 /** A picture that did not load is asked for again after 1, 2, 4, 8 and 16 seconds, then left alone. */
 const PICTURE_TRIES = 5
+const PLATE = 0x232323
 // Handing a picture's pixels to the GPU costs about 5 ms per million (measured), taken from
 // the time the GPU has for drawing frames. So uploads are metered by the clock, not by the
 // frame: this many pixels per second, whatever the frame rate, a strip at a time.
@@ -88,6 +89,8 @@ type Card = {
   /** the pictures of what the card showed before, kept until the new one covers them */
   stale: Layer[]
   want: number
+  /** what stands in for a picture that could not be loaded; null while there is nothing to say */
+  missing: Container | null
   /** widths being fetched: width → request */
   loads: Map<number, number>
   title: string
@@ -228,7 +231,7 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, missing: null, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
   }
 
@@ -242,6 +245,7 @@ export class GpuPictures {
       c.stale.push(...[c.bottom, c.detail, c.next].filter((l): l is Layer => !!l))
       c.bottom = c.detail = c.next = null
       c.want = 0
+      this.dropMissing(c)
       this.fading.delete(id)
     }
     Object.assign(c, { base: info.base, sizes: info.sizes, ratio: info.ratio, title: info.title, sub: info.sub, flag: info.flag })
@@ -278,6 +282,7 @@ export class GpuPictures {
     if (!c) return
     for (const key of c.loads.values()) this.cancel(key)
     for (const l of [c.bottom, c.detail, c.next, c.text, c.textNext, ...c.stale]) this.drop(l)
+    this.dropMissing(c)
     c.box.destroy()
     c.tbox?.destroy({ children: true })
     this.cards.delete(id)
@@ -295,6 +300,7 @@ export class GpuPictures {
       c.w = w
       for (const l of [c.bottom, c.detail, c.next]) l?.sprite.setSize(w, w * c.ratio)
       this.layoutText(c)
+      c.missing?.scale.set(w / CARD_W)
     }
     this.transform(c)
     this.dirty = true
@@ -392,7 +398,26 @@ export class GpuPictures {
     this.wake()
   }
 
+  // A card whose picture will not load is a plate that says so, not an empty space.
+  private showMissing(c: Card) {
+    if (c.missing || c.bottom || c.detail || c.next) return
+    const h = CARD_W * c.ratio
+    const chip = this.flagSprite("No picture")
+    chip.position.set((CARD_W - chip.width) / 2, (h - chip.height) / 2)
+    c.missing = new Container()
+    c.missing.addChild(new Graphics().roundRect(0, 0, CARD_W, h, CORNER * CARD_W).fill(PLATE), chip)
+    c.missing.scale.set(c.w / CARD_W)
+    c.box.addChild(c.missing)
+    this.dirty = true
+  }
+
+  private dropMissing(c: Card) {
+    c.missing?.destroy({ children: true })
+    c.missing = null
+  }
+
   private retry(id: string, c: Card) {
+    this.showMissing(c)
     const tries = (this.failed.get(id) ?? 0) + 1
     this.failed.set(id, tries)
     if (tries > PICTURE_TRIES) return
@@ -487,6 +512,7 @@ export class GpuPictures {
       }
       this.arrived.shift()
       c.loads.delete(a.size)
+      this.dropMissing(c)
       const layer = this.layer(source, a.size, a.width * a.height, now)
       layer.sprite.setSize(c.w, c.w * c.ratio)
       if (isBottom) {

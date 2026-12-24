@@ -1,10 +1,11 @@
 // What a canvas node can be. A captured card is drawn on the GPU canvas (see canvas/gpu.ts);
 // its element only declares where the picture lives and what the words are.
-import { memo, useEffect, useRef } from "react"
+import { memo, useEffect, useReducer, useRef } from "react"
 
 import { CARD_SIZES, PAGE_WIDTH, fetchDetail, hostOf, imageBase, titleOf, watchJob, type Capture, type Failure, type Job, type SectionHit } from "@/lib/api"
 import { versionDate } from "@/components/VersionHistory"
 import { mountGenerating, type GeneratingHandle } from "@/lib/generating"
+import { cardFor, cardReducer } from "@/lib/card-machine"
 
 const FLAG: Record<string, string> = { partial: "Partial", blocked: "Blocked" }
 const SIZES = CARD_SIZES.join(",")
@@ -52,19 +53,19 @@ export const FailedCard = memo(function FailedCard({ failure, selected }: { fail
   )
 })
 
-/** A link being captured. The animation is imperative: one clock, no React render per frame. */
-export function GeneratingCard({ job, failure, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { id: string; height: number } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
+/** A link being captured. `card-machine` says where it is; the drawing is imperative: one clock, no React render per frame. */
+export function GeneratingCard({ job, failure, connected, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; connected: boolean; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { id: string; height: number } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const handle = useRef<GeneratingHandle | null>(null)
   const live = useRef({ onHeight, onDone, job })
   live.current = { onHeight, onDone, job }
-  const played = useRef(false)
+  const [card, send] = useReducer(cardReducer, job, cardFor)
 
   useEffect(() => {
     const id = `job:${job.id}`
     const g = mountGenerating(ref.current!, job.url, { onHeight: (h) => live.current.onHeight(id, h), ...(from ? { from: { pictureUrl: `${imageBase(from.id)}?w=480`, height: from.height } } : {}) })
     handle.current = g
-    const unwatch = watchJob(job.id, g.progress)
+    const unwatch = watchJob(job.id, (msg) => (msg.type === "frame" ? g.frame(msg.data) : send({ type: "step", step: msg })))
     return () => {
       unwatch()
       g.stop()
@@ -74,42 +75,38 @@ export function GeneratingCard({ job, failure, from, onHeight, onDone }: { job: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [job.id])
 
+  useEffect(() => send({ type: "job", job }), [job])
+
+  // what each state looks like
   useEffect(() => {
     const g = handle.current
-    if (!g || played.current) return
-    if (job.state === "done" && job.captureId) {
-      played.current = true
-      const captureId = job.captureId
-      fetchDetail(captureId).then(
-        (detail) => g.finish(detail, `${imageBase(captureId)}?w=480`, () => live.current.onDone(live.current.job)),
+    if (!g) return
+    const played = () => send({ type: "played" })
+    switch (card.at) {
+      case "waiting":
+        g.wait()
+        return g.online(connected)
+      case "visiting":
+        g.step(card.step)
+        return g.online(connected)
+      case "reading": {
+        g.online(true)
+        const { captureId } = card
         // the capture is stored either way; without its details the card simply becomes the real one
-        () => live.current.onDone(live.current.job)
-      )
+        return void fetchDetail(captureId).then((detail) => g.finish(detail, `${imageBase(captureId)}?w=480`, played), played)
+      }
+      case "leaving": {
+        g.online(true)
+        if (card.why === "unchanged") return g.checked(`Nothing changed since ${versionDate(card.capturedAt)}. Not saved.`, played)
+        // the reason comes with the next list; the card does not wait long for it
+        const reason = failure?.reason
+        const timer = window.setTimeout(() => g.fail(reason ?? "The page could not be captured.", played), reason ? 0 : 1500)
+        return () => window.clearTimeout(timer)
+      }
+      case "gone":
+        return live.current.onDone(live.current.job)
     }
-  }, [job.state, job.captureId])
-
-  useEffect(() => {
-    const g = handle.current
-    if (!g || played.current || job.state !== "unchanged") return
-    played.current = true
-    g.checked(`Nothing changed since ${versionDate(job.capturedAt ?? 0)}. Not saved.`, () => live.current.onDone(live.current.job))
-  }, [job.state, job.capturedAt])
-
-  useEffect(() => {
-    const g = handle.current
-    if (!g || played.current || job.state !== "failed") return
-    // the reason comes with the next list; the card does not wait long for it
-    const reason = failure?.reason
-    const timer = window.setTimeout(
-      () => {
-        if (played.current) return
-        played.current = true
-        g.fail(reason ?? "The page could not be captured.", () => live.current.onDone(live.current.job))
-      },
-      reason ? 0 : 1500
-    )
-    return () => window.clearTimeout(timer)
-  }, [job.state, failure])
+  }, [card, connected, failure?.reason, job.id])
 
   return <div ref={ref} />
 }

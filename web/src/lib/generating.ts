@@ -5,7 +5,8 @@
 // Read: once the capture is stored, the visit dims and one sweep uncovers the finished picture;
 // a bar of its palette draws across it, and the font and colour count rise into the caption.
 // It only dresses up what is already stored, so nothing waits on it.
-import { hostOf, type CaptureDetail, type ProgressMsg } from "./api"
+import { hostOf, type CaptureDetail } from "./api"
+import type { Step } from "./card-machine"
 
 const OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
 const IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)"
@@ -23,8 +24,14 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, ...kids:
 }
 
 export type GeneratingHandle = {
-  /** A step or a frame from the server. */
-  progress: (msg: ProgressMsg) => void
+  /** A frame of the page being visited. */
+  frame: (data: string) => void
+  /** Queued: nothing has started. */
+  wait: () => void
+  /** What the server is doing now. */
+  step: (step: Step) => void
+  /** The server cannot be reached, so what the card shows is old. The next step or wait puts the words back. */
+  online: (connected: boolean) => void
   /** The capture is stored: play the read pass over its picture, then call onDone. */
   finish: (detail: CaptureDetail, pictureUrl: string, onDone: () => void) => void
   /** The capture failed: show why for a moment, then call onDone. */
@@ -70,8 +77,6 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   const setCap = (t: string) => {
     if (cap.textContent !== t) cap.textContent = t
   }
-  setCap(`Loading ${host}`)
-  load.style.width = "20%"
   addr.style.opacity = "1"
 
   const timers: number[] = []
@@ -105,10 +110,22 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   }
 
   let finished = false
-  const progress = (msg: ProgressMsg) => {
+  const frameIn = (data: string) => {
+    if (!over && !finished) showFrame(data)
+  }
+
+  const wait = () => {
     if (over || finished) return
-    if (msg.type === "frame") return showFrame(msg.data)
-    switch (msg.stage) {
+    drawn++
+    frame.style.opacity = "0"
+    addr.style.opacity = "1"
+    load.style.width = "0"
+    setCap("Waiting")
+  }
+
+  const step = (s: Step) => {
+    if (over || finished) return
+    switch (s.stage) {
       case "loading":
         load.style.width = "40%"
         return setCap(`Loading ${host}`)
@@ -116,7 +133,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
         load.style.width = "70%"
         return setCap(`Loading ${host}`)
       case "scrolling":
-        return setCap(`Scrolling, ${fmt(Math.min(msg.y + 1080, msg.pageHeight))} of ${fmt(msg.pageHeight)} px`)
+        return setCap(`Scrolling, ${fmt(Math.min(s.y + 1080, s.pageHeight))} of ${fmt(s.pageHeight)} px`)
       case "extracting":
         return setCap("Reading the page")
       case "screenshot":
@@ -126,6 +143,11 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
       case "reading":
         return setCap("Reading the screenshot")
     }
+  }
+
+  const online = (connected: boolean) => {
+    shot.classList.toggle("stale", !connected && !finished)
+    if (!connected && !finished) setCap("Connection lost")
   }
 
   // ---------- read: the sweep over the stored picture ----------
@@ -248,5 +270,5 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     timers.push(window.setTimeout(() => !over && onDone(), 1800))
   }
 
-  return { progress, finish, fail, checked, stop }
+  return { frame: frameIn, wait, step, online, finish, fail, checked, stop }
 }

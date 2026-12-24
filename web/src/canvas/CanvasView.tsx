@@ -213,6 +213,23 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // job id -> its place in the order the jobs were submitted in
   const submitted = useRef(new Map<string, number>())
 
+  // A job that is over leaves the card it played on: that card takes back the job's place.
+  const release = (jobId: string) => {
+    overs.current.delete(jobId)
+    slots.current.delete(jobId)
+    dyn.current.delete(jobNodeId(jobId))
+  }
+  const giveBack = (jobId: string) => {
+    const there = overs.current.get(jobId)
+    if (there) replaces.current.set(there.id, jobNodeId(jobId))
+  }
+  // cancelled, or forgotten by a server that restarted: the job leaves the list without ending here
+  for (const jobId of overs.current.keys())
+    if (!allJobs.some((j) => j.id === jobId)) {
+      giveBack(jobId)
+      release(jobId)
+    }
+
   noteJobs(submitted.current, jobs.map((j) => j.id))
   const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
   versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
@@ -469,14 +486,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   // The real card takes the job card's place, in the same column.
   const jobDone = (job: Job) => {
-    const from = jobNodeId(job.id)
-    const there = overs.current.get(job.id)
     // nothing was kept, or it failed: the card it played over comes back where the job was
-    if (there && (job.state === "unchanged" || job.state === "failed")) {
-      replaces.current.set(there.id, from)
+    if (overs.current.has(job.id) && (job.state === "unchanged" || job.state === "failed")) {
+      giveBack(job.id)
       if (job.failureId) replaces.current.delete(job.failureId)
     }
-    overs.current.delete(job.id)
     if (job.state === "done") showTip("details", "Click a card to open its details. The arrow keys step through the captures.")
     if (job.state === "unchanged") {
       // nothing was stored: the address's existing card is where the visit ends
@@ -488,8 +502,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         if (job.captureId) fresh.current.add(job.captureId)
       }
     }
-    dyn.current.delete(from)
-    slots.current.delete(job.id)
+    release(job.id)
     onJobDone(job.id)
   }
 
@@ -968,7 +981,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
             <div key={n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
-                <GeneratingCard job={n.job} failure={failureOf(n.job)} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
+                <GeneratingCard job={n.job} failure={failureOf(n.job)} connected={connected} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
                 <FailedCard failure={n} selected={selected === n.id} />
               ) : (
