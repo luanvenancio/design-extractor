@@ -6,7 +6,8 @@
 // a bar of its palette draws across it, and the font and colour count rise into the caption.
 // It only dresses up what is already stored, so nothing waits on it.
 import { hostOf, type CaptureDetail } from "./api"
-import { addressOf } from "./links"
+import { isAddress } from "./cut"
+import { addressOf, readableHost } from "./links"
 import type { Step } from "./card-machine"
 
 const OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
@@ -46,7 +47,7 @@ export type GeneratingHandle = {
 
 export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight?: (h: number) => void; from?: { pictureUrl: string; height: number; /** what the old card says, kept while the new one is made */ title: string; flag?: string | undefined; pages?: string | undefined } }): GeneratingHandle {
   const W = root.clientWidth || 240
-  const host = hostOf(url)
+  const host = readableHost(hostOf(url))
   const dpr = window.devicePixelRatio || 1
   const viewH = W * VIEWPORT
   // capturing an address that is already on the canvas: the card starts as the old card, dimmed, with the page loading on top
@@ -60,7 +61,9 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   const load = h("div", "g-load")
   const addr = h("div", "g-addr", url.replace(/^https?:\/\//, ""))
   const shot = h("div", "g-shot", frame, base, addr, load)
-  const title = h("div", "g-title", opts.from?.title ?? addressOf(url))
+  const name = opts.from?.title ?? addressOf(url)
+  // an address too long for the line is cut in the middle (see .mid in canvas.css)
+  const title = h("div", "g-title", ...(isAddress(name) && name.length > 24 ? [h("span", "mid", h("span", undefined, name.slice(0, -18)), h("span", undefined, name.slice(-18)))] : [name]))
   const cap = h("div", "g-cap")
   const card = h("div", "g-card", shot, h("div", "g-meta", title, cap))
   root.replaceChildren(card)
@@ -175,7 +178,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     const done = () => {
       shot.style.height = finalH + "px"
       title.textContent = detail.title || host
-      setCap(detail.status === "blocked" ? "Blocked: the site showed a bot check" : host)
+      setCap(host)
       onDone()
     }
 

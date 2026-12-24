@@ -3,7 +3,8 @@
 import { memo, useEffect, useReducer, useRef } from "react"
 
 import { CARD_SIZES, PAGE_WIDTH, fetchDetail, hostOf, imageBase, titleOf, watchJob, type Capture, type Failure, type Job, type SectionHit } from "@/lib/api"
-import { addressOf } from "@/lib/links"
+import { addressOf, readableHost } from "@/lib/links"
+import { isAddress } from "@/lib/cut"
 import { mountGenerating, type GeneratingHandle } from "@/lib/generating"
 import { cardFor, cardReducer } from "@/lib/card-machine"
 
@@ -16,6 +17,17 @@ export const CARD_MAX_RATIO = 1.7
 export const captureRatio = (c: Capture) => Math.min(c.height / Math.max(c.width, 1), CARD_MAX_RATIO)
 
 export const sectionRatio = (s: SectionHit) => Math.min(s.height / PAGE_WIDTH, CARD_MAX_RATIO)
+
+/** An address on one line, cut in the middle when it is too long. */
+function Address({ text }: { text: string }) {
+  if (!isAddress(text) || text.length <= 24) return text
+  return (
+    <span className="mid">
+      <span>{text.slice(0, -18)}</span>
+      <span>{text.slice(-18)}</span>
+    </span>
+  )
+}
 
 // Memoised: the canvas re-renders on every selection, and with hundreds of cards that must
 // not touch the ones that did not change.
@@ -33,7 +45,8 @@ export const CaptureCard = memo(function CaptureCard({ capture, selected, first,
       <div className="card-meta">
         <div className="card-title">{titleOf(capture)}</div>
         {/* an older version found by a search says which one it is */}
-        <div className="card-sub">{capture.older ? `${hostOf(capture.url)} · ${shortDate(capture.capturedAt)}` : hostOf(capture.url)}</div>
+        {/* the date first: a long host is cut in the middle, and the date is what tells versions apart */}
+        <div className="card-sub">{capture.older ? `${shortDate(capture.capturedAt)} · ${readableHost(hostOf(capture.url))}` : readableHost(hostOf(capture.url))}</div>
       </div>
     </button>
   )
@@ -47,7 +60,9 @@ export const FailedCard = memo(function FailedCard({ failure, selected }: { fail
         <span>Failed</span>
       </div>
       <div className="card-meta">
-        <div className="card-title">{addressOf(failure.url)}</div>
+        <div className="card-title">
+          <Address text={addressOf(failure.url)} />
+        </div>
         <div className="card-sub">{failure.reason}</div>
       </div>
     </button>

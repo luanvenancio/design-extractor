@@ -26,6 +26,8 @@
 import { Container, Graphics, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
 import { toast } from "sonner"
 
+import { cut, isAddress } from "@/lib/cut"
+
 const FADE_MS = 140
 /** A picture that did not load is asked for again after 1, 2, 4, 8 and 16 seconds, then left alone. */
 const PICTURE_TRIES = 5
@@ -601,17 +603,9 @@ export class GpuPictures {
     return cv
   }
 
-  // Titles are cut to one line with "…", as the DOM card does.
-  private fit(ctx: OffscreenCanvasRenderingContext2D, s: string, max: number) {
-    if (ctx.measureText(s).width <= max) return s
-    let lo = 0
-    let hi = s.length
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1
-      if (ctx.measureText(s.slice(0, mid).trimEnd() + "…").width <= max) lo = mid
-      else hi = mid - 1
-    }
-    return s.slice(0, lo).trimEnd() + "…"
+  // Titles and addresses are one line each, cut with "…"; an address keeps both its ends.
+  private fit(ctx: OffscreenCanvasRenderingContext2D, s: string, max: number, address = isAddress(s)) {
+    return cut(s, max, (t) => ctx.measureText(t).width, address ? "middle" : "end")
   }
 
   // The browser draws the text, with the page's font, once, into a texture. From then on it
@@ -636,7 +630,7 @@ export class GpuPictures {
       ctx.fillStyle = this.ink.text
       ctx.fillText(c.fitted[0], 2, 22)
       ctx.font = SUB_FONT
-      if (!c.fitted[1]) c.fitted[1] = this.fit(ctx, c.sub, CARD_W - 4) || " "
+      if (!c.fitted[1]) c.fitted[1] = this.fit(ctx, c.sub, CARD_W - 4, true) || " "
       ctx.fillStyle = this.ink.faint
       ctx.fillText(c.fitted[1], 2, 40)
       this.mountText(id, c, cv.transferToImageBitmap(), scale, now)

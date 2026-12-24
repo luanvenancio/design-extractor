@@ -227,6 +227,22 @@ body,
   white-space: normal;
 }
 
+/* cut in the middle: the first part gives way, the last stays */
+.mid {
+  display: flex;
+  white-space: pre;
+}
+
+.mid > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mid > :last-child {
+  flex: none;
+}
+
 .card-title {
   font-size: 13px;
   font-weight: 500;

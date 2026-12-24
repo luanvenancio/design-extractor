@@ -1,4 +1,4 @@
-# Give the capturing card one state machine, and fix eight broken card states
+# Give the capturing card one state machine, and fix broken card states
 
 Base: `capture-panel` (not yet in `master`). Branch: `t3/canvas-card-state-machine`.
 
@@ -17,10 +17,15 @@ Base: `capture-panel` (not yet in `master`). Branch: `t3/canvas-card-state-machi
 - "Nothing changed since … Not saved." is "Unchanged since 23 Dec 2026"; the toast still says it in full.
 - A capturing or failed card names the page (host and path), so pages of one site read apart.
 - During "Capture again" the card keeps the old title and badges.
+- International domains read as written ("münchen.de"); ones mixing Latin with another alphabet stay encoded.
+- A long address is cut in the middle, so the domain's end stays.
+- A title is never cut inside an emoji.
+- An older version's line starts with its date.
+- The "Blocked" caption nobody could see at the end of a capture is gone.
 
 ## Checked
 
-- `bun test src/`: 516 pass. `tsc -b`: clean.
+- `bun test src/`: 526 pass. `tsc -b`: clean.
 - States driven in headless Edge through a mock server; one real capture of two addresses.
 - ESLint: 4 more `react-hooks/refs` errors, the same kind the files already have (52 before).
 - Not checked: motion by eye; "Capture again" cancelled against the real server.

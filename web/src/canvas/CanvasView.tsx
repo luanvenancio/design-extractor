@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
-import { fileRefusal } from "@/lib/links"
+import { fileRefusal, readableHost } from "@/lib/links"
 import { savedOnly, suggestPages } from "@/lib/set-ideas"
 import { useSets } from "@/lib/sets"
 import type { BarSets } from "@/components/sets/bar-rows"
@@ -935,7 +935,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   const failureOf = (job: Job): Failure | undefined => items.find((it): it is Failure => it.kind === "failure" && it.id === job.failureId)
   // what the bar can go to by name: one entry per capture
-  const jumpItems: JumpItem[] = items.flatMap((it) => (it.kind === "capture" ? [{ id: it.id, title: titleOf(it), sub: hostOf(it.url), address: it.url, thumb: `${imageBase(it.id)}?w=120` }] : []))
+  const jumpItems: JumpItem[] = items.flatMap((it) => (it.kind === "capture" ? [{ id: it.id, title: titleOf(it), sub: readableHost(hostOf(it.url)), address: it.url, thumb: `${imageBase(it.id)}?w=120` }] : []))
 
   return (
     <div className="flex min-h-0 flex-1">
