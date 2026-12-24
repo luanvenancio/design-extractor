@@ -9,6 +9,8 @@ export interface Captured {
   readonly paths: {
     readonly screenshotRelative: string;
     readonly screenshotAbsolute: string;
+    /** A short recording of the page being scrolled; missing when none could be made. */
+    readonly videoAbsolute?: string;
   };
   readonly diagnostics: HarvestDiagnostics;
 }

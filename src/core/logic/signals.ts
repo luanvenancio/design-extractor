@@ -36,6 +36,9 @@ export const deriveSignals = (snapshot: SiteSnapshot, status: CaptureStatus = "c
   interactiveElements: snapshot.signals.interactiveElements,
   dominantColors: snapshot.signals.dominantColors,
   ...(snapshot.sections && { sectionCount: snapshot.sections.length }),
+  ...(snapshot.look && { lookRead: true as const }),
+  ...(snapshot.look?.styled && { lookStyled: true as const }),
+  ...(snapshot.look?.fonts?.length && { lookFonts: true as const }),
   // a block page says nothing about the site's design, so it is not given a type
   pageType:
     status === "blocked"

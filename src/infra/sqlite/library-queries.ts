@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { DatabaseError } from "@core/errors/domain";
 import { query } from "@infra/sqlite/query";
 import type { Database } from "bun:sqlite";
+import type { Look } from "@core/logic/look";
 import type { CaptureFailure, CaptureStatus, ColorPalettePayload, PageType, SignalsPayload } from "@core/domain/capture";
 import { failureText, reasonText } from "@core/logic/reasons";
 import { siteKey } from "@core/logic/site";
@@ -64,6 +65,11 @@ export interface CaptureDetail {
   readonly description: string | null;
   /** The user's own words on why this site is kept; shared by every version of the address. */
   readonly note: string;
+  /** How the page is shaped; null on captures made before it was measured. */
+  readonly look: Look | null;
+  /** The page's parts, one after another, in CSS pixels; empty on captures made before they were read. */
+  readonly sections: readonly { readonly top: number; readonly height: number; readonly kind: string | null; readonly text: string }[];
+  readonly hasVideo: boolean;
 }
 
 type CaptureRow = {
@@ -74,6 +80,7 @@ type CaptureRow = {
   status: CaptureStatus;
   degraded_reasons: string;
   screenshot_asset: string;
+  video_asset?: string | null;
   screenshot_width: number;
   screenshot_height: number;
   capture_scale: number;
@@ -383,6 +390,10 @@ export const getCaptureDetail = (db: Database, id: string): Effect.Effect<Captur
       tags: tags?.tags ?? [],
       description: description?.text ?? null,
       note: noteOf(db, id),
+      look: latestPayload<Look>(db, id, "look"),
+      hasVideo: !!row.video_asset,
+      // the vectors stay here: only what names and places a part is sent
+      sections: (latestPayload<{ sections: CaptureDetail["sections"] }>(db, id, "sections")?.sections ?? []).map(({ top, height, kind, text }) => ({ top, height, kind, text: text.slice(0, 160) })),
     };
   });
 
@@ -395,6 +406,9 @@ export const getScreenshotAsset = (db: Database, id: string): Effect.Effect<stri
     const row = db.query(`SELECT screenshot_asset FROM captures WHERE id = ?`).get(id) as { screenshot_asset: string } | null;
     return row?.screenshot_asset ?? null;
   });
+
+export const getVideoAsset = (db: Database, id: string): Effect.Effect<string | null, DatabaseError> =>
+  query("captures.getVideoAsset", (): string | null => (db.query(`SELECT video_asset FROM captures WHERE id = ?`).get(id) as { video_asset: string | null } | null)?.video_asset ?? null);
 
 export interface FilterQuery {
   readonly type?: string | undefined;

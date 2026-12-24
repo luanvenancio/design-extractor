@@ -79,6 +79,21 @@ const facts = (c: CaptureDetail) => {
   return { s, screens, width, share, gaps };
 };
 
+/** How the page is shaped, one line each; empty on captures made before it was measured. */
+const shape = (c: CaptureDetail) => {
+  const look = c.look;
+  if (!look) return [];
+  const radius = (v: number) => (v >= 999 ? "fully round" : `${v} px`);
+  return [
+    ...(look.radius.length ? [`Corner radius: ${look.radius.map((r) => radius(r.value)).join(", ")} (most used first).`] : []),
+    ...look.buttons.map(
+      (b) => `Button: ${b.background ? toHex(b.background) : "no"} fill, ${toHex(b.color)} text, ${b.border ? `${toHex(b.border)} border, ` : ""}radius ${radius(b.radius)}, ${b.box.height} px tall.`,
+    ),
+    ...(look.shadows.length ? [`Shadows: ${look.shadows.join(" | ")}`] : ["Shadows: none."]),
+    ...(look.sectionGap ? [`Space between blocks: about ${look.sectionGap} px.`] : []),
+  ];
+};
+
 /** The prompt: a short brief a person can read, edit and paste. */
 export const prompt = (c: CaptureDetail, purpose: Purpose, extra = "") => {
   const { s, screens, width, share, gaps } = facts(c);
@@ -104,6 +119,7 @@ export const prompt = (c: CaptureDetail, purpose: Purpose, extra = "") => {
     "Page:",
     ...(s ? [`- ${n(s.pageHeight)} px tall${screens >= 1.5 ? `, ${screens.toFixed(1)} screens at 1,280 × 1,080` : ""}`] : []),
     ...(width ? [`- Content is ${n(width)} px wide${share >= 0.99 ? ", the full window" : `, ${Math.round(share * 100)}% of the window`}`] : []),
+    ...(shape(c).length ? ["", "Shape:", ...shape(c).map((l) => `- ${l}`)] : []),
     ...(c.tags.length ? ["", `Style: ${c.tags.join(", ")}.`] : []),
     ...(gaps.length ? ["", "What this capture is missing:", ...gaps.map((g) => `- ${g}`)] : []),
     "",
@@ -181,6 +197,7 @@ export const designMd = (c: CaptureDetail, withTokens = false) => {
     ...(s ? [`- ${n(s.pageHeight)} px tall${screens >= 1.5 ? ` (${screens.toFixed(1)} screens at 1,280 × 1,080)` : ""}.`] : []),
     ...(width ? [`- Content is ${n(width)} px wide${share >= 0.99 ? ", the full window" : `, ${Math.round(share * 100)}% of the window`}.`] : []),
     ...(c.tags.length ? [`- Style: ${c.tags.join(", ")}.`] : []),
+    ...(shape(c).length ? ["", "## Shape", "", ...shape(c).map((l) => `- ${l}`)] : []),
     ...(gaps.length ? ["", "## What this capture is missing", "", ...gaps.map((g) => `- ${g}`)] : []),
     ...(withTokens ? ["", "## Tokens", "", "```css", tokens(c, "css").trimEnd(), "```"] : []),
     "",
@@ -201,6 +218,7 @@ export const record = (c: CaptureDetail) =>
       fonts: c.signals ? { heading: c.signals.headingFont, body: c.signals.bodyFont, headingScale: c.signals.typographyRatio } : null,
       page: c.signals ? { height: c.signals.pageHeight, contentWidth: c.signals.mainContentWidth, screenshot: c.screenshot } : null,
       tags: c.tags,
+      shape: c.look,
       guessedRoles: roles(c),
     },
     null,

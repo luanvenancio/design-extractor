@@ -101,6 +101,7 @@ export const makeCaptureSite =
               urlRaw: url,
               screenshotPath: paths.screenshotAbsolute,
               screenshotExtension: diagnostics.screenshotExtension,
+              videoPath: paths.videoAbsolute,
               screenshotSize: { width: diagnostics.screenshotWidth, height: diagnostics.screenshotHeight },
               captureScale: diagnostics.captureScale,
               durationMs: diagnostics.durationMs,
@@ -198,7 +199,11 @@ export const makeCaptureSite =
           // a failure that cannot even be recorded is for the queue to report
           Effect.orDie,
           // the file is in the blob store now (or the attempt failed); the working copy is not needed
-          Effect.ensuring(Effect.promise(() => fs.rm(captured.paths.screenshotAbsolute, { force: true }))),
+          Effect.ensuring(
+            Effect.promise(async () => {
+              for (const file of [captured.paths.screenshotAbsolute, captured.paths.videoAbsolute, ...(captured.snapshot.look?.fonts ?? []).map((f) => f.file)]) if (file) await fs.rm(file, { force: true });
+            }),
+          ),
         );
 
       return harvester.capture(url, onProgress).pipe(

@@ -55,7 +55,8 @@ export type EnrichmentKind =
   | "page_text"
   | "color_palette"
   | "layout_metrics"
-  | "sections";
+  | "sections"
+  | "look";
 
 export interface Enrichment<TPayload = unknown> {
   readonly captureId: string;
@@ -100,6 +101,8 @@ export interface SignalsPayload {
   readonly bodySize?: number;
   /** How many blocks the page was cut into; missing on captures made before they were read. */
   readonly sectionCount?: number;
+  /** The page's shape was measured; missing on captures made before it was. */
+  readonly lookRead?: true;
   readonly interactiveElements: number;
   readonly dominantColors: readonly string[];
   readonly pageType: PageType | null;
