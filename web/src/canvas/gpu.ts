@@ -528,8 +528,8 @@ export class GpuPictures {
       if (isBottom) {
         c.bottom = layer
         c.box.addChildAt(layer.sprite, c.stale.length)
-        // under a picture that is already there, it has nothing to fade in from
-        if (c.detail || this.still) layer.from = 0
+        // the first thing a card shows does not fade: a page opening would look drawn twice
+        layer.from = 0
       } else if (a.size > top) {
         if (c.next) {
           // the step arrived first and is still fading: it becomes the picture underneath

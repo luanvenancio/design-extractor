@@ -83,6 +83,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   useEffect(() => {
     if (imp) for (const j of allJobs) if (j.state !== "queued" && j.state !== "running") onJobDone(j.id)
   })
+  const loadedRef = useRef(loaded)
+  loadedRef.current = loaded
   const viewportRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const engine = useRef<Surface | null>(null)
@@ -353,7 +355,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     s.onNodeClick = (id) => live.current.select(id)
     s.onCamera = () => {
       const label = `${Math.round(s.cam.z * 100)}%`
-      if (zoomLabel.current && zoomLabel.current.textContent !== label) zoomLabel.current.textContent = label
+      if (loadedRef.current && zoomLabel.current && zoomLabel.current.textContent !== label) zoomLabel.current.textContent = label
     }
     s.onHover = (id) => {
       hovered.current = id
@@ -402,7 +404,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       // frame everything once the library has something in it
       s.jumpTo(layout.bounds)
       fitted.current = true
-    }
+    } else if (loaded && !nodes.length) s.onCamera?.()
   })
 
   // Shift+click selects a card, Shift+drag everything in a rectangle
@@ -1000,7 +1002,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               status={{ searching, active: isActive(search), q: searching ? text.trim() : (results?.q ?? ""), count: results ? hitIds.length : 0, slow: isSlow(search) }}
               jump={jumpItems}
               options={filterOptions(items)}
-              total={items.length}
+              total={loaded ? items.length : null}
               facets={facets}
               onFilter={setFilter}
               onStuck={() => showTip("bar", "Type words like “dark saas” or “docs”, or paste a link to capture it. “Show only” lists what you can filter by.")}
