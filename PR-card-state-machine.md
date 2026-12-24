@@ -41,6 +41,12 @@ Moving onto a card no longer re-renders the canvas: the hover button holds that 
 A key typed in the bar no longer re-renders the canvas (`TypedText`). Main-thread time per key with
 1,000 cards: about 11 → 4 ms, the same as with 20.
 
+## Cut cards and page load
+
+- On a card that runs off the bottom, the Add button sits at the screen's edge, and above the search bar only when the bar would cover it. The shade has no edge under it.
+- Refreshing no longer flashes white in dev, shows "100%" or the empty-library placeholder first, or swaps fonts.
+- A card's first picture appears without a fade; a sharper one still fades in over it.
+
 ## Checked
 
 - `bun test src/`: 527 pass. `tsc -b`: clean.
