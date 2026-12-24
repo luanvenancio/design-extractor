@@ -197,6 +197,17 @@
   white-space: normal;
 }
 
+/* one size on screen at any zoom, as the canvas draws them */
+.g-shot .card-flag,
+.g-shot .card-pages {
+  transform: scale(calc(1 / var(--z, 1)));
+  transform-origin: 0 0;
+}
+
+.g-shot .card-pages {
+  transform-origin: 100% 0;
+}
+
 .g-shot .card-pages {
   display: flex;
   align-items: center;

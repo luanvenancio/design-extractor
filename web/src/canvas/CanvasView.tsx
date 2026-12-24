@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import { STEP_RATE, Surface } from "./engine"
 import { CARD_W, META_H, computeLayout, nearestSlot, type GroupInput, type Layout, type Sticky } from "./layout"
 import { OmniBar, type JumpItem } from "./OmniBar"
-import { freshIds, gatherSites, noteJobs, pendingRank } from "./sites"
+import { freshIds, gatherSites, leadsOf, noteJobs, pendingRank } from "./sites"
 import { useSetsView } from "./use-sets-view"
 import { CardMarks, Lasso, SelectionBar, type Box, type Mark } from "@/components/sets/SetOverlay"
 import { CardBar, type BarState } from "@/components/sets/CardBar"
@@ -99,32 +99,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   const revealTimer = useRef(0)
   // a capture of an address that is already on the canvas plays on top of its card: job id -> that card
   const overs = useRef(new Map<string, Capture>())
-  // how many versions each card stands for, read when the pointer rests on one
-  const versionsRef = useRef(new Map<string, number>())
-  // the cards with an "N pages" badge: it has the top right, so the pill goes under it
-  const badgedRef = useRef(new Set<string>())
   const hovered = useRef<string | null>(null)
-  const pill = useRef<HTMLDivElement>(null)
-  const pillText = useRef<HTMLSpanElement>(null)
-  const placePill = () => {
-    const el = pill.current
-    const s = engine.current
-    if (!el || !s) return
-    const id = hovered.current
-    const at = id ? (s.positionOf(id) ?? s.targetOf(id)) : null
-    const t = id ? s.targetOf(id) : null
-    const n = id ? (versionsRef.current.get(id) ?? 0) : 0
-    const w = t ? t.w * s.cam.z : 0
-    if (!at || !t || n < 2 || w < 90) {
-      el.style.display = "none"
-      return
-    }
-    el.style.display = "flex"
-    // the badge grows with the zoom, from 8z to 28.5z below the card's top; it is hidden at 0.4 and under
-    const below = badgedRef.current.has(id!) && s.cam.z > 0.4 ? Math.max(8, 28.5 * s.cam.z + 6) : 8
-    el.style.transform = `translate(${(at.x + t.w) * s.cam.z + s.cam.x - 8}px, ${at.y * s.cam.z + s.cam.y + below}px) translateX(-100%)`
-    if (pillText.current) pillText.current.textContent = `${n} versions`
-  }
   const [, bump] = useReducer((x: number) => x + 1, 0)
 
   const [selected, setSelected] = useState<string | null>(null)
@@ -232,8 +207,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
 
   noteJobs(submitted.current, jobs.map((j) => j.id))
   const visibleJobs = jobs.filter((j) => !adding.current || slots.current.has(j.id))
-  versionsRef.current = new Map(items.flatMap((it) => (it.kind === "capture" ? [[it.id, it.versions] as [string, number]] : [])))
-  badgedRef.current = new Set(items.flatMap((it) => (it.kind === "capture" && it.pages >= 2 ? [it.id] : [])))
   {
     // the card an address already has is found when its job starts, and remembered: once the new
     // capture is in, the newest card of that address is a different one
@@ -385,12 +358,10 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     s.onCamera = () => {
       const label = `${Math.round(s.cam.z * 100)}%`
       if (zoomLabel.current && zoomLabel.current.textContent !== label) zoomLabel.current.textContent = label
-      placePill()
     }
     s.onHover = (id) => {
       hovered.current = id
       setOver(id)
-      placePill()
     }
     s.onSignal = (name) => {
       if (name === "plain-wheel") showTip("wheel", "Scrolling moves the canvas. Hold Ctrl and scroll to zoom where the pointer is.")
@@ -696,7 +667,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     setText("")
     if (live.current.searchActive) clearSearch()
     // a page type or an archived set cannot be added to, so it never becomes the set being filled
-    if (id) setTarget(id.startsWith("auto:") ? null : id)
+    setTarget(null)
     setNaming(false)
     setSelected(null)
     setMarked([])
@@ -835,23 +806,24 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     const cls = tick || kept || peeked ? "ring" : sv.peeked ? "dim" : null
     return cls ? [{ id: n.id, cls, tick }] : []
   })
-  /** Add, or Added, on the card pointed at; "Added" stays on the cards of the set being filled. */
+  /** Add, or Added, on the card pointed at: a picture at rest carries nothing about sets. */
   const cardBars = () =>
     opened?.archived || marked.length
       ? null
       : [...capturesRef.current].map((id) => {
           const url = urlOf(id)
           if (!layout.rects.has(id) || !url) return null
-          const has = !!active?.urls.includes(url)
+          const into = opened ? active : undefined
+          const has = into ? into.urls.includes(url) : savedOnly(store.sets, captured).some((x) => x.urls.includes(url))
           const hovering = id === over
           const leaving = !hovering && id === left
-          // what a search found can be added, and what the set being filled has says so
-          const resting: BarState | null = split && matchIds.includes(id) ? "add" : has && !opened && !results ? "added" : null
+          // what a search found that the open set does not have offers itself without being pointed at
+          const resting: BarState | null = split && matchIds.includes(id) ? "add" : null
           const state: BarState | null = hovering || (leaving && !resting) ? (has ? "added" : "add") : resting
           if (!state) return null
           const put = (on: boolean) => {
-            store.put(active!.id, [url], on)
-            toast(on ? `Added to “${active!.name}”` : `Removed from “${active!.name}”`, { id: "set-put", action: { label: "Undo", onClick: () => store.put(active!.id, [url], !on) } })
+            store.put(into!.id, [url], on)
+            toast(on ? `Added to “${into!.name}”` : `Removed from “${into!.name}”`, { id: "set-put", action: { label: "Undo", onClick: () => store.put(into!.id, [url], !on) } })
           }
           return (
             <CardBar
@@ -859,12 +831,12 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               id={id}
               state={state}
               leaving={leaving && !resting}
-              set={hovering ? active?.name : undefined}
-              onPress={() => (active ? put(!has) : pickFor([url]))}
-              onChoose={active && hovering ? () => pickFor([url]) : undefined}
+              removes={!!into}
+              onPress={() => (into ? put(!has) : pickFor([url]))}
             />
           )
         })
+  const leads = leadsOf([...resultIds, ...matchIds, ...order.current.filter((id) => !inResults.has(id))], siteOf)
   const actionsOnTitle = !results && !!opened && (!!opened.auto || opened.archived)
   const covers = (urls: readonly string[]) => members(urls).flatMap((id) => {
     const c = cardOf(id)
@@ -872,6 +844,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   })
 
   // ---------- sets in the bar ----------
+
 
   const captured = items.flatMap((it) => (it.kind === "capture" ? [it] : []))
   const leaveSet = () => {
@@ -981,11 +954,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
             <div key={n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
-                <GeneratingCard job={n.job} failure={failureOf(n.job)} connected={connected} from={overs.current.get(n.job.id) && { capture: overs.current.get(n.job.id)!, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
+                <GeneratingCard job={n.job} failure={failureOf(n.job)} connected={connected} from={overs.current.get(n.job.id) && { lead: leads.has(n.id), capture: overs.current.get(n.job.id)!, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
                 <FailedCard failure={n} selected={selected === n.id} />
               ) : (
-                <CaptureCard capture={n} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} part={partOf(n.id)} />
+                <CaptureCard capture={n} lead={leads.has(n.id)} selected={selected === n.id} first={fresh.current.has(n.id) ? `${imageBase(n.id)}?w=480` : undefined} part={partOf(n.id)} />
               )}
             </div>
           ))}
@@ -999,7 +972,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         <div className="cv-over">{cardBars()}</div>
         {lasso && <Lasso box={lasso} />}
         {marked.length > 0 && <SelectionBar count={marked.length} onSets={() => pickFor(urlsOf(marked))} onClear={() => setMarked([])} />}
-        {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onUsed={setTarget} onClose={() => setPicking(null)} />}
+        {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onClose={() => setPicking(null)} />}
 
         <OmniBar
           {...(imp ? { queue: (barOpen: boolean, onJump: (id: string) => void) => <ImportStatus imp={imp} expanded={importOpen} barOpen={barOpen} onExpand={setImportOpen} onJump={onJump} onChanged={onChanged} /> } : {})}
@@ -1106,12 +1079,6 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               </ul>
             </PopoverContent>
           </Popover>
-        </div>
-
-        {/* how many versions a card stands for, while the pointer is on it */}
-        <div ref={pill} aria-hidden style={{ display: "none" }} className="pointer-events-none absolute top-0 left-0 z-10 items-center gap-1 rounded bg-[rgba(20,20,20,0.86)] px-1.5 py-0.5 text-[11px] font-medium shadow-[0_0_0_1px_rgba(255,255,255,0.14)]">
-          <Layers className="size-3" />
-          <span ref={pillText} />
         </div>
 
         {loaded && error && !nodes.length && !imp && (

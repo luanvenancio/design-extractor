@@ -139,6 +139,7 @@ export class Surface {
   private vh = 0
   private cullMore = false
   private scaled: HTMLElement[] = []
+  private readonly liveJobShots: HTMLCollectionOf<Element>
   private cullWaiting = false
 
   readonly viewport: HTMLElement
@@ -147,6 +148,7 @@ export class Surface {
   constructor(viewport: HTMLElement, world: HTMLElement) {
     this.viewport = viewport
     this.world = world
+    this.liveJobShots = world.getElementsByClassName("g-shot")
     this.vw = viewport.clientWidth
     this.vh = viewport.clientHeight
     this.gpu = new GpuPictures(viewport, () => this.wake())
@@ -610,6 +612,8 @@ export class Surface {
     this.scaledAt = this.cam.z
     this.viewport.dataset.z = z
     for (const el of this.scaled) el.style.setProperty("--z", z)
+    // cards being captured carry labels too, and come and go between commits: a live list
+    for (const el of this.liveJobShots) (el as HTMLElement).style.setProperty("--z", z)
   }
 
   private applyCam() {

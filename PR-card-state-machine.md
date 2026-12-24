@@ -23,9 +23,16 @@ Base: `capture-panel` (not yet in `master`). Branch: `t3/canvas-card-state-machi
 - An older version's line starts with its date.
 - The "Blocked" caption nobody could see at the end of a capture is gone.
 
+## Card labels
+
+- The picture carries only "Blocked" and, on the first card of a site, its page count. "Partial" is left to the details panel.
+- The number of versions is in the line under the title; the hover pill is gone.
+- Labels on the picture keep one size on screen at any zoom.
+- The hover button says "Add to set" or "Added" and opens the list of sets. No set stays chosen after adding, or after a set is closed. Inside an open set it still adds or removes directly.
+
 ## Checked
 
-- `bun test src/`: 526 pass. `tsc -b`: clean.
+- `bun test src/`: 527 pass. `tsc -b`: clean.
 - States driven in headless Edge through a mock server; one real capture of two addresses.
-- ESLint: 4 more `react-hooks/refs` errors, the same kind the files already have (52 before).
+- ESLint: 5 more `react-hooks/refs` errors, the same kind the files already have (52 before).
 - Not checked: motion by eye; "Capture again" cancelled against the real server.

@@ -8,7 +8,8 @@ import { isAddress } from "@/lib/cut"
 import { mountGenerating, type GeneratingHandle } from "@/lib/generating"
 import { cardFor, cardReducer } from "@/lib/card-machine"
 
-const FLAG: Record<string, string> = { partial: "Partial", blocked: "Blocked" }
+// "Partial" is left to the details panel, which says what is missing; a blocked page's picture is not the site's
+const FLAG: Record<string, string> = { blocked: "Blocked" }
 const SIZES = CARD_SIZES.join(",")
 
 export const shortDate = (t: number) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(t)
@@ -31,8 +32,11 @@ function Address({ text }: { text: string }) {
 
 // Memoised: the canvas re-renders on every selection, and with hundreds of cards that must
 // not touch the ones that did not change.
-export const CaptureCard = memo(function CaptureCard({ capture, selected, first, part }: { capture: Capture; selected: boolean; first?: string | undefined; /** the part of the page a search found: shown instead of the top */ part?: SectionHit | undefined }) {
+export const CaptureCard = memo(function CaptureCard({ capture, selected, first, part, lead }: { capture: Capture; selected: boolean; /** the first card of its site, which says how many pages there are */ lead: boolean; first?: string | undefined; /** the part of the page a search found: shown instead of the top */ part?: SectionHit | undefined }) {
   const ratio = part ? sectionRatio(part) : captureRatio(capture)
+  const site = readableHost(hostOf(capture.url))
+  // an older version found by a search says which one it is: date first, as a long host is cut in the middle
+  const sub = capture.older ? `${shortDate(capture.capturedAt)} · ${site}` : capture.versions > 1 ? `${site} · ${capture.versions} versions` : site
   return (
     <button className="card" data-selected={selected}>
       <div className="card-shot pic" style={{ aspectRatio: `1 / ${ratio}` }}>
@@ -40,13 +44,12 @@ export const CaptureCard = memo(function CaptureCard({ capture, selected, first,
             `first` is a picture the page already holds, shown until the texture is ready. */}
         <div data-base={part?.image ?? imageBase(capture.id)} data-sizes={SIZES} data-ratio={ratio} data-first={part ? undefined : first} />
         {FLAG[capture.status] && <span className="card-flag">{FLAG[capture.status]}</span>}
-        {capture.pages >= 2 && <span className="card-pages">{capture.pages} pages</span>}
+        {lead && capture.pages >= 2 && <span className="card-pages">{capture.pages}</span>}
       </div>
       <div className="card-meta">
         <div className="card-title">{titleOf(capture)}</div>
         {/* an older version found by a search says which one it is */}
-        {/* the date first: a long host is cut in the middle, and the date is what tells versions apart */}
-        <div className="card-sub">{capture.older ? `${shortDate(capture.capturedAt)} · ${readableHost(hostOf(capture.url))}` : readableHost(hostOf(capture.url))}</div>
+        <div className="card-sub">{sub}</div>
       </div>
     </button>
   )
@@ -70,7 +73,7 @@ export const FailedCard = memo(function FailedCard({ failure, selected }: { fail
 })
 
 /** A link being captured. `card-machine` says where it is; the drawing is imperative: one clock, no React render per frame. */
-export function GeneratingCard({ job, failure, connected, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; connected: boolean; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { capture: Capture; height: number } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
+export function GeneratingCard({ job, failure, connected, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; connected: boolean; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { capture: Capture; height: number; lead: boolean } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const handle = useRef<GeneratingHandle | null>(null)
   const live = useRef({ onHeight, onDone, job })
@@ -79,7 +82,7 @@ export function GeneratingCard({ job, failure, connected, from, onHeight, onDone
 
   useEffect(() => {
     const id = `job:${job.id}`
-    const g = mountGenerating(ref.current!, job.url, { onHeight: (h) => live.current.onHeight(id, h), ...(from ? { from: { pictureUrl: `${imageBase(from.capture.id)}?w=480`, height: from.height, title: titleOf(from.capture), flag: FLAG[from.capture.status], pages: from.capture.pages >= 2 ? `${from.capture.pages} pages` : undefined } } : {}) })
+    const g = mountGenerating(ref.current!, job.url, { onHeight: (h) => live.current.onHeight(id, h), ...(from ? { from: { pictureUrl: `${imageBase(from.capture.id)}?w=480`, height: from.height, title: titleOf(from.capture), flag: FLAG[from.capture.status], pages: from.lead && from.capture.pages >= 2 ? String(from.capture.pages) : undefined } } : {}) })
     handle.current = g
     const unwatch = watchJob(job.id, (msg) => (msg.type === "frame" ? g.frame(msg.data) : send({ type: "step", step: msg })))
     return () => {

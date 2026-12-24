@@ -102,6 +102,7 @@ type Card = {
   badge: string
   /** the badge as drawn, so a changed count swaps only it */
   badgeSprite: Sprite | null
+  flagSpriteDrawn: Sprite | null
   /** title and address, cut to fit once */
   fitted: [string, string] | null
   tbox: Container | null
@@ -151,6 +152,7 @@ export class GpuPictures {
   private dirty = true
   private dead = false
   private textAlpha = -1
+  private zoom = 1
   private still = matchMedia("(prefers-reduced-motion: reduce)").matches
   private viewport: HTMLElement
   private wake: () => void
@@ -233,7 +235,7 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, missing: null, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, missing: null, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, flagSpriteDrawn: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
   }
 
@@ -265,6 +267,7 @@ export class GpuPictures {
     c.tbox?.destroy({ children: true })
     c.tbox = null
     c.badgeSprite = null
+    c.flagSpriteDrawn = null
     c.textWant = 0
   }
 
@@ -276,6 +279,7 @@ export class GpuPictures {
     c.badgeSprite?.destroy()
     c.badgeSprite = null
     if (c.tbox && badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(badge, true)))
+    this.pinLabels(c)
     this.dirty = true
   }
 
@@ -311,6 +315,10 @@ export class GpuPictures {
   camera(x: number, y: number, z: number) {
     this.world.position.set(x, y)
     this.world.scale.set(z)
+    if (z !== this.zoom) {
+      this.zoom = z
+      for (const c of this.cards.values()) this.pinLabels(c)
+    }
     // text is unreadable below about half size: it fades out there instead of popping
     const a = smooth(0.4, 0.5, z)
     if (a !== this.textAlpha) {
@@ -642,8 +650,9 @@ export class GpuPictures {
     if (!c.tbox) {
       c.tbox = new Container()
       this.textLayer.addChild(c.tbox)
-      if (c.flag) c.tbox.addChild(this.flagSprite(c.flag))
+      if (c.flag) c.tbox.addChild((c.flagSpriteDrawn = this.flagSprite(c.flag)))
       if (c.badge) c.tbox.addChild((c.badgeSprite = this.flagSprite(c.badge, true)))
+      this.pinLabels(c)
     }
     const layer = this.layerFrom(bitmap, scale, now)
     c.tbox.addChild(layer.sprite)
@@ -673,7 +682,18 @@ export class GpuPictures {
     }
   }
 
-  // "Partial", "Blocked" and "N pages": one texture per word and side, shared by every card that
+  // The flag and the badge stay 8 screen pixels into their corner, at one size whatever the zoom.
+  private pinLabels(c: Card) {
+    const s = 1 / this.zoom
+    for (const [sprite, right] of [[c.flagSpriteDrawn, false], [c.badgeSprite, true]] as const) {
+      if (!sprite) continue
+      const w = sprite.texture.width / FLAG_SCALE
+      sprite.setSize(w * s, (sprite.texture.height / FLAG_SCALE) * s)
+      sprite.position.set(right ? CARD_W - (8 + w) * s : 8 * s, 8 * s)
+    }
+  }
+
+  // "Blocked" and the count of pages: one texture per word and side, shared by every card that
   // carries it. The one on the right also has the icon of two overlapping squares.
   private flagSprite(label: string, right = false) {
     const key = `${right ? "right" : "left"} ${label}`
