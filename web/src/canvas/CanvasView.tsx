@@ -981,7 +981,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           {[...nodes, ...extras.filter((c) => inResults.has(c.id))].map((n) => (
             <div key={n.id} data-node={n.id} className="cv-node" ref={(el) => void (el ? els.current.set(n.id, el) : els.current.delete(n.id))}>
               {n.kind === "job" ? (
-                <GeneratingCard job={n.job} failure={failureOf(n.job)} connected={connected} from={overs.current.get(n.job.id) && { id: overs.current.get(n.job.id)!.id, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
+                <GeneratingCard job={n.job} failure={failureOf(n.job)} connected={connected} from={overs.current.get(n.job.id) && { capture: overs.current.get(n.job.id)!, height: CARD_W * captureRatio(overs.current.get(n.job.id)!) }} onHeight={onHeight.current} onDone={jobDone} />
               ) : n.kind === "failure" ? (
                 <FailedCard failure={n} selected={selected === n.id} />
               ) : (

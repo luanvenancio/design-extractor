@@ -6,10 +6,13 @@
 // a bar of its palette draws across it, and the font and colour count rise into the caption.
 // It only dresses up what is already stored, so nothing waits on it.
 import { hostOf, type CaptureDetail } from "./api"
+import { addressOf } from "./links"
 import type { Step } from "./card-machine"
 
 const OUT = "cubic-bezier(0.23, 1, 0.32, 1)"
 const IN_OUT = "cubic-bezier(0.77, 0, 0.175, 1)"
+/** The two overlapping squares of the "N pages" badge, as the canvas draws them (gpu.ts). */
+const PAGES_ICON = '<svg viewBox="7 4.8 11 11" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="7.6" y="8.1" width="7" height="7" rx="1.5"/><path d="M10.4 5.4H16Q17.4 5.4 17.4 6.8V12.4"/></svg>'
 /** The card picture is at most this many times as tall as wide. */
 const MAX_RATIO = 1.7
 const VIEWPORT = 1080 / 1280
@@ -41,7 +44,7 @@ export type GeneratingHandle = {
   stop: () => void
 }
 
-export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight?: (h: number) => void; from?: { pictureUrl: string; height: number } }): GeneratingHandle {
+export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight?: (h: number) => void; from?: { pictureUrl: string; height: number; /** what the old card says, kept while the new one is made */ title: string; flag?: string | undefined; pages?: string | undefined } }): GeneratingHandle {
   const W = root.clientWidth || 240
   const host = hostOf(url)
   const dpr = window.devicePixelRatio || 1
@@ -57,7 +60,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
   const load = h("div", "g-load")
   const addr = h("div", "g-addr", url.replace(/^https?:\/\//, ""))
   const shot = h("div", "g-shot", frame, base, addr, load)
-  const title = h("div", "g-title", host)
+  const title = h("div", "g-title", opts.from?.title ?? addressOf(url))
   const cap = h("div", "g-cap")
   const card = h("div", "g-card", shot, h("div", "g-meta", title, cap))
   root.replaceChildren(card)
@@ -67,7 +70,17 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     card.animate([{ opacity: 0, ...(still ? {} : { scale: "0.96" }) }, { opacity: 1, ...(still ? {} : { scale: "1" }) }], { duration: 180, easing: "cubic-bezier(0.23, 1, 0.32, 1)" })
   }
   shot.style.height = startH + "px"
+  const badges: HTMLElement[] = []
   if (opts.from) {
+    // the old card's title says what this is, so the address does not cover its badges
+    addr.remove()
+    if (opts.from.flag) badges.push(h("span", "card-flag", opts.from.flag))
+    if (opts.from.pages) {
+      const pages = h("span", "card-pages", opts.from.pages)
+      pages.insertAdjacentHTML("afterbegin", PAGES_ICON)
+      badges.push(pages)
+    }
+    shot.append(...badges)
     base.style.backgroundImage = `url("${opts.from.pictureUrl}")`
     base.style.opacity = String(dimmed)
     frame.style.bottom = "auto"
@@ -176,6 +189,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
         base.style.backgroundImage = `url("${pictureUrl}")`
         base.style.opacity = "1"
         frame.style.opacity = "0"
+        for (const b of badges) b.remove()
         done()
       })
 
@@ -189,6 +203,8 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
 
     void ready.then(() => {
       if (over) return
+      // they were the old capture's: the new one has its own
+      for (const b of badges) b.remove()
       addr.style.opacity = "0"
       load.style.width = "0"
       setCap("Reading the page")
@@ -245,8 +261,9 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     frame.style.opacity = "0"
     addr.style.opacity = "0"
     load.style.width = "0"
+    card.classList.add("failed")
     if (!opts.from) {
-      shot.style.height = W * 0.75 + "px"
+      shot.style.height = W * 0.675 + "px"
       shot.classList.add("failed")
     }
     shot.append(h("div", "g-failed", h("span", undefined, "Failed")))

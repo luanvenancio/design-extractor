@@ -186,6 +186,23 @@
   text-overflow: ellipsis;
 }
 
+.g-card.failed .g-meta {
+  height: 64px;
+}
+
+.g-card.failed .g-cap {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
+.g-shot .card-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .g-frame {
   position: absolute;
   inset: 0;

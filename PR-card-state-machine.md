@@ -1,4 +1,4 @@
-# Give the capturing card one state machine, and fix four broken card states
+# Give the capturing card one state machine, and fix eight broken card states
 
 Base: `capture-panel` (not yet in `master`). Branch: `t3/canvas-card-state-machine`.
 
@@ -13,10 +13,14 @@ Base: `capture-panel` (not yet in `master`). Branch: `t3/canvas-card-state-machi
 - A queued job says "Waiting". It said "Loading" with a progress bar.
 - With the server unreachable, the card dims and says "Connection lost", and recovers on reconnect.
 - After a cancelled "Capture again", the next one plays over the card. It appeared as a second card.
+- A failed card gives its reason two lines, at the same card height.
+- "Nothing changed since … Not saved." is "Unchanged since 23 Dec 2026"; the toast still says it in full.
+- A capturing or failed card names the page (host and path), so pages of one site read apart.
+- During "Capture again" the card keeps the old title and badges.
 
 ## Checked
 
-- `bun test src/`: 512 pass. `tsc -b`: clean.
+- `bun test src/`: 516 pass. `tsc -b`: clean.
 - States driven in headless Edge through a mock server; one real capture of two addresses.
 - ESLint: 4 more `react-hooks/refs` errors, the same kind the files already have (52 before).
 - Not checked: motion by eye; "Capture again" cancelled against the real server.

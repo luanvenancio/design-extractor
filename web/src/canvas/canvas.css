@@ -215,6 +215,18 @@ body,
   padding: 8px 2px 0;
 }
 
+/* a failed card gives its reason two lines */
+.card.failed .card-meta {
+  height: 64px;
+}
+
+.card.failed .card-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+
 .card-title {
   font-size: 13px;
   font-weight: 500;

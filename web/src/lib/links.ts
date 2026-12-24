@@ -34,3 +34,20 @@ export const fileRefusal = (names: string[], verb: "Paste" | "Drop") =>
   names.some((n) => /\.html?$/i.test(n))
     ? "Bookmarks files cannot be imported here yet. In a terminal, run: bun run import <file.html>"
     : `Images and videos cannot be added yet. ${verb} a link instead.`
+
+/** What a card calls a page that has no title yet: the host, and the path when it is not the front page. */
+export function addressOf(url: string): string {
+  let at: URL
+  try {
+    at = new URL(url)
+  } catch {
+    return url
+  }
+  let path = at.pathname.replace(/\/+$/, "")
+  try {
+    path = decodeURI(path)
+  } catch {
+    // shown as it was written
+  }
+  return at.hostname.replace(/^www\./, "") + path
+}

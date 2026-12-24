@@ -3,7 +3,7 @@
 import { memo, useEffect, useReducer, useRef } from "react"
 
 import { CARD_SIZES, PAGE_WIDTH, fetchDetail, hostOf, imageBase, titleOf, watchJob, type Capture, type Failure, type Job, type SectionHit } from "@/lib/api"
-import { versionDate } from "@/components/VersionHistory"
+import { addressOf } from "@/lib/links"
 import { mountGenerating, type GeneratingHandle } from "@/lib/generating"
 import { cardFor, cardReducer } from "@/lib/card-machine"
 
@@ -41,12 +41,13 @@ export const CaptureCard = memo(function CaptureCard({ capture, selected, first,
 
 export const FailedCard = memo(function FailedCard({ failure, selected }: { failure: Failure; selected: boolean }) {
   return (
-    <button className="card" data-selected={selected}>
-      <div className="card-shot hatch" style={{ aspectRatio: "1 / 0.75" }}>
+    <button className="card failed" data-selected={selected}>
+      {/* shorter than the others' 0.75, by what the second line of the reason takes: the card's height is the same */}
+      <div className="card-shot hatch" style={{ aspectRatio: "1 / 0.675" }}>
         <span>Failed</span>
       </div>
       <div className="card-meta">
-        <div className="card-title">{hostOf(failure.url)}</div>
+        <div className="card-title">{addressOf(failure.url)}</div>
         <div className="card-sub">{failure.reason}</div>
       </div>
     </button>
@@ -54,7 +55,7 @@ export const FailedCard = memo(function FailedCard({ failure, selected }: { fail
 })
 
 /** A link being captured. `card-machine` says where it is; the drawing is imperative: one clock, no React render per frame. */
-export function GeneratingCard({ job, failure, connected, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; connected: boolean; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { id: string; height: number } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
+export function GeneratingCard({ job, failure, connected, from, onHeight, onDone }: { job: Job; failure: Failure | undefined; connected: boolean; /** The card this capture is made on top of, when the address is already on the canvas. */ from?: { capture: Capture; height: number } | undefined; onHeight: (id: string, h: number) => void; onDone: (job: Job) => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const handle = useRef<GeneratingHandle | null>(null)
   const live = useRef({ onHeight, onDone, job })
@@ -63,7 +64,7 @@ export function GeneratingCard({ job, failure, connected, from, onHeight, onDone
 
   useEffect(() => {
     const id = `job:${job.id}`
-    const g = mountGenerating(ref.current!, job.url, { onHeight: (h) => live.current.onHeight(id, h), ...(from ? { from: { pictureUrl: `${imageBase(from.id)}?w=480`, height: from.height } } : {}) })
+    const g = mountGenerating(ref.current!, job.url, { onHeight: (h) => live.current.onHeight(id, h), ...(from ? { from: { pictureUrl: `${imageBase(from.capture.id)}?w=480`, height: from.height, title: titleOf(from.capture), flag: FLAG[from.capture.status], pages: from.capture.pages >= 2 ? `${from.capture.pages} pages` : undefined } } : {}) })
     handle.current = g
     const unwatch = watchJob(job.id, (msg) => (msg.type === "frame" ? g.frame(msg.data) : send({ type: "step", step: msg })))
     return () => {
@@ -97,7 +98,7 @@ export function GeneratingCard({ job, failure, connected, from, onHeight, onDone
       }
       case "leaving": {
         g.online(true)
-        if (card.why === "unchanged") return g.checked(`Nothing changed since ${versionDate(card.capturedAt)}. Not saved.`, played)
+        if (card.why === "unchanged") return g.checked(`Unchanged since ${shortDate(card.capturedAt)}`, played)
         // the reason comes with the next list; the card does not wait long for it
         const reason = failure?.reason
         const timer = window.setTimeout(() => g.fail(reason ?? "The page could not be captured.", played), reason ? 0 : 1500)
