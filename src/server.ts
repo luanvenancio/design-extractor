@@ -3,6 +3,7 @@ import { loadEnv } from "@config/env";
 import { startObservability } from "@infra/observability/observability";
 import { createLibrary } from "@infra/composition-root";
 import { createApiHandler } from "@infra/http/handlers";
+import { listensToAll, mayAsk } from "@infra/http/guard";
 import { serveStatic } from "@infra/http/static";
 import type { JobEvent } from "@infra/queue/in-process-queue";
 import type { ModelsStatus } from "@core/domain/models-status";
@@ -25,12 +26,14 @@ const library = createLibrary(env, {
 
 const api = createApiHandler(library);
 
+const open = listensToAll(env.HOST);
 const server = Bun.serve({
   port: env.PORT,
   hostname: env.HOST,
   // a search right after the start waits for the models to load, though never for them to download
   idleTimeout: 120,
   fetch(req, srv) {
+    if (!mayAsk(req.headers, open)) return new Response("Forbidden", { status: 403 });
     const { pathname } = new URL(req.url);
     if (pathname === "/ws") {
       if (srv.upgrade(req)) return undefined;
