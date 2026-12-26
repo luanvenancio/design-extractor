@@ -2,7 +2,17 @@
 
 Bookmarks are contextless and screenshots aren't searchable. Design Extractor captures websites, keeps a picture of each page with its colours, fonts and text, and lets you find them again by what they said or how they looked. Everything runs on your machine.
 
-## Run it
+## Install on Windows
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/luanvenancio/design-extractor/master/desktop/install.ps1 | iex
+```
+
+The window opens within a few seconds and finishes setting up (57 MB) while you use it. The same line updates it. It needs 64-bit Windows 10 or 11 and no administrator rights. More in [desktop/](desktop/README.md).
+
+## Run it from the source
 
 You need [Bun](https://bun.sh), [Node.js](https://nodejs.org) (the browser is driven from it) and Edge, Chrome or Playwright's Chromium.
 

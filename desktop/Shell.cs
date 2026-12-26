@@ -29,9 +29,6 @@ static class Program {
 
   public static string Root = Path.GetFullPath(Environment.GetEnvironmentVariable("DESIGN_EXTRACTOR_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesignExtractor"));
 
-  /** Run by the installer: opens out of sight, does what only a first start has to do, and leaves. */
-  public static bool Prepare = Array.IndexOf(Environment.GetCommandLineArgs(), "--prepare") > 0;
-
   [STAThread] static void Main() {
     SetProcessDpiAwarenessContext(new IntPtr(-4));
     Application.EnableVisualStyles();
@@ -40,7 +37,6 @@ static class Program {
     bool first;
     // one window per library: a second start brings the first one forward
     using (new Mutex(true, name, out first)) {
-      if (!first && Prepare) return;
       if (!first) { AllowSetForegroundWindow(-1); PostMessage(new IntPtr(0xFFFF), Come, IntPtr.Zero, IntPtr.Zero); return; }
       Application.Run(new Shell());
     }
@@ -67,6 +63,7 @@ class Shell : Form {
 
   const int FirstPort = 47390, Ports = 20;
   readonly string home = Path.GetDirectoryName(Application.ExecutablePath);
+  readonly Setup engine = new Setup(Path.GetDirectoryName(Application.ExecutablePath), Program.Root);
   readonly string library = Path.Combine(Program.Root, "library");
   int port;
   bool shared;          // the server was running already: not ours to stop
@@ -129,18 +126,15 @@ class Shell : Form {
       var p = File.ReadAllText(Data("window.txt")).Split(',');
       var b = new Rectangle(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
       foreach (var s in Screen.AllScreens) if (s.WorkingArea.IntersectsWith(b)) { Bounds = b; break; }
-      if (p[4] == "1" && !Program.Prepare) WindowState = FormWindowState.Maximized;
+      if (p[4] == "1") WindowState = FormWindowState.Maximized;
     } catch { }
-    if (Program.Prepare) { Location = new Point(-20000, -20000); ShowInTaskbar = false; }
     normal = Bounds;
     try { last = Image.FromStream(new MemoryStream(File.ReadAllBytes(Data("last.png")))); } catch { }
     cover = new Cover { Dock = DockStyle.Fill, Shot = last };
     Controls.Add(cover);
     // the server and the web view take the longest, so both are under way before the window is drawn
     Task.Run((Action)Engine);
-    // out of sight, the browser would stop drawing
-    var options = Program.Prepare ? new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-backgrounding-occluded-windows") : null;
-    web = CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Root, "profile"), options);
+    web = CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Root, "profile"));
     Shown += async (s, e) => {
       Mark("window");
       try { await Start(); }
@@ -150,8 +144,6 @@ class Shell : Form {
     FormClosing += OnLeave;
   }
 
-  protected override bool ShowWithoutActivation { get { return Program.Prepare; } }
-
   protected override void OnHandleCreated(EventArgs e) {
     base.OnHandleCreated(e);
     int on = 1, acrylic = 3;
@@ -159,7 +151,7 @@ class Shell : Form {
     DwmSetWindowAttribute(Handle, 38, ref acrylic, 4);
     var m = new Margins { L = -1, R = -1, T = -1, B = -1 };
     DwmExtendFrameIntoClientArea(Handle, ref m);
-    if (!Program.Prepare) RegisterHotKey(Handle, 1, 0x4000 | 2 | 4, 0x20); // Ctrl+Shift+Space
+    RegisterHotKey(Handle, 1, 0x4000 | 2 | 4, 0x20); // Ctrl+Shift+Space
   }
 
   protected override void OnPaintBackground(PaintEventArgs e) { Cover.Glass(e.Graphics, ClientSize); }
@@ -198,7 +190,6 @@ class Shell : Form {
 
   void Fail(string what) {
     if (closing) return;
-    if (Program.Prepare) { Close(); return; }
     MessageBox.Show(this, what, "Design Extractor", MessageBoxButtons.OK, MessageBoxIcon.Error);
     ready = false;
     Close();
@@ -232,6 +223,7 @@ class Shell : Form {
     if (port == 0) { chosen.TrySetException(new Exception("No free port between " + FirstPort + " and " + (FirstPort + Ports - 1) + ".")); return; }
     chosen.TrySetResult(true);
     if (shared) { Up(); return; }
+    if (!GetEngine()) return;
     SetConsoleCtrlHandler(IntPtr.Zero, false);
     var starts = new List<DateTime>();
     while (!closing) {
@@ -244,12 +236,34 @@ class Shell : Form {
     }
   }
 
+  /** The first start fetches what the server runs on, and the page says how far it is. False when the window was closed first. */
+  bool GetEngine() {
+    if (engine.Present) return true;
+    int wait = 3000;
+    while (!closing) {
+      var run = Task.Run((Action)engine.Run);
+      while (!closing && !run.IsCompleted) { Tell("setup:" + engine.Done + "/" + engine.Total); Thread.Sleep(120); }
+      if (closing) return false;
+      if (!run.IsFaulted) { Mark("engine"); return true; }
+      log += "engine: " + run.Exception.GetBaseException().Message + "\r\n";
+      try { File.WriteAllText(Data("setup.log"), log); } catch { }
+      // tried again by itself, or at once when the person asks
+      Tell("setup:stopped");
+      again.WaitOne(wait);
+      wait = Math.Min(60000, wait * 2);
+    }
+    return false;
+  }
+  readonly AutoResetEvent again = new AutoResetEvent(false);
+  void Tell(string what) { if (IsHandleCreated && !closing) try { BeginInvoke((Action)(() => Post(what))); } catch { } }
+
   void Up() { up = true; Mark("server"); while (!IsHandleCreated && !closing) Thread.Sleep(5); if (!closing) BeginInvoke((Action)(() => Post("up"))); }
 
   /** Runs the server until it ends. Returns the last thing it had to say. */
   string Serve() {
-    var i = new ProcessStartInfo(Path.Combine(home, "bun.exe"), "server.js") { WorkingDirectory = home, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+    var i = new ProcessStartInfo(Path.Combine(engine.Dir, "bun.exe"), "\"" + Path.Combine(home, "server.js") + "\"") { WorkingDirectory = home, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
     var e = i.EnvironmentVariables;
+    e["NODE_PATH"] = Path.Combine(engine.Dir, "node_modules");
     e["PORT"] = port.ToString(); e["HOST"] = "127.0.0.1"; e["DATA_DIR"] = library; e["LOG_LEVEL"] = "info"; e["CAPTURE_RUNNER"] = Path.Combine(home, "capture-runner.mjs");
     string last = "";
     try {
@@ -258,7 +272,7 @@ class Shell : Form {
         DataReceivedEventHandler line = (s, a) => {
           if (string.IsNullOrEmpty(a.Data)) return;
           lock (file) { last = a.Data; try { file.WriteLine(a.Data); } catch { } }
-          if (!up && a.Data.Contains("Design Extractor on ")) Up();
+          if (!up && a.Data.Contains("Design Extractor on ")) { Up(); engine.Tidy(); }
         };
         p.OutputDataReceived += line; p.ErrorDataReceived += line;
         p.Start();
@@ -317,10 +331,10 @@ class Shell : Form {
     w.WebMessageReceived += OnMessage;
     var css = File.ReadAllText(Path.Combine(home, "window.css"));
     var js = File.ReadAllText(Path.Combine(home, "window.js"));
-    await w.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top === window) {const PREPARE = " + (Program.Prepare ? "true" : "false") + ", PICTURE = " + (last != null ? "true" : "false") + ", CSS = " + Quote(css) + ";\n" + js + "\n}");
+    await w.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top === window) {const SETUP = " + (engine.Present ? "false" : "true") + ", PICTURE = " + (last != null ? "true" : "false") + ", CSS = " + Quote(css) + ";\n" + js + "\n}");
     Mark("webview");
     w.Navigate(Origin + "/");
-    var give = Task.Delay(Program.Prepare ? 20000 : 8000).ContinueWith(_ => { if (!closing) BeginInvoke((Action)Reveal); });
+    var give = Task.Delay(8000).ContinueWith(_ => { if (!closing) BeginInvoke((Action)Reveal); });
     Resize += (s, e) => Post(WindowState == FormWindowState.Maximized ? "max" : "normal");
     Activated += (s, e) => { Post("focus"); view.Focus(); };
     Deactivate += (s, e) => Post("blur");
@@ -337,16 +351,7 @@ class Shell : Form {
     view.BringToFront();
     cover.Refresh();
     view.Focus();
-    if (Program.Prepare) { Leave(); return; }
     File.WriteAllText(Data("timings.txt"), log);
-  }
-
-  /** The picture the first real start will open with. */
-  async void Leave() {
-    await Task.Delay(500);
-    try { var shot = new MemoryStream(); await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, shot); File.WriteAllBytes(Data("last.png"), shot.ToArray()); } catch { }
-    clean = false;
-    Close();
   }
 
   void OnMessage(object s, CoreWebView2WebMessageReceivedEventArgs e) {
@@ -355,6 +360,7 @@ class Shell : Form {
     else if (m == "ready") Reveal();
     else if (m == "clean") clean = true;
     else if (m == "busy") clean = false;
+    else if (m == "again") again.Set();
     else if (m == "min") WindowState = FormWindowState.Minimized;
     else if (m == "max") WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
     else if (m == "close") Close();
@@ -366,7 +372,7 @@ class Shell : Form {
     closing = true;
     e.Cancel = true;
     var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-    if (!Program.Prepare) File.WriteAllText(Data("window.txt"), string.Join(",", b.X, b.Y, b.Width, b.Height, WindowState == FormWindowState.Maximized ? 1 : 0));
+    File.WriteAllText(Data("window.txt"), string.Join(",", b.X, b.Y, b.Width, b.Height, WindowState == FormWindowState.Maximized ? 1 : 0));
     if (clean && ready && WindowState != FormWindowState.Minimized) {
       try {
         var shot = new MemoryStream();

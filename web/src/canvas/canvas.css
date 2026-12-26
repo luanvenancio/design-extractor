@@ -14,6 +14,8 @@ body,
 
 .cv {
   position: relative;
+  /* what floats over the canvas is sized by it (cqw), so it is right beside the details panel too */
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   overflow: clip; /* hidden can still be scrolled, when the browser brings a focused row into view */

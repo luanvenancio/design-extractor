@@ -18,6 +18,6 @@ Get-Process DesignExtractor -ErrorAction SilentlyContinue | Where-Object { $_.Pa
 Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Programs')) 'Design Extractor.lnk') -Force -ErrorAction SilentlyContinue
 Remove-Item -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DesignExtractor' -Recurse -Force -ErrorAction SilentlyContinue
 # the search models are downloaded again if they are needed
-$gone = @($app, (Join-Path $root 'profile'), (Join-Path $root 'state'), (Join-Path $library 'models'))
+$gone = @($app, (Join-Path $root 'engine'), (Join-Path $root 'profile'), (Join-Path $root 'state'), (Join-Path $library 'models'))
 if ($answer -eq 'No') { $gone += $library }
 foreach ($folder in $gone) { if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Continue } }

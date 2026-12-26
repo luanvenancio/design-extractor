@@ -324,15 +324,26 @@ const remember = (msg: ProgressMsg) => {
 /** Where they are. Keep in step with ModelsStatus in src/core/domain/models-status.ts. Downloads are in bytes. */
 export type ModelsStatus = { at: "getting" | "stopped" | "reading"; done: number; total: number } | { at: "ready" }
 
-let models: ModelsStatus | null = null
-const modelSinks = new Set<(m: ModelsStatus) => void>()
-const tellModels = (m: ModelsStatus) => {
+/** In the desktop window, on a first start: what the server runs on is being fetched. In bytes. */
+export type SetupStatus = { at: "setup"; done: number; total: number } | { at: "setup-stopped" }
+type Desktop = { up: Promise<void>; setup: SetupStatus | null; again: () => void }
+/** The window the app runs in, when that is not a browser (desktop/window.js). */
+export const desktop = (window as { __desktop?: Desktop }).__desktop
+
+type Status = ModelsStatus | SetupStatus
+let models: Status | null = desktop?.setup ?? null
+const modelSinks = new Set<(m: Status) => void>()
+const tellModels = (m: Status) => {
   models = m
   modelSinks.forEach((sink) => sink(m))
 }
+window.addEventListener("desktop:setup", (e) => {
+  const m = (e as CustomEvent<SetupStatus | null>).detail
+  if (m) tellModels(m)
+})
 
 /** Hears where the search models are: what is known now, then every change. */
-export function watchModels(sink: (m: ModelsStatus) => void): () => void {
+export function watchModels(sink: (m: Status) => void): () => void {
   modelSinks.add(sink)
   if (models) sink(models)
   return () => void modelSinks.delete(sink)
@@ -346,7 +357,7 @@ const askModels = (method: "GET" | "POST") =>
     .catch(() => {})
 
 /** Asks for a download that stopped to carry on. */
-export const retryModels = () => askModels("POST")
+export const retryModels = () => (desktop?.setup ? desktop.again() : void askModels("POST"))
 
 /**
  * Everything on the canvas, newest first, and the captures still being made. The list is
@@ -428,7 +439,7 @@ export function useLibrary() {
     void refresh()
     // a page opened while captures run still shows them
     void syncJobs()
-    connect()
+    void Promise.resolve(desktop?.up).then(() => alive && connect())
     return () => {
       alive = false
       window.clearTimeout(timer.current)

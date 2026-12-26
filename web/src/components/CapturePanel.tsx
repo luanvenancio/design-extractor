@@ -347,14 +347,15 @@ function Reader({ item, detail, hot, onClose, section }: { item: Capture; detail
     // beside the values on a wide window; over everything on a narrow one, where there is no room for both
     <div data-reader className="absolute inset-y-0 right-(--values-w) z-20 flex w-[calc(100vw-var(--values-w))] flex-col bg-background max-lg:fixed max-lg:inset-0 max-lg:z-30 max-lg:w-auto">
       {/* a click here leaves the keys with the page, so it still scrolls with Page Down */}
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-b px-2 py-1.5" onMouseDown={(e) => e.preventDefault()}>
+      <div className="@container shrink-0 border-b" onMouseDown={(e) => e.preventDefault()}>
+        <div className="flex min-h-11 flex-wrap items-center gap-x-1 px-2 py-1.5">
         <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onClose}>
           <ChevronLeft /> Back to canvas <Kbd className="ml-0.5">Esc</Kbd>
         </Button>
-        <span className="ml-auto px-2 text-xs text-muted-foreground tabular-nums max-xl:hidden">
+        <span className="ml-auto px-2 text-xs text-muted-foreground tabular-nums @max-[820px]:hidden">
           {fmt(shape.width)} × {px(shape.height)}
         </span>
-        <Button variant="ghost" size="sm" aria-pressed={all} className={toggle + " max-xl:ml-auto"} onClick={() => setAll((a) => !a)}>
+        <Button variant="ghost" size="sm" aria-pressed={all} className={toggle + " @max-[820px]:ml-auto"} onClick={() => setAll((a) => !a)}>
           Colour positions
         </Button>
         <span role="group" aria-label="Size" className="mx-2 flex gap-0.5">
@@ -366,10 +367,12 @@ function Reader({ item, detail, hot, onClose, section }: { item: Capture; detail
           </Button>
         </span>
         <Button variant="ghost" size="sm" className="text-muted-foreground" asChild>
-          <a href={screenshotUrl(item.id)} target="_blank" rel="noreferrer">
-            Open screenshot file
+          <a href={screenshotUrl(item.id)} target="_blank" rel="noreferrer" title="Open screenshot file">
+            <ExternalLink aria-hidden className="@min-[640px]:hidden" />
+            <span className="@max-[640px]:sr-only">Open screenshot file</span>
           </a>
         </Button>
+        </div>
       </div>
       <div ref={body} className="flex min-h-0 flex-1">
       {sections.length > 0 && <SectionList id={item.id} sections={sections} current={part.current} onGo={goTo} className="shrink-0 border-r" />}

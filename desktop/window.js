@@ -7,6 +7,10 @@ window.__native = true
 
 // ---- speed: the first list is the last one seen; everything else waits for the server
 let open; const serverUp = new Promise((r) => (open = r))
+// What the app knows of the window: when the server is up and, on a first start, how far setting up is.
+// Everything the app asks meanwhile is answered later, so a link pasted now is captured when it can be.
+const desktop = (window.__desktop = { up: serverUp, setup: SETUP ? { at: "setup", done: 0, total: 0 } : null, again: () => say("again") })
+const tellSetup = (s) => { desktop.setup = s; dispatchEvent(new CustomEvent("desktop:setup", { detail: s })) }
 const realFetch = window.fetch.bind(window)
 let first = true
 /** the library answered, and it is empty: there are no pictures to wait for */
@@ -19,6 +23,7 @@ window.fetch = async (input, init) => {
     first = false
     const kept = localStorage.getItem("n:list")
     if (kept) return new Response(kept, { headers: { "content-type": "application/json" } })
+    if (SETUP) { nothingSaved = true; return new Response('{"meta":{"count":0},"data":[]}', { headers: { "content-type": "application/json" } }) }
   }
   await serverUp
   const res = await realFetch(input, init)
@@ -26,12 +31,13 @@ window.fetch = async (input, init) => {
   return res
 }
 
-// the camera starts where it was left
+// the camera starts where it was left, unless that shows nothing: it may have been on a set that is closed now
+const inSight = ({ cam, targets, viewport: v }) => [...targets].some(([id, t]) => !id.startsWith("label:") && (t.x + t.w) * cam.z + cam.x > 0 && t.x * cam.z + cam.x < v.clientWidth && (t.y + t.h) * cam.z + cam.y > 0 && t.y * cam.z + cam.y < v.clientHeight)
 let S = null
 Object.defineProperty(window, "__surface", { configurable: true, get: () => S, set(s) {
   S = s
   const jump = s.jumpTo.bind(s), cam = read("n:cam")
-  s.jumpTo = (r) => { s.jumpTo = jump; if (!cam) return jump(r); Object.assign(s.cam, cam); s.applyCam() }
+  s.jumpTo = (r) => { s.jumpTo = jump; if (cam) { Object.assign(s.cam, cam); s.applyCam() } if (!cam || !inSight(s)) jump(r) }
   watchReady()
 } })
 
@@ -39,30 +45,12 @@ const quiet = () => S && S.stats().cards && !S.fly && !S.zoom && !S.inertia && !
 let wasClean = null
 setInterval(() => { const q = !!quiet(); if (q) save("n:cam", JSON.stringify(S.cam)); if (q !== wasClean) say((wasClean = q) ? "clean" : "busy") }, 400)
 
-// The bar's light and glass are prepared by the graphics card the first time they are drawn, which
-// held the first click for up to 300 ms. The installer has them drawn once, and the result stays on disk.
-async function warm() {
-  // until the frames come at an even pace again, which is when the graphics card has caught up
-  const settled = () => new Promise((r) => { let even = 0, p = performance.now(); const t0 = p; const f = (t) => { even = t - p < 20 ? even + 1 : 0; p = t; even > 40 || t - t0 > 1500 ? r() : requestAnimationFrame(f) }; requestAnimationFrame(f) })
-  const field = document.querySelector("[data-slot=command-input]")
-  if (!field) return
-  for (let i = 0; i < 2; i++) {
-    window.dispatchEvent(new PointerEvent("pointerdown")) // as a click opens it: with its motion
-    field.focus()
-    await settled()
-    field.blur()
-    await settled()
-  }
-}
-
 function watchReady() {
   const t0 = performance.now()
   const look = () => {
     const s = S.stats()
     const waited = performance.now() - t0
     const done = (nothingSaved && !s.cards) || (s.inView && !s.blank && !s.pending)
-    // the installer has the time: every picture is waited for, and the bar is drawn once
-    if (PREPARE) { if (done || waited > 15000) return warm().then(() => say("ready")); return setTimeout(look, 50) }
     // over the picture of the last time, the change is not seen if the canvas is complete; with none
     // to show, the cards' shapes are better than nothing and their pictures come in one by one
     if (done || (s.cards && !PICTURE) || waited > (PICTURE ? 1200 : 4000)) return requestAnimationFrame(() => requestAnimationFrame(() => say("ready")))
@@ -85,7 +73,9 @@ addEventListener("DOMContentLoaded", () => {
 })
 
 host.addEventListener("message", ({ data }) => {
-  if (data === "up") open()
+  if (data === "up") { if (desktop.setup) tellSetup(null); open() }
+  else if (data === "setup:stopped") tellSetup({ at: "setup-stopped" })
+  else if (data.startsWith("setup:")) { const [done, total] = data.slice(6).split("/").map(Number); tellSetup({ at: "setup", done, total }) }
   else if (data === "blur" || data === "focus") document.documentElement.toggleAttribute("data-away", data === "blur")
   else if (data === "max" || data === "normal") document.documentElement.toggleAttribute("data-max", data === "max")
   else if (data === "summon") { const f = document.querySelector("[data-slot=command-input]"); f?.focus(); f?.select?.() }

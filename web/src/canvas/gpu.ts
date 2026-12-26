@@ -25,6 +25,7 @@
 // images and videos, group labels and match scores. The Surface keeps the two in step.
 import { Container, ImageSource, Rectangle, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
 import { toast } from "sonner"
+import { desktop } from "@/lib/api"
 
 const FADE_MS = 140
 /** A picture that did not load is asked for again after 1, 2, 4, 8 and 16 seconds, then left alone. */
@@ -450,6 +451,8 @@ export class GpuPictures {
   }
 
   private retry(id: string, c: Card) {
+    // nothing to ask yet: that is no failure
+    if (desktop?.setup) return void desktop.up.then(() => !this.dead && this.cards.get(id) === c && this.want(id, c.want))
     const tries = (this.failed.get(id) ?? 0) + 1
     this.failed.set(id, tries)
     if (tries > PICTURE_TRIES) return

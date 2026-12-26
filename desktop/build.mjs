@@ -1,12 +1,11 @@
-// Builds the Windows app into desktop/dist: app/ (what is installed) and the zip the installer downloads.
-//
-//   node desktop/build.mjs            the app only
-//   node desktop/build.mjs --zip      and the zip, with its checksum
+// Builds the Windows app into desktop/dist/release: the window (DesignExtractor.zip), which the installer
+// fetches, and the engine in two parts, which the window fetches. The engine is packed again only when
+// something in it changed, which takes a minute.
 //
 // Needs Bun and the installed dependencies. The window is compiled with the C# compiler that is part of Windows.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import sharp from "sharp"
 
@@ -14,13 +13,17 @@ const here = import.meta.dirname
 const repo = path.dirname(here)
 const dist = path.join(here, "dist")
 const app = path.join(dist, "app")
+const engine = path.join(dist, "engine")
+const release = path.join(dist, "release")
 const cache = path.join(here, ".cache")
 const { version } = JSON.parse(readFileSync(path.join(here, "version.json"), "utf8"))
 const run = (program, args, options = {}) => execFileSync(program, args, { cwd: repo, stdio: ["ignore", "ignore", "inherit"], ...options })
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex")
 
-rmSync(app, { recursive: true, force: true })
-mkdirSync(app, { recursive: true })
+for (const dir of [app, engine, release]) {
+  rmSync(dir, { recursive: true, force: true })
+  mkdirSync(dir, { recursive: true })
+}
 mkdirSync(cache, { recursive: true })
 
 // ---------- the interface
@@ -42,7 +45,7 @@ void built
 const modules = path.join(repo, "node_modules")
 const take = (name, keep = () => true) => {
   const from = path.join(modules, name)
-  cpSync(from, path.join(app, "node_modules", name), { recursive: true, dereference: true, filter: (f) => keep(path.relative(from, f).replaceAll("\\", "/")) })
+  cpSync(from, path.join(engine, "node_modules", name), { recursive: true, dereference: true, filter: (f) => keep(path.relative(from, f).replaceAll("\\", "/")) })
 }
 const code = (f) => !/\.(map|d\.ts|d\.mts|md|c|cc|h|gyp)$/.test(f)
 for (const name of ["sharp", "@img/sharp-win32-x64", "@img/colour", "detect-libc", "semver", "onnxruntime-common"]) take(name, code)
@@ -51,7 +54,27 @@ take("playwright-core", (f) => code(f) && !/^(lib\/vite|bin)(\/|$)/.test(f))
 take("@huggingface/transformers", (f) => f === "" || f === "dist" || f === "package.json" || f === "LICENSE" || f === "dist/transformers.node.mjs")
 // the models run on the processor: the parts for the graphics card are left out
 take("onnxruntime-node", (f) => code(f) && !(/^bin\/napi-v\d+\//.test(f) && !/^bin\/napi-v\d+\/win32(\/x64(\/(onnxruntime\.dll|onnxruntime_binding\.node))?)?$/.test(f)))
-cpSync(execFileSync("bun", ["-e", "console.log(process.execPath)"], { encoding: "utf8" }).trim(), path.join(app, "bun.exe"))
+cpSync(execFileSync("bun", ["-e", "console.log(process.execPath)"], { encoding: "utf8" }).trim(), path.join(engine, "bun.exe"))
+
+// ---------- the engine, packed
+const files = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort()
+const id = createHash("sha256").update(files(engine).map((f) => `${path.relative(engine, f).replaceAll("\\", "/")} ${sha256(f)}\n`).join("")).digest("hex").slice(0, 12)
+const packed = path.join(cache, `engine-${id}`)
+if (!existsSync(packed)) {
+  const work = `${packed}.part`
+  rmSync(work, { recursive: true, force: true })
+  mkdirSync(work)
+  const tar = path.join(work, "modules.tar")
+  run("C:/Windows/System32/tar.exe", ["-cf", tar, "-C", engine, "node_modules"])
+  const pack = (from, to) => run("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(here, "pack.ps1"), from, path.join(work, to)])
+  pack(tar, `engine-${id}-modules.lzms`)
+  pack(path.join(engine, "bun.exe"), `engine-${id}-bun.lzms`)
+  rmSync(tar)
+  renameSync(work, packed)
+}
+const parts = readdirSync(packed).map((name) => ({ name, to: name.endsWith("-bun.lzms") ? "bun.exe" : null, size: statSync(path.join(packed, name)).size, sha256: sha256(path.join(packed, name)) }))
+for (const { name } of parts) cpSync(path.join(packed, name), path.join(release, name))
+writeFileSync(path.join(app, "engine.json"), JSON.stringify({ id, from: `https://github.com/luanvenancio/design-extractor/releases/download/v${version}`, parts }, null, 2))
 
 // ---------- the window
 const SDK = { version: "1.0.4402.50", sha256: "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b" }
@@ -92,18 +115,13 @@ const about = path.join(cache, "About.cs")
 writeFileSync(about, `using System.Reflection;\n[assembly: AssemblyTitle("Design Extractor")]\n[assembly: AssemblyProduct("Design Extractor")]\n[assembly: AssemblyVersion("${version}")]\n[assembly: AssemblyFileVersion("${version}")]\n`)
 run("C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe", [
   "/nologo", "/target:winexe", "/platform:x64", "/optimize", `/win32icon:${icon}`, `/out:${path.join(app, "DesignExtractor.exe")}`,
-  `/r:${path.join(app, "Microsoft.Web.WebView2.Core.dll")}`, `/r:${path.join(app, "Microsoft.Web.WebView2.WinForms.dll")}`, "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
-  path.join(here, "Shell.cs"), about,
+  `/r:${path.join(app, "Microsoft.Web.WebView2.Core.dll")}`, `/r:${path.join(app, "Microsoft.Web.WebView2.WinForms.dll")}`, "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll",
+  path.join(here, "Shell.cs"), path.join(here, "Setup.cs"), about,
 ], { stdio: "inherit" })
 
-const sizeOf = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).reduce((n, e) => n + (e.isFile() ? statSync(path.join(e.parentPath, e.name)).size : 0), 0)
-console.log(`app ${version}: ${(sizeOf(app) / 1e6).toFixed(0)} MB in ${app}`)
-
-if (process.argv.includes("--zip")) {
-  const zip = path.join(dist, "DesignExtractor-win-x64.zip")
-  rmSync(zip, { force: true })
-  run("C:/Windows/System32/tar.exe", ["-a", "-cf", zip, "-C", app, "."])
-  writeFileSync(`${zip}.sha256`, sha256(zip))
-  cpSync(path.join(here, "install.ps1"), path.join(dist, "install.ps1"))
-  console.log(`zip: ${(statSync(zip).size / 1e6).toFixed(1)} MB`)
-}
+const zip = path.join(release, "DesignExtractor.zip")
+run("C:/Windows/System32/tar.exe", ["-a", "-cf", zip, "-C", app, "."])
+writeFileSync(`${zip}.sha256`, sha256(zip))
+cpSync(path.join(here, "install.ps1"), path.join(release, "install.ps1"))
+const mb = (n) => `${(n / 1e6).toFixed(1)} MB`
+console.log(`${version}: window ${mb(statSync(zip).size)}, engine ${id} ${mb(parts.reduce((n, p) => n + p.size, 0))}, in ${release}`)

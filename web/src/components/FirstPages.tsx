@@ -1,88 +1,72 @@
 // What an empty canvas shows: three pages to start with, as the cards they will become.
+import { useState } from "react"
 import { Plus } from "lucide-react"
 
+import { useModels } from "@/components/ModelStatus"
 import { Kbd } from "@/components/ui/kbd"
+
+/** A drawn bar or block: x, y, width, height, corner, and how light it is. */
+type Shape = [x: number, y: number, w: number, h: number, r: number, light: number]
+
+const TOP: Shape[] = [
+  [12, 12, 8, 8, 4, 0.15],
+  [112, 14, 20, 4, 2, 0.1],
+  [138, 14, 20, 4, 2, 0.1],
+  [164, 12, 24, 8, 4, 0.2],
+]
+
+const PRODUCT: Shape[] = [
+  [12, 44, 104, 8, 4, 0.2],
+  [12, 58, 70, 8, 4, 0.2],
+  [12, 78, 88, 4, 2, 0.1],
+  [12, 102, 176, 136, 4, 0.06],
+]
+
+const DENSE: Shape[] = [
+  [12, 40, 92, 8, 4, 0.2],
+  [12, 54, 74, 8, 4, 0.2],
+  [12, 72, 92, 4, 2, 0.1],
+  [12, 82, 56, 4, 2, 0.1],
+  [116, 40, 72, 64, 4, 0.06],
+  ...[0, 1, 2, 3, 4, 5].map((i): Shape => [12 + (i % 3) * 60, 120 + Math.floor(i / 3) * 62, 56, 56, 4, 0.06]),
+]
+
+const CENTRED: Shape[] = [
+  [86, 82, 28, 28, 8, 0.15],
+  [48, 126, 104, 8, 4, 0.2],
+  [66, 144, 68, 4, 2, 0.1],
+  [76, 164, 48, 12, 6, 0.2],
+]
 
 /** Pages worth looking at, that open for anyone. */
 const PAGES = [
-  { host: "linear.app", say: "A dark product page", plan: Product },
-  { host: "stripe.com", say: "Dense, with a lot of colour", plan: Dense },
-  { host: "zeron.sh", say: "One idea, in the middle", plan: Centred },
+  { host: "linear.app", say: "A dark product page", plan: PRODUCT },
+  { host: "stripe.com", say: "Dense, with a lot of colour", plan: DENSE },
+  { host: "zeron.sh", say: "One idea, in the middle", plan: CENTRED },
 ]
 
-const bar = "rounded-full bg-white/10"
-const block = "rounded-[4px] bg-white/[0.06]"
-
-const Top = () => (
-  <div className="flex items-center gap-1.5">
-    <i className="size-2 rounded-full bg-white/15" />
-    <i className={`${bar} ml-auto h-1 w-5`} />
-    <i className={`${bar} h-1 w-5`} />
-    <i className="h-2 w-6 rounded-full bg-white/20" />
-  </div>
-)
-
-function Product() {
-  return (
-    <>
-      <Top />
-      <i className={`${bar} mt-6 h-2 w-3/5 !bg-white/20`} />
-      <i className={`${bar} mt-1.5 h-2 w-2/5 !bg-white/20`} />
-      <i className={`${bar} mt-3 h-1 w-1/2`} />
-      <i className={`${block} mt-5 flex-1`} />
-    </>
-  )
-}
-
-function Dense() {
-  return (
-    <>
-      <Top />
-      <div className="mt-5 flex gap-3">
-        <div className="flex flex-1 flex-col gap-1.5">
-          <i className={`${bar} h-2 w-full !bg-white/20`} />
-          <i className={`${bar} h-2 w-4/5 !bg-white/20`} />
-          <i className={`${bar} mt-1 h-1 w-full`} />
-          <i className={`${bar} h-1 w-3/5`} />
-        </div>
-        <i className={`${block} h-16 w-2/5`} />
-      </div>
-      <div className="mt-4 grid flex-1 grid-cols-3 gap-1.5">
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <i key={i} className={block} />
-        ))}
-      </div>
-    </>
-  )
-}
-
-function Centred() {
-  return (
-    <>
-      <Top />
-      <div className="flex flex-1 flex-col items-center justify-center">
-        <i className="size-7 rounded-lg bg-white/15" />
-        <i className={`${bar} mt-4 h-2 w-3/5 !bg-white/20`} />
-        <i className={`${bar} mt-2.5 h-1 w-2/5`} />
-        <i className="mt-4 h-3 w-12 rounded-full bg-white/20" />
-      </div>
-    </>
-  )
-}
-
 export function FirstPages({ busy, onCapture }: { busy: boolean; onCapture: (url: string) => void }) {
+  const [asked, setAsked] = useState("")
+  const m = useModels()
+  const settingUp = m.at === "setup" || m.at === "setup-stopped"
   return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 pb-24">
+    // sized by the canvas, not the window: beside a panel or in a low window the pages shrink with it
+    <div className="@container-size pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 pb-24">
       <h2 className="text-xl font-medium tracking-tight">Start with a page you like</h2>
       <p className="mt-1.5 text-center text-sm text-balance text-muted-foreground">
         Copy its address and press <Kbd>Ctrl</Kbd> <Kbd>V</Kbd> anywhere here, or try one of these.
       </p>
-      <div className="mt-8 grid w-full max-w-[640px] grid-cols-3 gap-[22px]">
-        {PAGES.map(({ host, say, plan: Plan }, i) => (
-          <button key={host} data-ui type="button" disabled={busy} onClick={() => onCapture(`https://${host}`)} className="first-page group pointer-events-auto text-left outline-none" style={{ animationDelay: `${i * 45}ms` }}>
-            <span className="first-shot relative flex aspect-[4/5] w-full flex-col overflow-hidden rounded-lg bg-card p-3 [&_i]:block">
-              <Plan />
-              <span className="absolute right-2 bottom-2 flex h-[26px] items-center gap-1 rounded-full bg-white pr-2.5 pl-2 text-[11px] font-semibold text-[#111] opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-visible:opacity-100">
+      <div className="mt-[min(2rem,4cqh)] grid w-full max-w-[min(640px,calc((100cqh-300px)*2.2))] min-w-[300px] grid-cols-3 gap-[min(22px,3cqw)]">
+        {PAGES.map(({ host, say, plan }, i) => (
+          <button key={host} data-ui type="button" disabled={busy} onClick={() => (setAsked(host), onCapture(`https://${host}`))} className="first-page group pointer-events-auto text-left outline-none" style={{ animationDelay: `${i * 45}ms` }}>
+            <span className="first-shot relative flex aspect-[4/5] w-full flex-col overflow-hidden rounded-lg bg-card">
+              <svg aria-hidden viewBox="0 0 200 250" fill="#fff" className="size-full">
+                {[...TOP, ...plan].map(([x, y, w, h, r, light], i) => (
+                  <rect key={i} x={x} y={y} width={w} height={h} rx={r} fillOpacity={light} />
+                ))}
+              </svg>
+              {busy && asked === host && <span className="absolute inset-0 grid place-items-center bg-card/80 text-xs"><span className="g-cap working">{settingUp ? "Starts after setup" : "Starting"}</span></span>}
+              <span className="absolute right-2 bottom-2 flex h-[26px] items-center gap-1 rounded-full bg-white pr-2.5 pl-2 text-[11px] font-semibold text-[#111] opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-disabled:hidden group-focus-visible:opacity-100">
                 <Plus className="size-[13px]" /> Capture
               </span>
             </span>
@@ -91,6 +75,9 @@ export function FirstPages({ busy, onCapture }: { busy: boolean; onCapture: (url
           </button>
         ))}
       </div>
+      <p role="status" className="mt-[min(1.75rem,3cqh)] h-4 text-xs text-muted-foreground tabular-nums">
+        {m.at === "setup" ? `Setting up${m.total ? ` ${Math.floor((m.done / m.total) * 100)}%` : ""}. You can add pages already.` : m.at === "setup-stopped" ? "Setting up stopped. It tries again by itself." : ""}
+      </p>
     </div>
   )
 }

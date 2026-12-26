@@ -2,7 +2,9 @@
 #
 #   irm https://raw.githubusercontent.com/luanvenancio/design-extractor/master/desktop/install.ps1 | iex
 #
-# The program goes to %LOCALAPPDATA%\DesignExtractor\app. The library, beside it, is never touched.
+# This fetches the window (about 1 MB) and opens it; the window fetches the rest while it can be used
+# already (Setup.cs). An update that leaves the rest as it is only fetches the window.
+# All of it goes to %LOCALAPPDATA%\DesignExtractor. The library in there is never touched.
 # For tests: DESIGN_EXTRACTOR_FROM (an address or folder holding the zip), DESIGN_EXTRACTOR_HOME,
 # DESIGN_EXTRACTOR_QUIET (no shortcuts, no entry in Settings, not started at the end).
 
@@ -13,12 +15,11 @@ function Install-DesignExtractor {
 
   $from = if ($env:DESIGN_EXTRACTOR_FROM) { $env:DESIGN_EXTRACTOR_FROM.TrimEnd('/', '\') } else { 'https://github.com/luanvenancio/design-extractor/releases/latest/download' }
   $root = if ($env:DESIGN_EXTRACTOR_HOME) { [IO.Path]::GetFullPath($env:DESIGN_EXTRACTOR_HOME) } else { Join-Path $env:LOCALAPPDATA 'DesignExtractor' }
-  $given = [bool]$env:DESIGN_EXTRACTOR_HOME
   $quiet = [bool]$env:DESIGN_EXTRACTOR_QUIET
   $app = Join-Path $root 'app'
   $exe = Join-Path $app 'DesignExtractor.exe'
   $work = Join-Path $root 'update'
-  $name = 'DesignExtractor-win-x64.zip'
+  $name = 'DesignExtractor.zip'
   $started = [Diagnostics.Stopwatch]::StartNew()
 
   if ([Environment]::OSVersion.Version.Build -lt 17763 -or -not [Environment]::Is64BitOperatingSystem) { throw 'Design Extractor needs 64-bit Windows 10 (version 1809) or later.' }
@@ -26,11 +27,10 @@ function Install-DesignExtractor {
   Write-Host ''
   Write-Host '  Design Extractor' -ForegroundColor White
 
-  function Get-Part([string]$file, [string]$to, [switch]$show) {
+  function Get-Part([string]$file, [string]$to) {
     if ($from -notmatch '^https?://') { Copy-Item -LiteralPath (Join-Path $from $file) -Destination $to; return }
     # curl comes with Windows; Invoke-WebRequest takes several times as long
-    $how = if ($show) { '--progress-bar' } else { '--silent' }
-    & "$env:SystemRoot\System32\curl.exe" --fail --location --show-error --retry 5 --retry-delay 2 $how --output $to "$from/$file"
+    & "$env:SystemRoot\System32\curl.exe" --fail --location --show-error --retry 5 --retry-delay 2 --silent --output $to "$from/$file"
     if ($LASTEXITCODE -ne 0) { throw "Could not download $file. Check the connection and run this again." }
   }
 
@@ -38,14 +38,12 @@ function Install-DesignExtractor {
   if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
   New-Item -ItemType Directory -Force $work | Out-Null
   try {
-    Write-Host '  Downloading' -ForegroundColor DarkGray
     $zip = Join-Path $work $name
     Get-Part "$name.sha256" "$zip.sha256"
-    Get-Part $name $zip -show
+    Get-Part $name $zip
     $wanted = (Get-Content -LiteralPath "$zip.sha256" -Raw).Trim()
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $wanted) { throw 'The download is damaged. Run this again.' }
 
-    Write-Host '  Installing' -ForegroundColor DarkGray
     $new = Join-Path $work 'app'
     New-Item -ItemType Directory $new | Out-Null
     & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $new
@@ -74,14 +72,6 @@ function Install-DesignExtractor {
     try { Move-Item -LiteralPath $new -Destination $app }
     catch { if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old -Destination $app }; throw }
 
-    # Windows checks a new program the first time it runs, and the window draws everything for the first
-    # time: done here, out of sight, so the first start is as quick as any other
-    Write-Host '  Getting it ready' -ForegroundColor DarkGray
-    $env:DESIGN_EXTRACTOR_HOME = $root
-    $ready = Start-Process $exe -ArgumentList '--prepare' -PassThru
-    if (-not $ready.WaitForExit(30000)) { $ready | Stop-Process -Force }
-    if (-not $given) { Remove-Item Env:DESIGN_EXTRACTOR_HOME }
-
     $version = (Get-Content -LiteralPath (Join-Path $app 'version.txt') -Raw).Trim()
     if (-not $quiet) {
       $shell = New-Object -ComObject WScript.Shell
@@ -96,9 +86,9 @@ function Install-DesignExtractor {
       New-ItemProperty -Path $entry -Name EstimatedSize -PropertyType DWord -Value 175000 -Force | Out-Null
       foreach ($k in 'NoModify', 'NoRepair') { New-ItemProperty -Path $entry -Name $k -PropertyType DWord -Value 1 -Force | Out-Null }
     }
-    Write-Host ("  Ready in {0:n0} s. It is in the Start menu as Design Extractor {1}." -f $started.Elapsed.TotalSeconds, $version) -ForegroundColor White
-    Write-Host ''
     if (-not $quiet) { Start-Process $exe }
+    Write-Host ("  {0} opened in {1:n1} s. It is in the Start menu too." -f $version, $started.Elapsed.TotalSeconds) -ForegroundColor DarkGray
+    Write-Host ''
   }
   finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

@@ -198,8 +198,6 @@ export function OmniBar(p: Props) {
   const [sel, setSel] = useState("")
   /** The chip the arrows are on. Focus stays in the field, so the list stays open. */
   const [chipAt, setChipAt] = useState<number | null>(null)
-  /** How wide the list is once the bar is open: it is laid out at that width from the first frame. */
-  const [listWidth, setListWidth] = useState<number>()
 
   const close = () => {
     acted.current = true
@@ -535,9 +533,6 @@ export function OmniBar(p: Props) {
         className={cn("h-6 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground", !open && !text && chipSpecs.length ? "w-0 min-w-0" : "max-w-full min-w-8 flex-1 [field-sizing:content]")}
         onFocus={() => {
           window.clearTimeout(closer.current)
-          // the canvas, not the bar: the bar is still on its way to full width
-          const canvas = frameRef.current?.closest("[data-ui]")?.parentElement
-          if (canvas) setListWidth(Math.min(cur ? 680 : 560, canvas.clientWidth - 32) - 10)
           setMotion(byPointer.current)
           setClosing(false)
           setOpen(true)
@@ -598,7 +593,7 @@ export function OmniBar(p: Props) {
   )
 
   return (
-    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 z-[11] -translate-x-1/2", cur ? "w-[min(680px,calc(100%-32px))]" : open || status.active || hasFilter(filter) || asking ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
+    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 z-[11] -translate-x-1/2", cur || open || status.active || hasFilter(filter) || asking ? "w-(--omni-open)" : "w-[min(360px,calc(100cqw-32px))]")} style={{ "--omni-open": `min(${cur ? 680 : 560}px, 100cqw - 32px)` } as CSSProperties}>
       <div ref={frameRef} className="omni-focus" data-busy={busy}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
           {open && <ModelRow m={models} onRetry={() => void retryModels()} />}
