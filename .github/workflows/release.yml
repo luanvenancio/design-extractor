@@ -1,0 +1,50 @@
+# Builds the Windows app. For a version tag it leaves a draft release, to be looked at and published by hand;
+# for a change to the app on a branch it only shows that it still builds.
+name: release
+on:
+  push:
+    branches: ["**"]
+    paths: ["desktop/**", ".github/workflows/release.yml"]
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: The tag and version.json agree
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: test "v$(node -p "require('./desktop/version.json').version")" = "$GITHUB_REF_NAME"
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --cwd web
+      - run: node desktop/build.mjs
+      - name: Install it and wait for its server
+        shell: powershell
+        run: |
+          $env:DESIGN_EXTRACTOR_FROM = "$PWD/desktop/dist/release"; $env:DESIGN_EXTRACTOR_HOME = "$env:RUNNER_TEMP/app"; $env:DESIGN_EXTRACTOR_QUIET = '1'
+          Get-Content desktop/install.ps1 -Raw | iex
+          Start-Process "$env:DESIGN_EXTRACTOR_HOME/app/DesignExtractor.exe"
+          for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; try { $a = Invoke-RestMethod http://127.0.0.1:47390/api/app; if ($a.app -eq 'design-extractor') { "up after $i s"; exit 0 } } catch {} }
+          Get-ChildItem "$env:DESIGN_EXTRACTOR_HOME/state" | ForEach-Object { $_.Name; Get-Content $_.FullName -TotalCount 40 }
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: desktop/dist/release
+          retention-days: 7
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd desktop/dist/release
+          gh release create "$GITHUB_REF_NAME" --draft --generate-notes DesignExtractor.zip DesignExtractor.zip.sha256 engine-*.lzms

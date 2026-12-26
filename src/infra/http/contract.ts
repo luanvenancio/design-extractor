@@ -73,7 +73,7 @@ class Captures extends HttpApiGroup.make("captures")
     HttpApiEndpoint.delete("remove", "/captures/:id", { params: id, success: out }),
     HttpApiEndpoint.put("note", "/captures/:id/note", { params: id, payload: NoteBody, success: out }),
     HttpApiEndpoint.get("image", "/captures/:id/image", { params: id, query: { w: optional }, success: out }),
-    HttpApiEndpoint.get("screenshot", "/captures/:id/screenshot", { params: id, success: out }),
+    HttpApiEndpoint.get("screenshot", "/captures/:id/screenshot", { params: id, query: { size: optional }, success: out }),
     HttpApiEndpoint.get("video", "/captures/:id/video", { params: id, success: out }),
     HttpApiEndpoint.get("font", "/captures/:id/font/:n", { params: { ...id, n: Schema.String }, success: out }),
     HttpApiEndpoint.get("sample", "/captures/:id/sample/:what", { params: { ...id, what: Schema.String }, success: out }),
@@ -105,4 +105,13 @@ class Sets extends HttpApiGroup.make("sets")
   )
   .middleware(RequestShape) {}
 
-export class Api extends HttpApi.make("design-extractor").add(Captures, Jobs, Sets).prefix("/api") {}
+class Models extends HttpApiGroup.make("models")
+  .add(
+    HttpApiEndpoint.get("app", "/app", { success: out }),
+    HttpApiEndpoint.get("modelsStatus", "/models", { success: out }),
+    // asks again for a download that stopped
+    HttpApiEndpoint.post("prepareModels", "/models", { success: out }),
+  )
+  .middleware(RequestShape) {}
+
+export class Api extends HttpApi.make("design-extractor").add(Captures, Jobs, Sets, Models).prefix("/api") {}

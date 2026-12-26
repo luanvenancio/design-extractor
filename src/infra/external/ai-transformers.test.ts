@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { TransformersAIAdapter } from "./ai-transformers.adapter";
 
-type Load = NonNullable<Parameters<typeof TransformersAIAdapter.init>[0]>;
+type Load = NonNullable<Parameters<typeof TransformersAIAdapter.init>[1]>;
 
 const fake = (broken: string[], seen: unknown[] = []) =>
   (async (task: string, _model: string, options: unknown) => {
@@ -12,14 +12,14 @@ const fake = (broken: string[], seen: unknown[] = []) =>
 
 describe("model loading", () => {
   it("fails when nothing loads", async () => {
-    await expect(TransformersAIAdapter.init(fake(["feature-extraction"]))).rejects.toMatchObject({
+    await expect(TransformersAIAdapter.init("models", fake(["feature-extraction"]))).rejects.toMatchObject({
       _tag: "ModelLoadFailed",
     });
   });
 
-  it("loads with dtype fp32", async () => {
+  it("loads the compressed weights from this machine only", async () => {
     const seen: unknown[] = [];
-    await TransformersAIAdapter.init(fake([], seen));
-    expect(seen).toEqual([{ dtype: "fp32" }]);
+    await TransformersAIAdapter.init("models", fake([], seen));
+    expect(seen).toEqual([{ dtype: "int8", local_files_only: true }]);
   });
 });

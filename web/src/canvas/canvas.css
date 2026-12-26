@@ -14,6 +14,8 @@ body,
 
 .cv {
   position: relative;
+  /* what floats over the canvas is sized by it (cqw), so it is right beside the details panel too */
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   overflow: clip; /* hidden can still be scrolled, when the browser brings a focused row into view */
@@ -36,6 +38,7 @@ body,
   position: absolute;
   left: 0;
   top: 0;
+  z-index: 1; /* over the shade behind a card's Add button */
   pointer-events: none;
   opacity: 0;
 }
@@ -47,12 +50,13 @@ body,
 }
 
 .cv-ring[data-kind="hover"] {
-  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.6);
+  /* one solid grey: see-through, it had a second tone where it lay over the picture's edge */
+  box-shadow: 0 0 0 calc(var(--line-hover) + 1px / var(--dpr, 1)) #9a9a9a;
 }
 
 /* selection follows the arrow keys: it does not fade */
 .cv-ring[data-kind="selected"] {
-  box-shadow: 0 0 0 2px #7aa2e0;
+  box-shadow: 0 0 0 calc(var(--line-selected) + 1px / var(--dpr, 1)) #7aa2e0;
   transition: none;
 }
 
@@ -97,8 +101,8 @@ body,
   contain: layout style;
 }
 
-/* the GPU draws the selection ring, so it is there at any zoom */
-.cv.gpu .card[data-selected="true"]:not(:focus-visible) .card-shot.pic {
+/* the canvas places the selection ring (.cv-ring), so it is there at any zoom */
+.cv.gpu .card[data-selected="true"]:not(:focus-visible) .card-shot {
   box-shadow: none;
 }
 
@@ -113,12 +117,6 @@ body,
 .cv button.card {
   cursor: pointer;
   transition: scale 120ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-@media (hover: hover) {
-  .cv button.card:hover:not([data-selected="true"]) .hatch {
-    box-shadow: 0 0 0 2px rgb(255 255 255 / 0.6);
-  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -177,8 +175,18 @@ body,
   overflow: hidden;
   border-radius: 8px;
   background: var(--card);
-  /* hairline so near-black and near-white screenshots both keep an edge */
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+/* hairline so near-black pages keep an edge; inside it and one pixel wide, as the GPU draws it (gpu.ts) */
+.card-shot:not(.pic)::after,
+.g-shot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 calc(var(--px, 1px) / var(--z, 1)) rgb(255 255 255 / 0.12);
+  pointer-events: none;
 }
 
 .card-shot img {
@@ -207,7 +215,7 @@ body,
 
 .card:focus-visible .card-shot,
 .card[data-selected="true"] .card-shot {
-  box-shadow: 0 0 0 2px var(--ring);
+  box-shadow: 0 0 0 calc(var(--line-selected, 2px) / var(--z, 1)) var(--ring);
 }
 
 .card-meta {
@@ -305,10 +313,73 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* a key in the shortcuts; it goes down when that key does */
+.sc-key {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.09);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08), 0 1.5px 0 rgb(0 0 0 / 0.45);
+  color: var(--foreground);
+  font: 500 11px/1 var(--font-sans, sans-serif);
+  transition: translate 120ms cubic-bezier(0.23, 1, 0.32, 1), background-color 160ms ease-out, box-shadow 120ms ease-out;
+}
+.sc-key[data-down] {
+  translate: 0 1.5px;
+  background: var(--foreground);
+  color: var(--background);
+  box-shadow: none;
+  transition-duration: 0ms;
+}
+/* not a key: what the pointer does */
+.sc-by {
+  color: var(--muted-foreground);
+  font: 400 12px/1 var(--font-sans, sans-serif);
+}
+
 /* drawn over the cards in screen pixels, outside the world's transform */
 .cv-over {
   position: absolute;
   inset: 0;
   overflow: clip;
   pointer-events: none;
+}
+
+/* the pages offered on an empty canvas: the edge, outline and press of a real card */
+.first-page {
+  animation: first-page 260ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+  transition: scale 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.first-shot {
+  box-shadow: inset 0 0 0 var(--px, 1px) rgb(255 255 255 / 0.12);
+}
+
+.first-page:hover .first-shot {
+  box-shadow: 0 0 0 var(--line-hover, 1px) #9a9a9a;
+}
+
+.first-page:focus-visible .first-shot {
+  box-shadow: 0 0 0 var(--line-selected, 2px) var(--ring);
+}
+
+.first-page:active {
+  scale: 0.99;
+}
+
+@keyframes first-page {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .first-page {
+    animation: none;
+    transition: none;
+  }
 }

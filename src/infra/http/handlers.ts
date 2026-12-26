@@ -7,7 +7,7 @@ import { httpDuration, httpRequests } from "@core/observability/metrics";
 import * as brief from "@app/usecases/capture-brief";
 import type { SearchInput } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
-import { cachedCardPicture } from "@infra/image/card-cache";
+import { cachedCardPicture, cachedPagePicture } from "@infra/image/card-cache";
 import { cropBox } from "@infra/image/crop";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
@@ -190,11 +190,13 @@ const captureHandlers = (library: Library) =>
           return bytes(new Uint8Array(picture), "image/jpeg");
         }),
         ))
-      .handle("screenshot", ({ params }) =>
+      // the original, or with size=panel the whole page as small as the details panel shows it
+      .handle("screenshot", ({ params, query }) =>
         orFail500(
           Effect.gen(function* () {
           const asset = yield* getScreenshotAsset(library.db, params.id);
           if (!asset) return captureNotFound();
+          if (query.size === "panel") return bytes(new Uint8Array(yield* cachedPagePicture(library.blobs, library.derivedDir, asset)), "image/jpeg");
           const picture = yield* library.blobs.get(asset);
           return bytes(new Uint8Array(picture), asset.startsWith("png:") ? "image/png" : "image/jpeg");
         }),
@@ -336,6 +338,15 @@ const jobHandlers = (library: Library) =>
       ),
   );
 
+const modelHandlers = (library: Library) =>
+  HttpApiBuilder.group(Api, "models", (handlers) =>
+    handlers
+      .handle("app", () => Effect.sync(() => json({ app: "design-extractor", library: library.dir })))
+      .handle("modelsStatus", () => Effect.sync(() => json(library.modelsStatus())))
+      // answered at once: how the download goes is told over the socket
+      .handle("prepareModels", () => Effect.forkDetach(library.prepareModels).pipe(Effect.andThen(Effect.sync(() => json(library.modelsStatus(), 202))))),
+  );
+
 const badName = () => problem(`A set's name is 1 to ${MAX_SET_NAME} characters`, 400);
 const setNotFound = () => problem("Set not found", 404);
 const setName = (raw: string) => {
@@ -420,7 +431,7 @@ const reporting = HttpRouter.middleware(
 
 export const createApiHandler = (library: Library): { handler: (req: Request) => Promise<Response>; dispose: () => Promise<void> } => {
   const api = HttpApiBuilder.layer(Api).pipe(
-    Layer.provide([captureHandlers(library), jobHandlers(library), setHandlers(library)]),
+    Layer.provide([captureHandlers(library), jobHandlers(library), setHandlers(library), modelHandlers(library)]),
     Layer.provide(requestShape),
     Layer.provide(HttpServer.layerServices),
   );

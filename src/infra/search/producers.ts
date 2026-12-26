@@ -60,7 +60,8 @@ export const textEmbeddingProducer = (
 ): EnrichmentProducer<{ dimensions: number; vector: number[] }> => ({
   kind: "text_embedding",
   producer: model,
-  producerVersion: "v2",
+  // v3: the 8-bit weights
+  producerVersion: "v3",
   compute: (capture) =>
     describe(blobs, "text_embedding", capture.dom_asset).pipe(
       Effect.flatMap(models.embedText),
@@ -69,7 +70,7 @@ export const textEmbeddingProducer = (
 });
 
 /** Model name recorded with each image vector. A different model or crop is a new name here, so old vectors stay beside the new. */
-export const VISUAL_EMBEDDING_PRODUCER = { producer: "siglip-base-patch16-224", version: "top-square-v1" } as const;
+export const VISUAL_EMBEDDING_PRODUCER = { producer: "siglip-base-patch16-224-q4", version: "top-square-v1" } as const;
 
 /** The image model's vector for the top of the screenshot; the "visual" kind of the search index. */
 export const visualEmbeddingProducer = (

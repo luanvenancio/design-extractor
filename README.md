@@ -2,7 +2,17 @@
 
 Bookmarks are contextless and screenshots aren't searchable. Design Extractor captures websites, keeps a picture of each page with its colours, fonts and text, and lets you find them again by what they said or how they looked. Everything runs on your machine.
 
-## Run it
+## Install on Windows
+
+In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/luanvenancio/design-extractor/master/desktop/install.ps1 | iex
+```
+
+The window opens within a few seconds and finishes setting up (57 MB) while you use it. The same line updates it. It needs 64-bit Windows 10 or 11 and no administrator rights. More in [desktop/](desktop/README.md).
+
+## Run it from the source
 
 You need [Bun](https://bun.sh), [Node.js](https://nodejs.org) (the browser is driven from it) and Edge, Chrome or Playwright's Chromium.
 
@@ -15,7 +25,7 @@ bun run --cwd web build
 bun src/server.ts
 ```
 
-Then open http://localhost:3000. The first search and the first capture download the language and image models.
+Then open http://localhost:3000. On the first start the search models (200 MB) are downloaded in the background into the library's folder. Everything else works meanwhile, and search uses words only until they are there; a download cut off carries on at the next start.
 
 Or with Docker: `docker compose up --build -d`.
 
@@ -23,6 +33,7 @@ Or with Docker: `docker compose up --build -d`.
 
 | Variable | Default | What it is |
 |---|---|---|
+| `MODELS_DIR` | `DATA_DIR/models` | Where the search models are kept |
 | `DATA_DIR` | `data` | The library: database, screenshots, everything |
 | `PORT` | `3000` | |
 | `HOST` | `127.0.0.1` | The interface listened on. The API has **no login**: `0.0.0.0` lets anyone on your network read and change the library |
@@ -61,3 +72,7 @@ Then open http://localhost:18888. Without `OTEL_EXPORTER_OTLP_ENDPOINT` nothing 
 ## Tests
 
 `bun test`
+
+## Licence
+
+[MIT](LICENSE)

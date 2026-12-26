@@ -1,6 +1,7 @@
 import path from "path";
 import { Cause, Effect } from "effect";
-import { loadEnv } from "@config/env";
+import { loadEnv, modelsDirOf } from "@config/env";
+import { makeModelFiles } from "@infra/external/model-files";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
@@ -28,7 +29,10 @@ const dataDir = path.resolve(args.find((a) => !a.startsWith("--")) ?? loadEnv().
 const db = openDatabase(path.join(dataDir, "library.db"));
 const blobs = createFileBlobStore(path.join(dataDir, "blobs"));
 // loaded up front, so a broken install stops the run before anything is written
-const backend = await TransformersAIAdapter.init().catch(async (error) => {
+const modelsDir = modelsDirOf({ ...loadEnv(), DATA_DIR: dataDir });
+const files = makeModelFiles(modelsDir);
+if (!files.present()) console.log(`Getting the search models (${Math.round(files.progress().total / 1e6)} MB) into ${modelsDir}`);
+const backend = await files.get(() => {}).then(() => TransformersAIAdapter.init(modelsDir)).catch(async (error) => {
   await Effect.runPromise(Effect.logFatal("The models could not be loaded", Cause.die(error)).pipe(Effect.provide(observability())));
   process.exit(1);
 });

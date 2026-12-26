@@ -22,13 +22,13 @@ export function SectionList({ id, sections, current, onGo, className = "" }: Sec
     if (list && el && (el.offsetTop < list.scrollTop || el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight)) list.scrollTop = el.offsetTop - 12
   }, [current])
   return (
-    <ScrollArea {...scrolls} viewportRef={box} className={"w-[224px] " + className} viewportProps={{ className: "overscroll-contain [&>div]:block!" }}>
-      <ol className="flex flex-col gap-4 p-3">
+    <ScrollArea {...scrolls} viewportRef={box} className={"w-[232px] " + className} viewportProps={{ className: "overscroll-contain [&>div]:block!" }}>
+      <ol className="flex flex-col gap-4 px-4 py-4">
         {sections.map((s, i) => (
           <li key={i}>
             {/* as a card on the canvas behaves: a white outline under the pointer that fades in and leaves at once, the ring when selected, a slight press */}
-            <button aria-current={current === i} onClick={() => onGo(i)} className={`group block w-full rounded-[10px] text-left motion-safe:active:scale-[0.99] ${ring}`}>
-              <img src={`/api/captures/${id}/sections/${i}`} alt="" loading="lazy" className={`block h-24 w-full rounded-[10px] object-cover object-top group-hover:shadow-[0_0_0_2px_rgb(255_255_255/0.6)] group-aria-[current=true]:shadow-[0_0_0_2px_var(--ring)] ${edge}`} />
+            <button aria-current={current === i} onClick={() => onGo(i)} className={`group block w-full rounded-lg text-left motion-safe:active:scale-[0.99] ${ring}`}>
+              <img src={`/api/captures/${id}/sections/${i}`} alt="" loading="lazy" className={`block h-24 w-full rounded-lg object-cover object-top group-hover:shadow-[0_0_0_2px_#1c1c1c,0_0_0_4px_rgb(255_255_255/0.35)] group-aria-[current=true]:shadow-[0_0_0_2px_#1c1c1c,0_0_0_4px_var(--ring)] ${edge}`} />
               <span className="mt-2 flex items-baseline gap-2 px-0.5 text-xs leading-4 text-muted-foreground group-aria-[current=true]:text-foreground">
                 <span className="w-4 shrink-0 tabular-nums">{i + 1}</span>
                 <span className="min-w-0 truncate">{nameOf(s) || `Section ${i + 1}`}</span>

@@ -1,3 +1,4 @@
+import type { ModelsStatus } from "@core/domain/models-status";
 import type { Effect } from "effect";
 import type { ProgressSink } from "./progress";
 import type { HarvestDiagnostics, PageLink, SiteSnapshot } from "./types";
@@ -31,8 +32,11 @@ export interface IHarvester {
 
 /** The models, as the rest of the program sees them. */
 export interface IModels {
-  /** Loads the models if needed; false when they cannot be loaded now. */
+  /** Loads the models if needed; false when they cannot be loaded now, or are not on this machine yet. Never waits for a download. */
   readonly ready: Effect.Effect<boolean>;
+  /** Downloads what is missing, once however many ask. Ends when the models are here or the download gives up. */
+  readonly prepare: Effect.Effect<void>;
+  readonly status: () => ModelsStatus;
   readonly embedText: (text: string) => Effect.Effect<number[], AiError>;
   /** A sentence as a vector in the same space as embedImage, so the two can be compared. */
   readonly embedForImages: (text: string) => Effect.Effect<number[], AiError>;

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { Effect, Fiber } from "effect";
+import { recordLogs } from "@infra/observability/testing";
+import type { ModelFiles } from "./model-files";
 import { makeModels, type ModelBackend } from "./models";
 
 
@@ -68,6 +70,51 @@ describe("models", () => {
     expect(await Effect.runPromise(models.ready)).toBe(false);
     expect(await Effect.runPromise(models.ready)).toBe(true);
     expect(attempts).toBe(2);
+  });
+
+  describe("while the files are on their way", () => {
+    const setup = async (get: ModelFiles["get"]) => {
+      const t = fakeBackend();
+      const told: string[] = [];
+      let here = false;
+      const files: ModelFiles = { present: () => here, progress: () => ({ done: 3, total: 10 }), get: async (onBytes) => (await get(onBytes), void (here = true)) };
+      const models = await Effect.runPromise(makeModels({ load: async () => t.backend, files, onStatus: (s) => told.push(s.at) }));
+      const prepare = () => Effect.runPromise(models.prepare.pipe(Effect.provide(recordLogs().layer)));
+      return { models, prepare, told };
+    };
+
+    it("answers at once that there are no models, and has them when the download ends", async () => {
+      let finish = () => {};
+      const t = await setup(() => new Promise((resolve) => (finish = resolve)));
+      const preparing = t.prepare();
+      expect(await Effect.runPromise(Effect.flip(t.models.embedText("hello")))).toMatchObject({ _tag: "ModelUnavailable" });
+      expect(await Effect.runPromise(t.models.ready)).toBe(false);
+      finish();
+      await preparing;
+      expect(await Effect.runPromise(t.models.embedText("hello"))).toEqual([1]);
+      expect(t.told).toEqual(["getting", "ready"]);
+    });
+
+    it("says it stopped when the download gives up, and carries on when asked again", async () => {
+      let attempts = 0;
+      const t = await setup(async () => {
+        if (++attempts === 1) throw new Error("offline");
+      });
+      await t.prepare();
+      expect(t.models.status()).toEqual({ at: "stopped", done: 3, total: 10 });
+      await t.prepare();
+      expect(t.models.status()).toEqual({ at: "ready" });
+    });
+
+    it("downloads once, however many ask", async () => {
+      let downloads = 0;
+      const t = await setup(async () => {
+        downloads += 1;
+        await Bun.sleep(5);
+      });
+      await Promise.all([t.prepare(), t.prepare(), t.prepare()]);
+      expect(downloads).toBe(1);
+    });
   });
 
   it("reports a failed inference with its own type", async () => {

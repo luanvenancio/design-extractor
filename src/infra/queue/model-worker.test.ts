@@ -43,12 +43,14 @@ const setup = async (
         return kind === "visual_tags" ? { tags: ["x"] } : { dimensions: 1, vector: [1] };
       }),
   });
+  const told: (string | null)[] = [];
   const scope = Scope.makeUnsafe();
   open.push(scope);
   const worker = await Effect.runPromise(
     makeModelWorker({
       db,
       producers: Effect.sync(() => (options.none ? [] : [producer("visual_tags"), producer("text_embedding")])),
+      onBacklog: (b) => told.push(b && `${b.done}/${b.total}`),
     }).pipe(Scope.provide(scope), Effect.provide(recordLogs().layer)),
   );
   poke = () => Effect.runSync(worker.wake);
@@ -58,7 +60,7 @@ const setup = async (
     await tick();
   };
   const listings = () => statements.filter((s) => s.includes("dom_asset") && s.includes("ORDER BY")).length;
-  return { db, calls, rows, wake, listings };
+  return { db, calls, rows, wake, listings, told };
 };
 
 describe("model worker", () => {
@@ -68,6 +70,14 @@ describe("model worker", () => {
     expect(t.calls).toEqual(["new:visual_tags", "new:text_embedding", "old:visual_tags", "old:text_embedding"]);
     expect(t.rows()).toBe(4);
     expect(t.db.query("SELECT COUNT(*) AS n FROM search_vectors").get()).toEqual({ n: 2 });
+  });
+
+  it("tells how far a long pass is, and says nothing of a short one", async () => {
+    const few = await setup({ ids: ["a", "b"] });
+    const many = await setup({ ids: Array.from({ length: 8 }, (_, i) => `c${i}`) });
+    await Bun.sleep(400);
+    expect(few.told).toEqual([null]);
+    expect(many.told).toEqual(["0/8", "1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8", null]);
   });
 
   it("lists what is lacking once per pass, not once per capture", async () => {

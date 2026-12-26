@@ -164,7 +164,7 @@
   overflow: hidden;
 }
 
-/* At its final width from the first frame, and only revealed as the bar widens: rows that
+/* At the open bar's width from the first frame, which the canvas gives (cqw) while the bar is still on its way, and only revealed as the bar widens: rows that
    re-wrapped on the way made the list jump. */
 .omni-drawer > div {
   align-items: center;
@@ -172,7 +172,7 @@
 
 .omni-drawer > div > * {
   flex-shrink: 0;
-  width: var(--omni-list, 100%);
+  width: calc(var(--omni-open) - 10px);
 }
 
 .omni-drawer[data-closing="true"] {

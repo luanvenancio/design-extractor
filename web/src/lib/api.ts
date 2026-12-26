@@ -91,6 +91,32 @@ const detailCache = new Map<string, CaptureDetail>()
 export const cachedDetail = (id: string) => detailCache.get(id)
 
 export const screenshotUrl = (id: string) => `/api/captures/${id}/screenshot`
+/** The whole page at the width the details panel shows it. */
+export const panelShotUrl = (id: string) => `/api/captures/${id}/screenshot?size=panel`
+/** What the panel shows first: the picture of the card, which is the top of the page. */
+export const shotStartUrl = (id: string) => `${imageBase(id)}?w=480`
+
+// Decoded pictures are held here for as long as they may be shown next: one that is asked for only
+// when it is needed leaves the panel with nothing, or with half of it, for a few frames.
+const held = new Map<string, { image: HTMLImageElement; ready: Promise<unknown> }>()
+const HELD = 12
+
+/** Gets a picture ready to be shown whole. Resolves when it is, or cannot be. */
+export function readyPicture(url: string): Promise<unknown> {
+  const has = held.get(url)
+  if (has) {
+    held.delete(url)
+    held.set(url, has)
+    return has.ready
+  }
+  const image = new Image()
+  image.src = url
+  const ready = image.decode().catch(() => held.delete(url))
+  held.set(url, { image, ready })
+  while (held.size > HELD) held.delete(held.keys().next().value!)
+  return ready
+}
+
 export type BriefFormat = "prompt-build" | "prompt-discuss" | "design" | "tokens" | "record"
 export const fetchBrief = async (id: string, format: BriefFormat, tokens: "css" | "tailwind" | "none" = "css"): Promise<string> => {
   const res = await fetch(`/api/captures/${id}/brief?format=${format}&tokens=${tokens}`)
@@ -293,6 +319,47 @@ const remember = (msg: ProgressMsg) => {
   sinks.get(msg.jobId)?.(msg)
 }
 
+// ---------- the search models ----------
+
+/** Where they are. Keep in step with ModelsStatus in src/core/domain/models-status.ts. Downloads are in bytes. */
+export type ModelsStatus = { at: "getting" | "stopped" | "reading"; done: number; total: number } | { at: "ready" }
+
+/** In the desktop window, on a first start: what the server runs on is being fetched. In bytes. */
+export type SetupStatus = { at: "setup"; done: number; total: number } | { at: "setup-stopped" }
+type Desktop = { up: Promise<void>; setup: SetupStatus | null; again: () => void }
+/** The window the app runs in, when that is not a browser (desktop/window.js). */
+export const desktop = (globalThis as { __desktop?: Desktop }).__desktop
+
+type Status = ModelsStatus | SetupStatus
+let models: Status | null = desktop?.setup ?? null
+const modelSinks = new Set<(m: Status) => void>()
+const tellModels = (m: Status) => {
+  models = m
+  modelSinks.forEach((sink) => sink(m))
+}
+if (desktop)
+  window.addEventListener("desktop:setup", (e) => {
+  const m = (e as CustomEvent<SetupStatus | null>).detail
+  if (m) tellModels(m)
+})
+
+/** Hears where the search models are: what is known now, then every change. */
+export function watchModels(sink: (m: Status) => void): () => void {
+  modelSinks.add(sink)
+  if (models) sink(models)
+  return () => void modelSinks.delete(sink)
+}
+
+const askModels = (method: "GET" | "POST") =>
+  fetch("/api/models", { method })
+    .then((r) => (r.ok ? (r.json() as Promise<ModelsStatus>) : null))
+    .then((m) => m && tellModels(m))
+    // the socket reconnects by itself and asks again
+    .catch(() => {})
+
+/** Asks for a download that stopped to carry on. */
+export const retryModels = () => (desktop?.setup ? desktop.again() : void askModels("POST"))
+
 /**
  * Everything on the canvas, newest first, and the captures still being made. The list is
  * refetched when a job finishes: it is small (no pixels), and the server is the one truth.
@@ -347,7 +414,8 @@ export function useLibrary() {
     const connect = () => {
       socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`)
       socket.onmessage = (m) => {
-        const msg = JSON.parse(m.data as string) as JobMsg | ProgressMsg
+        const msg = JSON.parse(m.data as string) as JobMsg | ProgressMsg | ({ type: "models" } & ModelsStatus)
+        if (msg.type === "models") return tellModels(msg)
         if (msg.type === "frame" || msg.type === "progress") return remember(msg)
         if (msg.type !== "job") return
         // a cancelled job leaves nothing: its card goes at once
@@ -362,6 +430,7 @@ export function useLibrary() {
       socket.onopen = () => {
         setConnected(true)
         void syncJobs()
+        void askModels("GET")
       }
       socket.onclose = () => {
         if (alive) setConnected(false)
@@ -371,7 +440,7 @@ export function useLibrary() {
     void refresh()
     // a page opened while captures run still shows them
     void syncJobs()
-    connect()
+    void Promise.resolve(desktop?.up).then(() => alive && connect())
     return () => {
       alive = false
       window.clearTimeout(timer.current)

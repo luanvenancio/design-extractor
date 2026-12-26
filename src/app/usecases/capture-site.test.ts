@@ -1,3 +1,4 @@
+import { VISUAL_EMBEDDING_PRODUCER } from "@infra/search/producers";
 import { describe, expect, it } from "bun:test";
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { existsSync, mkdtempSync } from "fs";
@@ -98,7 +99,7 @@ describe("capture use case", () => {
     const t = await build();
     await Effect.runPromise(makeCaptureSite(t.deps)(URL_A));
     t.db.run(
-      `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json) VALUES ('cap-1', 'visual_embedding', 'test', '1', 0, '{"dimensions":2,"vector":[1,0]}')`,
+      `INSERT INTO enrichments (capture_id, kind, producer, producer_version, created_at, payload_json) VALUES ('cap-1', 'visual_embedding', '${VISUAL_EMBEDDING_PRODUCER.producer}', '${VISUAL_EMBEDDING_PRODUCER.version}', 0, '{"dimensions":2,"vector":[1,0]}')`,
     );
     let comparing = false;
     const site = makeCaptureSite({

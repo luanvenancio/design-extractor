@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, existsSync, writeFileSync, mkdirSync } from "fs";
+import { mkdtempSync, existsSync, writeFileSync, mkdirSync, readdirSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import sharp from "sharp";
@@ -89,14 +89,18 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
       onInterrupted: () => Effect.void,
           }).pipe(Scope.provide(Scope.makeUnsafe())),
   );
+  const prepared: string[] = [];
   const library: Library = {
     db,
     blobs,
     failures,
     queue,
     search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
+    dir: "library",
     derivedDir,
-    warmModels: Effect.void,
+    prepareModels: Effect.sync(() => void prepared.push("asked")),
+    preparePictures: Effect.void,
+    modelsStatus: () => ({ at: "stopped", done: 5, total: 10 }),
     queryVectors: () => Effect.succeed({ picture: null, words: null }),
     findLinks,
     observability: recordLogs().layer,
@@ -123,7 +127,7 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
       status: "complete",
       degradedReasons: [],
     }));
-  return { api: client(library), library, events, derivedDir, capture };
+  return { api: client(library), library, events, derivedDir, capture, prepared };
 };
 
 describe("api", () => {
@@ -149,6 +153,18 @@ describe("api", () => {
       scale: 2,
     });
     expect(body.data[0]).toMatchObject({ id: "fail-1", reason: "The address could not be found." });
+  });
+
+  it("says which program and library this is, so the desktop window knows its own server", async () => {
+    expect(await (await get("/app")).json()).toEqual({ app: "design-extractor", library: "library" });
+  });
+
+  it("says where the search models are, and asks for them again", async () => {
+    expect(await (await get("/models")).json()).toEqual({ at: "stopped", done: 5, total: 10 });
+    const again = await ctx.api.request("/models", { method: "POST" });
+    expect(again.status).toBe(202);
+    await Bun.sleep(5);
+    expect(ctx.prepared).toEqual(["asked"]);
   });
 
   it("returns one capture in full: reasons in words, palette with positions, signals", async () => {
@@ -193,6 +209,14 @@ describe("api", () => {
     expect(await noteOf()).toBe("");
     expect(await found()).toBe(0);
     expect((await put("missing", "x")).status).toBe(404);
+  });
+
+  it("serves the whole page at the size of the panel, and keeps it", async () => {
+    const res = await get("/captures/cap-1/screenshot?size=panel");
+    const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    // never enlarged: this screenshot is 640 wide
+    expect([res.headers.get("content-type"), meta.width, meta.height]).toEqual(["image/jpeg", 640, 2400]);
+    expect(readdirSync(ctx.derivedDir).some((f) => f.endsWith(".page.jpg"))).toBe(true);
   });
 
   it("serves the whole screenshot", async () => {

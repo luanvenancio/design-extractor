@@ -54,6 +54,7 @@ flowchart TB
 - SQL is plain `bun:sqlite`, wrapped by `query()` in `src/infra/sqlite/query.ts`: one call per function, so transactions stay whole.
 - The composition root wires layers for the database, models, search, harvester and queue. Shutdown releases the queue, then the browser runner, then the database.
 - One server per library folder, held by a lock on `server.lock`. Blobs and card pictures are written under a temporary name and renamed.
+- The models' files are pinned by checksum in `src/infra/external/model-files.ts` and downloaded on the first start. Until they are there every model call fails at once, so a search is answered with words and nothing waits. When they arrive the model worker goes through what was saved before.
 - Models load when the server starts, if the library holds anything.
 - Models run one inference at a time. The permit is inside the Models service, so search, the model worker and version comparison all share it.
 

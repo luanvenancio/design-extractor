@@ -13,7 +13,8 @@ import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { EXAMPLES, clearSearches, filterLabel, forgetSearch, hasFilter, markCorner, recentSearches, rememberSearch, restoreSearches, setMaterial, type Filter, type FilterOption } from "@/lib/omni"
-import type { Facets } from "@/lib/api"
+import { retryModels, type Facets } from "@/lib/api"
+import { ModelRing, ModelRow, useModels } from "@/components/ModelStatus"
 import { fileRefusal } from "@/lib/links"
 import { SWATCHES, exactTerm, type Suggestion } from "@/lib/suggest"
 import { omniList, type JumpItem, type ListRow } from "@/lib/omni-list"
@@ -163,6 +164,7 @@ function Comet() {
 
 export function OmniBar(p: Props) {
   const { text, filter, status } = p
+  const models = useModels()
   const busy = useBusy(status.searching)
   const inputRef = useRef<HTMLInputElement>(null)
   const swapping = useRef(false)
@@ -196,8 +198,6 @@ export function OmniBar(p: Props) {
   const [sel, setSel] = useState("")
   /** The chip the arrows are on. Focus stays in the field, so the list stays open. */
   const [chipAt, setChipAt] = useState<number | null>(null)
-  /** How wide the list is once the bar is open: it is laid out at that width from the first frame. */
-  const [listWidth, setListWidth] = useState<number>()
 
   const close = () => {
     acted.current = true
@@ -525,7 +525,7 @@ export function OmniBar(p: Props) {
           p.onText("")
           chips({ ...filter, terms: [...(filter.terms ?? []), exact] }, "")
         }}
-        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
+        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} ${p.total === 1 ? "capture" : "captures"}, or paste a link` : "Search, or paste a link to capture"}
         aria-label="Search or add"
         autoComplete="off"
         spellCheck={false}
@@ -533,9 +533,6 @@ export function OmniBar(p: Props) {
         className={cn("h-6 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground", !open && !text && chipSpecs.length ? "w-0 min-w-0" : "max-w-full min-w-8 flex-1 [field-sizing:content]")}
         onFocus={() => {
           window.clearTimeout(closer.current)
-          // the canvas, not the bar: the bar is still on its way to full width
-          const canvas = frameRef.current?.closest("[data-ui]")?.parentElement
-          if (canvas) setListWidth(Math.min(560, canvas.clientWidth - 32) - 10)
           setMotion(byPointer.current)
           setClosing(false)
           setOpen(true)
@@ -590,14 +587,16 @@ export function OmniBar(p: Props) {
           <Layers /> {cur ? "Add all" : "Keep"}
         </Button>
       )}
+      {!open && <ModelRing m={models} />}
       {!status.active && !open && <Kbd className="omni-key mt-2">/</Kbd>}
     </div>
   )
 
   return (
-    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 -translate-x-1/2", cur ? "w-[min(680px,calc(100%-32px))]" : open || status.active || hasFilter(filter) || asking ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
+    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 z-[11] -translate-x-1/2", cur || open || status.active || hasFilter(filter) || asking ? "w-(--omni-open)" : "w-[min(360px,calc(100cqw-32px))]")} style={{ "--omni-open": `min(${cur ? 680 : 560}px, 100cqw - 32px)` } as CSSProperties}>
       <div ref={frameRef} className="omni-focus" data-busy={busy}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
+          {open && <ModelRow m={models} onRetry={() => void retryModels()} />}
           {p.queue?.(open, p.onJump)}
           {list}
           {!open && <Notes p={p} />}

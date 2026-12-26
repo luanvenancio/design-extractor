@@ -31,9 +31,15 @@ export type Layout = {
   bounds: Rect
 }
 
+/** The most a card may start below the shortest column before it changes column: one card, for the
+ * last rows and for a site's row (which would leave a hole over it); more in the middle of a large
+ * canvas, where moving one card would pass the gap on to every row below it. */
+const HOLE = 260
+const HOLE_INSIDE = 560
+
 const columnsFor = (n: number, ranked?: boolean, wide?: boolean) => (wide ? Math.min(40, Math.max(1, Math.round(Math.sqrt(n * 3.4)))) : ranked ? Math.min(6, n) : n <= 2 ? n : Math.min(12, Math.max(2, Math.round(Math.sqrt(n * 1.6)))))
 
-function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sticky) {
+function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sticky, plannedOf: (id: string) => number = heightOf) {
   const total = group.total ?? group.ids.length
   let memo = group.ranked ? undefined : sticky?.get(group.key)
   if (!group.ranked && (!memo || Math.abs(total - memo.n) > memo.n * 0.3)) {
@@ -55,6 +61,10 @@ function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sti
     h = y - GAP
   } else {
     const tops = new Array(cols).fill(0)
+    // Columns are chosen by the height a card will have, so one that grows while it is captured
+    // makes the others move once, when it is added, and not again when it is done.
+    const plan = new Array(cols).fill(0)
+    const lowest = () => Math.min(...plan)
     const ids = group.ids
     for (let i = 0; i < ids.length; ) {
       // a site's pages, two or more in a row, line up level: cols at a time, in adjacent columns
@@ -68,20 +78,27 @@ function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sti
           const chunk = ids.slice(at, Math.min(at + cols, end))
           const k = chunk.length
           const top = (s: number) => Math.max(...tops.slice(s, s + k))
+          const planned = (s: number) => Math.max(...plan.slice(s, s + k))
           let start = at === i ? (memo?.map.get(chunk[0]!) ?? -1) : first
           if (start >= 0) start = Math.min(start, cols - k)
-          else {
+          let best = 0
+          for (let s = 1; s <= cols - k; s++) if (planned(s) < planned(best) - 0.5) best = s
+          // the columns it had would leave a hole over it, and others would not
+          if (at === i && start >= 0 && planned(start) - Math.min(...plan.slice(start, start + k)) > HOLE && planned(best) < planned(start) - HOLE) start = best
+          if (start < 0) {
             start = 0
-            for (let s = 1; s <= cols - k; s++) if (top(s) < top(start) - 0.5) start = s
+            start = best
           }
           if (at === i) first = start
           const y = top(start)
+          const py = planned(start)
           chunk.forEach((id, j) => {
             const c = start + j
             const ch = heightOf(id)
             memo?.map.set(id, c)
             local.set(id, { x: c * (CARD_W + GAP), y, w: CARD_W, h: ch })
             tops[c] = y + ch + GAP
+            plan[c] = py + plannedOf(id) + GAP
           })
         }
         i = end
@@ -89,21 +106,22 @@ function block(group: GroupInput, heightOf: (id: string) => number, sticky?: Sti
       }
       const id = ids[i++]!
       let c = memo?.map.get(id) ?? -1
-      if (c < 0 || c >= cols) {
+      if (c < 0 || c >= cols || plan[c] - lowest() > (ids.length - i <= cols * 2 ? HOLE : HOLE_INSIDE)) {
         c = 0
-        for (let i = 1; i < cols; i++) if (tops[i] < tops[c] - 0.5) c = i
+        for (let i = 1; i < cols; i++) if (plan[i] < plan[c] - 0.5) c = i
         memo?.map.set(id, c)
       }
       const ch = heightOf(id)
       local.set(id, { x: c * (CARD_W + GAP), y: tops[c], w: CARD_W, h: ch })
       tops[c] += ch + GAP
+      plan[c] += plannedOf(id) + GAP
     }
     h = Math.max(...tops) - GAP
   }
   return { local, w, h: Math.max(h, 0) }
 }
 
-export function computeLayout(groups: GroupInput[], heightOf: (id: string) => number, sticky?: Sticky): Layout {
+export function computeLayout(groups: GroupInput[], heightOf: (id: string) => number, sticky?: Sticky, plannedOf?: (id: string) => number): Layout {
   const rects = new Map<string, Rect>()
   const groupRects = new Map<string, Rect>()
   const labels: Label[] = []
@@ -112,7 +130,7 @@ export function computeLayout(groups: GroupInput[], heightOf: (id: string) => nu
   // what a search found that the set being filled does not have, between that set and the canvas
   const matches = live.find((g) => g.key === "matches")
   const home = live.filter((g) => g.key !== "results" && g.key !== "matches")
-  const blocks = home.map((g) => ({ g, ...block(g, heightOf, sticky) }))
+  const blocks = home.map((g) => ({ g, ...block(g, heightOf, sticky, plannedOf) }))
 
   // shelves: fill rows left to right, wrapping at a width that keeps the canvas landscape
   const area = blocks.reduce((s, b) => s + (b.w + GROUP_GAP_X) * (b.h + LABEL_H + GROUP_GAP_Y), 0)

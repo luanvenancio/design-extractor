@@ -31,7 +31,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CompareDialog, DeleteDialog } from "@/components/VersionHistory"
-import { PAGE_WIDTH, type SectionHit, cachedDetail, fetchDetail, fetchHistory, fetchSitePages, hostOf, imageBase, recapture, removeCapture, screenshotUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor, type Section, type SitePages } from "@/lib/api"
+import { PAGE_WIDTH, type SectionHit, cachedDetail, fetchDetail, fetchHistory, fetchSitePages, hostOf, panelShotUrl, readyPicture, recapture, removeCapture, screenshotUrl, shotStartUrl, titleOf, type Capture, type CaptureDetail, type Failure, type History, type PaletteColor, type Section, type SitePages } from "@/lib/api"
 import { arrive, calm, soften } from "@/lib/open-motion"
 
 const MAX_RATIO = 1.7 // a card shows the top of the page, at most this many times as tall as wide
@@ -65,14 +65,51 @@ const markAt = (c: { width: number; height: number }, p: PaletteColor) => {
   return { x: p.x, y: (p.y * top) / c.height }
 }
 
+/** A picture that is not seen until all of it can be: a large one is otherwise drawn in bands, from the top. */
+function Whole({ src, alt }: { src: string; alt: string }) {
+  const [ready, setReady] = useState(false)
+  const image = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    let alive = true
+    image.current?.decode().then(
+      () => alive && setReady(true),
+      () => alive && setReady(true)
+    )
+    return () => void (alive = false)
+  }, [src])
+  return <img ref={image} src={src} alt={alt} aria-hidden={!alt || undefined} decoding="async" className="absolute inset-0 size-full" style={{ opacity: ready ? 1 : 0 }} />
+}
+
+/** How long the page before stays when the next one's picture is slow to come. */
+const HOLD_MS = 500
+
+/** The capture whose picture is shown. It follows the one asked for as soon as that picture is ready, so the change is one frame. */
+function useShown<T extends { id: string }>(next: T): T {
+  const [shown, setShown] = useState(next)
+  useEffect(() => {
+    let alive = true
+    const show = () => alive && setShown(next)
+    const late = window.setTimeout(show, HOLD_MS)
+    void readyPicture(shotStartUrl(next.id)).then(show)
+    return () => {
+      alive = false
+      window.clearTimeout(late)
+    }
+    // the same capture with new facts is not another picture
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [next.id])
+  return shown.id === next.id ? next : shown
+}
+
 /** The whole page, with a labelled sample where a palette colour was found. */
-function Shot({ item, detail, marks, sheet, onOpen, section, outline }: { outline?: Section | undefined; item: Capture; detail: CaptureDetail | null; marks: PaletteColor[]; sheet: RefObject<HTMLDivElement | null>; onOpen?: () => void; section?: SectionHit | undefined }) {
+function Shot({ item, detail, marks, sheet, onOpen, section, outline, full }: { /** the original, for a view wide enough to show it */ full: boolean; outline?: Section | undefined; item: Capture; detail: CaptureDetail | null; marks: PaletteColor[]; sheet: RefObject<HTMLDivElement | null>; onOpen?: () => void; section?: SectionHit | undefined }) {
   const shape = detail?.screenshot ?? { width: item.width, height: item.height }
   return (
     <div ref={sheet} onClick={onOpen} className={"relative w-full overflow-hidden bg-card" + (onOpen ? " cursor-zoom-in" : "")} style={{ aspectRatio: `${shape.width} / ${shape.height}` }}>
       {/* the picture the canvas already holds (the browser has it cached) is there from the first frame; the full screenshot replaces it */}
-      <img aria-hidden src={`${imageBase(item.id)}?w=480`} alt="" className="absolute inset-x-0 top-0 block w-full" />
-      <img key={item.id} src={screenshotUrl(item.id)} alt={`Full-page screenshot of ${hostOf(item.url)}`} decoding="async" className="absolute inset-0 size-full" />
+      <img key={"start-" + item.id} aria-hidden src={shotStartUrl(item.id)} alt="" decoding="sync" className="absolute inset-x-0 top-0 block w-full" />
+      <Whole key={item.id} src={panelShotUrl(item.id)} alt={`Full-page screenshot of ${hostOf(item.url)}`} />
+      {full && <Whole key={"full-" + item.id} src={screenshotUrl(item.id)} alt="" />}
       {/* the part a search found */}
       {[outline ?? section].map((o) => o && <span key={o.top} aria-hidden className="pointer-events-none absolute inset-x-0 border-2 border-ring" style={{ top: `${((o.top * shape.width) / PAGE_WIDTH / shape.height) * 100}%`, height: `${((o.height * shape.width) / PAGE_WIDTH / shape.height) * 100}%` }} />)}
       {marks.map((m) => {
@@ -91,9 +128,11 @@ function Shot({ item, detail, marks, sheet, onOpen, section, outline }: { outlin
 }
 
 /** Scrolls the page. A colour pointed at in the palette is brought into view. */
-function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClassName, onOpen, children, section, outline, onPosition }: { outline?: Section | undefined; onPosition?: (top: number, seen: number) => void; section?: SectionHit | undefined; item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
+function ShotScroller({ item: asked, detail: askedDetail, hot, all, tabStop, full, className, viewportClassName, onOpen, children, section, outline, onPosition }: { full: boolean; outline?: Section | undefined; onPosition?: (top: number, seen: number) => void; section?: SectionHit | undefined; item: Capture; detail: CaptureDetail | null; hot: string | null; all: boolean; tabStop: boolean; className: string; viewportClassName?: string; onOpen?: () => void; children?: (shot: ReactNode) => ReactNode }) {
   const scroller = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
+  const item = useShown(asked)
+  const detail = item.id === asked.id ? askedDetail : null
   const colors = detail?.palette?.colors ?? []
   const shownId = useRef(item.id)
   /** In the page's own 1280 px: how far down the view starts, and how much of it shows. */
@@ -102,7 +141,8 @@ function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClas
     const el = sheet.current
     if (s && el && el.offsetWidth) onPosition?.((s.scrollTop * PAGE_WIDTH) / el.offsetWidth, (s.clientHeight * PAGE_WIDTH) / el.offsetWidth)
   }
-  useEffect(() => {
+  // before it is painted, or the new page is seen for a frame where the last one was scrolled to
+  useLayoutEffect(() => {
     if (shownId.current !== item.id) void scroller.current?.scrollTo({ top: 0 })
     shownId.current = item.id
   }, [item.id])
@@ -126,7 +166,7 @@ function ShotScroller({ item, detail, hot, all, tabStop, className, viewportClas
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hot])
-  const shot = <Shot outline={outline} section={section} item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
+  const shot = <Shot full={full} outline={item.id === asked.id ? outline : undefined} section={item.id === asked.id ? section : undefined} item={item} detail={detail} sheet={sheet} onOpen={onOpen} marks={all ? colors : colors.filter((o) => o.hex === hot)} />
   return (
     // focusable, so the page can be scrolled with the keyboard
     <ScrollArea
@@ -307,14 +347,15 @@ function Reader({ item, detail, hot, onClose, section }: { item: Capture; detail
     // beside the values on a wide window; over everything on a narrow one, where there is no room for both
     <div data-reader className="absolute inset-y-0 right-(--values-w) z-20 flex w-[calc(100vw-var(--values-w))] flex-col bg-background max-lg:fixed max-lg:inset-0 max-lg:z-30 max-lg:w-auto">
       {/* a click here leaves the keys with the page, so it still scrolls with Page Down */}
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-b px-2 py-1.5" onMouseDown={(e) => e.preventDefault()}>
+      <div className="@container shrink-0 border-b" onMouseDown={(e) => e.preventDefault()}>
+        <div className="flex min-h-11 flex-wrap items-center gap-x-1 px-2 py-1.5">
         <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={onClose}>
           <ChevronLeft /> Back to canvas <Kbd className="ml-0.5">Esc</Kbd>
         </Button>
-        <span className="ml-auto px-2 text-xs text-muted-foreground tabular-nums max-xl:hidden">
+        <span className="ml-auto px-2 text-xs text-muted-foreground tabular-nums @max-[820px]:hidden">
           {fmt(shape.width)} × {px(shape.height)}
         </span>
-        <Button variant="ghost" size="sm" aria-pressed={all} className={toggle + " max-xl:ml-auto"} onClick={() => setAll((a) => !a)}>
+        <Button variant="ghost" size="sm" aria-pressed={all} className={toggle + " @max-[820px]:ml-auto"} onClick={() => setAll((a) => !a)}>
           Colour positions
         </Button>
         <span role="group" aria-label="Size" className="mx-2 flex gap-0.5">
@@ -326,15 +367,17 @@ function Reader({ item, detail, hot, onClose, section }: { item: Capture; detail
           </Button>
         </span>
         <Button variant="ghost" size="sm" className="text-muted-foreground" asChild>
-          <a href={screenshotUrl(item.id)} target="_blank" rel="noreferrer">
-            Open screenshot file
+          <a href={screenshotUrl(item.id)} target="_blank" rel="noreferrer" title="Open screenshot file">
+            <ExternalLink aria-hidden className="@min-[640px]:hidden" />
+            <span className="@max-[640px]:sr-only">Open screenshot file</span>
           </a>
         </Button>
+        </div>
       </div>
       <div ref={body} className="flex min-h-0 flex-1">
       {sections.length > 0 && <SectionList id={item.id} sections={sections} current={part.current} onGo={goTo} className="shrink-0 border-r" />}
       <div {...part.release} className="flex min-h-0 min-w-0 flex-1">
-      <ShotScroller outline={part.chosen} section={section} onPosition={(at, seen) => setTop(at + seen / 3)} item={item} detail={detail} hot={hot} all={all} tabStop={false} className="relative min-h-0 min-w-0 flex-1" viewportClassName={actual ? "" : "[&>div]:block!"}>
+      <ShotScroller full outline={part.chosen} section={section} onPosition={(at, seen) => setTop(at + seen / 3)} item={item} detail={detail} hot={hot} all={all} tabStop={false} className="relative min-h-0 min-w-0 flex-1" viewportClassName={actual ? "" : "[&>div]:block!"}>
         {(shot) => (
           <div className="mx-auto p-6 max-sm:p-3" style={actual ? { width: shape.width + 48 } : { maxWidth: shape.width + 48 }}>
             <div data-grow className="overflow-hidden rounded-md shadow-[0_0_0_1px_rgba(255,255,255,0.09)]">
@@ -628,7 +671,7 @@ export function CapturePanel({ item, position, onClose, onStep, onSimilar, onRet
           // the recording's own shape, so playing it moves nothing; a short window crops both alike
           <div className="relative aspect-[640/540] max-h-[46vh] w-full shrink-0 overflow-hidden border-b bg-card">
             <div {...part.release} className="absolute inset-0">
-            <ShotScroller outline={part.chosen} section={found} onPosition={(at, h) => setSeen(at + h / 3)} item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="!absolute inset-0" viewportClassName="[&>div]:block!" />
+            <ShotScroller full={false} outline={part.chosen} section={found} onPosition={(at, h) => setSeen(at + h / 3)} item={c} detail={detail} hot={hot} all={false} tabStop onOpen={toggle} className="!absolute inset-0" viewportClassName="[&>div]:block!" />
             </div>
             {parts.length > 0 && !playing && <OnDemand key={"parts-" + c.id} id={c.id} sections={parts} current={part.current} onGo={(i) => (part.choose(i), scrollToPart(picture(), picture()?.querySelector("img")?.parentElement, parts[i]!))} startOpen={!!found} />}
             {detail?.hasVideo && c.status !== "blocked" && <Recording key={"recording-" + c.id} id={c.id} onPlaying={(on) => (on && picture()?.scrollTo({ top: 0 }), setPlaying(on))} />}

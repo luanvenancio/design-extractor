@@ -15,7 +15,10 @@ const normalize = (values: ArrayLike<number>): number[] => {
   return Array.from({ length: values.length }, (_, i) => +(values[i]! / norm).toFixed(5))
 }
 
-const FP32 = { dtype: "fp32" } as const
+/** Which of a model's published weights are used; the files are listed in model-files.ts. */
+const TEXT = { dtype: "int8", local_files_only: true } as const
+const PICTURES = { dtype: "q4", local_files_only: true } as const
+const LOCAL = { local_files_only: true } as const
 
 type Towers = { tokenizer: any; processor: any; text: any; vision: any; RawImage: any }
 
@@ -26,12 +29,19 @@ export class TransformersAIAdapter {
 
   private constructor(private readonly extractor: any) {}
 
-  static async init(load?: typeof pipeline): Promise<TransformersAIAdapter> {
+  /** `dir` holds the models' files: nothing is downloaded from here. */
+  static async init(dir: string, load?: typeof pipeline): Promise<TransformersAIAdapter> {
     try {
       // loaded here, not at the top of the file: the package pulls in native code that may be missing,
       // and that must degrade search to words, not stop the server from starting
-      const run: any = load ?? (await import("@huggingface/transformers")).pipeline
-      return new TransformersAIAdapter(await run("feature-extraction", "Xenova/all-MiniLM-L6-v2", FP32))
+      let run: any = load
+      if (!run) {
+        const hf = await import("@huggingface/transformers")
+        hf.env.localModelPath = dir
+        hf.env.allowRemoteModels = false
+        run = hf.pipeline
+      }
+      return new TransformersAIAdapter(await run("feature-extraction", "Xenova/all-MiniLM-L6-v2", TEXT))
     } catch (cause) {
       throw new ModelLoadFailed({ cause })
     }
@@ -41,10 +51,10 @@ export class TransformersAIAdapter {
     this.towers ??= (async () => {
       const hf = await import("@huggingface/transformers")
       const [tokenizer, processor, text, vision] = await Promise.all([
-        hf.AutoTokenizer.from_pretrained(VISUAL_MODEL),
-        hf.AutoProcessor.from_pretrained(VISUAL_MODEL),
-        hf.SiglipTextModel.from_pretrained(VISUAL_MODEL, FP32),
-        hf.SiglipVisionModel.from_pretrained(VISUAL_MODEL, FP32)
+        hf.AutoTokenizer.from_pretrained(VISUAL_MODEL, LOCAL),
+        hf.AutoProcessor.from_pretrained(VISUAL_MODEL, LOCAL),
+        hf.SiglipTextModel.from_pretrained(VISUAL_MODEL, TEXT),
+        hf.SiglipVisionModel.from_pretrained(VISUAL_MODEL, PICTURES)
       ])
       return { tokenizer, processor, text, vision, RawImage: hf.RawImage }
     })().catch((e) => {

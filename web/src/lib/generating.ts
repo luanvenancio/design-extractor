@@ -67,9 +67,18 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     frame.style.height = viewH + "px"
   }
 
+  // a light passes over the words while something is being done; it goes when the words are a result
+  const working = (on: boolean) => cap.classList.toggle("working", on)
+  let said = ""
   const setCap = (t: string) => {
-    if (cap.textContent !== t) cap.textContent = t
+    if (cap.textContent === t) return
+    cap.textContent = t
+    // a new step rises into place; a count that only goes up does not
+    const step = t.replace(/[\d,.]+/g, "")
+    if (said && step !== said && !matchMedia("(prefers-reduced-motion: reduce)").matches) cap.animate([{ opacity: 0, translate: "0 5px" }, { opacity: 1, translate: "0 0" }], { duration: 180, easing: OUT })
+    said = step
   }
+  working(true)
   setCap(`Loading ${host}`)
   load.style.width = "20%"
   addr.style.opacity = "1"
@@ -138,6 +147,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
     const colors = detail.palette?.colors ?? []
 
     const done = () => {
+      working(false)
       shot.style.height = finalH + "px"
       title.textContent = detail.title || host
       setCap(detail.status === "blocked" ? "Blocked: the site showed a bot check" : host)
@@ -201,6 +211,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
           after(350, () => {
             const font = detail.signals?.headingFont?.family
             const count = colors.length ? `${colors.length} ${colors.length === 1 ? "colour" : "colours"}` : null
+            working(false)
             const words = h("span", undefined, [font, count].filter(Boolean).join(" \u00b7 ") || host)
             cap.replaceChildren(words)
             words.animate([{ opacity: 0, translate: "0 100%" }, { opacity: 1, translate: "0 0" }], { duration: 350, easing: OUT, fill: "both" })
@@ -228,6 +239,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
       shot.classList.add("failed")
     }
     shot.append(h("div", "g-failed", h("span", undefined, "Failed")))
+    working(false)
     setCap(reason)
     // let the failed state be read for a moment before the card moves to "Failed"
     timers.push(window.setTimeout(() => !over && onDone(), 1400))
@@ -244,6 +256,7 @@ export function mountGenerating(root: HTMLElement, url: string, opts: { onHeight
       shot.classList.add("failed")
     }
     shot.append(h("div", "g-failed", h("span", undefined, "Checked")))
+    working(false)
     setCap(note)
     timers.push(window.setTimeout(() => !over && onDone(), 1800))
   }

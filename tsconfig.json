@@ -28,5 +28,5 @@
     }
   }
 ,
-  "exclude": ["node_modules", "prototype", "web"]
+  "exclude": ["node_modules", "prototype", "web", "desktop"]
 }
