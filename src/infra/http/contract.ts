@@ -73,7 +73,7 @@ class Captures extends HttpApiGroup.make("captures")
     HttpApiEndpoint.delete("remove", "/captures/:id", { params: id, success: out }),
     HttpApiEndpoint.put("note", "/captures/:id/note", { params: id, payload: NoteBody, success: out }),
     HttpApiEndpoint.get("image", "/captures/:id/image", { params: id, query: { w: optional }, success: out }),
-    HttpApiEndpoint.get("screenshot", "/captures/:id/screenshot", { params: id, success: out }),
+    HttpApiEndpoint.get("screenshot", "/captures/:id/screenshot", { params: id, query: { size: optional }, success: out }),
     HttpApiEndpoint.get("video", "/captures/:id/video", { params: id, success: out }),
     HttpApiEndpoint.get("font", "/captures/:id/font/:n", { params: { ...id, n: Schema.String }, success: out }),
     HttpApiEndpoint.get("sample", "/captures/:id/sample/:what", { params: { ...id, what: Schema.String }, success: out }),

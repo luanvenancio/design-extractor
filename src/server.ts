@@ -56,6 +56,7 @@ publish = (event) => void server.publish(JOBS_TOPIC, JSON.stringify({ type: "job
 publishProgress = (jobId, progress) =>
   void server.publish(JOBS_TOPIC, JSON.stringify({ type: progress.stage === "frame" ? "frame" : "progress", jobId, ...progress }));
 
+Effect.runFork(library.preparePictures);
 Effect.runFork(library.prepareModels);
 
 let stopping = false;

@@ -29,6 +29,13 @@ export const cardPicture = async (source: Source, width: CardWidth): Promise<Buf
     .toBuffer();
 };
 
+/** The details panel is about 400 px wide: this covers it on a screen at 200%. */
+export const PAGE_PICTURE_WIDTH = 880;
+
+/** The whole page, smaller. */
+export const pagePicture = async (source: Source): Promise<Buffer> =>
+  sharp(source).resize({ width: PAGE_PICTURE_WIDTH, withoutEnlargement: true, kernel: "lanczos3" }).jpeg({ quality: 82 }).toBuffer();
+
 const hex = (r: number, g: number, b: number) =>
   "#" + [r, g, b].map((v) => Math.round(v).toString(16).padStart(2, "0")).join("");
 

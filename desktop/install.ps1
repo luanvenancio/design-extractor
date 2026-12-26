@@ -13,6 +13,7 @@ function Install-DesignExtractor {
 
   $from = if ($env:DESIGN_EXTRACTOR_FROM) { $env:DESIGN_EXTRACTOR_FROM.TrimEnd('/', '\') } else { 'https://github.com/luanvenancio/design-extractor/releases/latest/download' }
   $root = if ($env:DESIGN_EXTRACTOR_HOME) { [IO.Path]::GetFullPath($env:DESIGN_EXTRACTOR_HOME) } else { Join-Path $env:LOCALAPPDATA 'DesignExtractor' }
+  $given = [bool]$env:DESIGN_EXTRACTOR_HOME
   $quiet = [bool]$env:DESIGN_EXTRACTOR_QUIET
   $app = Join-Path $root 'app'
   $exe = Join-Path $app 'DesignExtractor.exe'
@@ -63,9 +64,6 @@ function Install-DesignExtractor {
       Start-Process $setup -ArgumentList '/silent', '/install' -Wait
     }
 
-    # the first run of a new program is slow while Windows checks it: better here than at the first start
-    & (Join-Path $new 'bun.exe') --version | Out-Null
-
     # an open window is asked to close, and saves what it is doing
     $open = @(Get-Process DesignExtractor -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
     foreach ($p in $open) { $p.CloseMainWindow() | Out-Null; if (-not $p.WaitForExit(20000)) { throw 'Design Extractor is open and did not close. Close it and run this again.' } }
@@ -75,6 +73,14 @@ function Install-DesignExtractor {
     if (Test-Path -LiteralPath $app) { Move-Item -LiteralPath $app -Destination $old }
     try { Move-Item -LiteralPath $new -Destination $app }
     catch { if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old -Destination $app }; throw }
+
+    # Windows checks a new program the first time it runs, and the window draws everything for the first
+    # time: done here, out of sight, so the first start is as quick as any other
+    Write-Host '  Getting it ready' -ForegroundColor DarkGray
+    $env:DESIGN_EXTRACTOR_HOME = $root
+    $ready = Start-Process $exe -ArgumentList '--prepare' -PassThru
+    if (-not $ready.WaitForExit(30000)) { $ready | Stop-Process -Force }
+    if (-not $given) { Remove-Item Env:DESIGN_EXTRACTOR_HOME }
 
     $version = (Get-Content -LiteralPath (Join-Path $app 'version.txt') -Raw).Trim()
     if (-not $quiet) {

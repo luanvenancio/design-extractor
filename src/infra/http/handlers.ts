@@ -7,7 +7,7 @@ import { httpDuration, httpRequests } from "@core/observability/metrics";
 import * as brief from "@app/usecases/capture-brief";
 import type { SearchInput } from "@app/usecases/search-library.usecase";
 import type { Library } from "@infra/composition-root";
-import { cachedCardPicture } from "@infra/image/card-cache";
+import { cachedCardPicture, cachedPagePicture } from "@infra/image/card-cache";
 import { cropBox } from "@infra/image/crop";
 import { CARD_WIDTHS, isCardWidth } from "@infra/image/screenshot";
 import { indexCapture } from "@infra/search/reprocess";
@@ -190,11 +190,13 @@ const captureHandlers = (library: Library) =>
           return bytes(new Uint8Array(picture), "image/jpeg");
         }),
         ))
-      .handle("screenshot", ({ params }) =>
+      // the original, or with size=panel the whole page as small as the details panel shows it
+      .handle("screenshot", ({ params, query }) =>
         orFail500(
           Effect.gen(function* () {
           const asset = yield* getScreenshotAsset(library.db, params.id);
           if (!asset) return captureNotFound();
+          if (query.size === "panel") return bytes(new Uint8Array(yield* cachedPagePicture(library.blobs, library.derivedDir, asset)), "image/jpeg");
           const picture = yield* library.blobs.get(asset);
           return bytes(new Uint8Array(picture), asset.startsWith("png:") ? "image/png" : "image/jpeg");
         }),

@@ -26,7 +26,7 @@ import {
   visualEmbeddingProducer,
 } from "@infra/search/producers";
 import { sectionsProducer } from "@infra/search/sections";
-import { warmCardPictures } from "@infra/image/card-cache";
+import { makeLaterPictures, warmCardPictures } from "@infra/image/card-cache";
 import type { QueryVectors } from "@core/logic/sections";
 import { createFileBlobStore } from "@infra/sqlite/blob-store";
 import { createCaptureRepository } from "@infra/sqlite/capture-repository";
@@ -57,6 +57,8 @@ export interface Library {
    */
   readonly prepareModels: Effect.Effect<void>;
   readonly modelsStatus: () => ModelsStatus;
+  /** Makes the card pictures a copied or older library lacks, newest first, so none is waited for. */
+  readonly preparePictures: Effect.Effect<void>;
   /** The menu links of a page, from a visit of its own outside the queue. Interrupting it cancels the visit. */
   readonly findLinks: (url: string) => Effect.Effect<PageLink[], HarvestError>;
   /** Where logs, spans and metrics go; provide it to whatever runs outside the runtime. */
@@ -102,6 +104,9 @@ export const createLibrary = (
   // before anything reads the queue: a second server must not touch the first one's jobs
   const unlock = lockLibrary(dataDir);
   const blobs = createFileBlobStore(path.join(dataDir, "blobs"));
+
+  const laterPictures = (asset: string) =>
+    makeLaterPictures(blobs, derivedDir, asset).pipe(Effect.catchCause((cause) => Effect.logWarning("Card pictures could not be made", cause)));
 
   const databaseLayer = Layer.effect(
     Database,
@@ -170,7 +175,8 @@ export const createLibrary = (
         failures,
         quickProducers,
         embedVisual: (screenshotPath) => orNothing(models.embedImage(screenshotPath)),
-        warmCards: (asset) => warmCardPictures(blobs, derivedDir, asset),
+        // what the canvas shows first is part of the save; the rest follows it
+        warmCards: (asset) => warmCardPictures(blobs, derivedDir, asset).pipe(Effect.tap(() => Effect.forkDetach(laterPictures(asset)))),
         harvester: yield* Harvester,
         wakeModels: worker.wake,
       });
@@ -242,6 +248,9 @@ export const createLibrary = (
       Effect.all({ picture: orNothing(models.embedForImages(q)), words: orNothing(models.embedText(q)) }, { concurrency: 2 }).pipe(Effect.provide(observability)),
     prepareModels,
     modelsStatus,
+    preparePictures: Effect.suspend(() =>
+      Effect.forEach(services.db.query("SELECT DISTINCT screenshot_asset AS a FROM captures ORDER BY captured_at DESC").all() as { a: string }[], ({ a }) => laterPictures(a), { discard: true }),
+    ).pipe(Effect.provide(observability)),
     findLinks: (url) => harvester.links(url),
     observability,
     shutdown: () => runtime.dispose().finally(unlock),

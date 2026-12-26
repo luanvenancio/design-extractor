@@ -91,6 +91,32 @@ const detailCache = new Map<string, CaptureDetail>()
 export const cachedDetail = (id: string) => detailCache.get(id)
 
 export const screenshotUrl = (id: string) => `/api/captures/${id}/screenshot`
+/** The whole page at the width the details panel shows it. */
+export const panelShotUrl = (id: string) => `/api/captures/${id}/screenshot?size=panel`
+/** What the panel shows first: the picture of the card, which is the top of the page. */
+export const shotStartUrl = (id: string) => `${imageBase(id)}?w=480`
+
+// Decoded pictures are held here for as long as they may be shown next: one that is asked for only
+// when it is needed leaves the panel with nothing, or with half of it, for a few frames.
+const held = new Map<string, { image: HTMLImageElement; ready: Promise<unknown> }>()
+const HELD = 12
+
+/** Gets a picture ready to be shown whole. Resolves when it is, or cannot be. */
+export function readyPicture(url: string): Promise<unknown> {
+  const has = held.get(url)
+  if (has) {
+    held.delete(url)
+    held.set(url, has)
+    return has.ready
+  }
+  const image = new Image()
+  image.src = url
+  const ready = image.decode().catch(() => held.delete(url))
+  held.set(url, { image, ready })
+  while (held.size > HELD) held.delete(held.keys().next().value!)
+  return ready
+}
+
 export type BriefFormat = "prompt-build" | "prompt-discuss" | "design" | "tokens" | "record"
 export const fetchBrief = async (id: string, format: BriefFormat, tokens: "css" | "tailwind" | "none" = "css"): Promise<string> => {
   const res = await fetch(`/api/captures/${id}/brief?format=${format}&tokens=${tokens}`)

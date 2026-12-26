@@ -40,10 +40,8 @@ let wasClean = null
 setInterval(() => { const q = !!quiet(); if (q) save("n:cam", JSON.stringify(S.cam)); if (q !== wasClean) say((wasClean = q) ? "clean" : "busy") }, 400)
 
 // The bar's light and glass are prepared by the graphics card the first time they are drawn, which
-// held the first click for up to 300 ms. They are drawn once here, under the start picture, and
-// the result stays on disk: only the first start after an update of the browser engine does this.
+// held the first click for up to 300 ms. The installer has them drawn once, and the result stays on disk.
 async function warm() {
-  if (localStorage.getItem("n:warm") === navigator.userAgent) return
   // until the frames come at an even pace again, which is when the graphics card has caught up
   const settled = () => new Promise((r) => { let even = 0, p = performance.now(); const t0 = p; const f = (t) => { even = t - p < 20 ? even + 1 : 0; p = t; even > 40 || t - t0 > 1500 ? r() : requestAnimationFrame(f) }; requestAnimationFrame(f) })
   const field = document.querySelector("[data-slot=command-input]")
@@ -55,16 +53,19 @@ async function warm() {
     field.blur()
     await settled()
   }
-  save("n:warm", navigator.userAgent)
 }
 
 function watchReady() {
   const t0 = performance.now()
   const look = () => {
     const s = S.stats()
-    // a first start is shown at once: preparing the bar would only make it longer
-    if (nothingSaved && !s.cards) return requestAnimationFrame(() => requestAnimationFrame(() => say("ready")))
-    if ((!s.cards && performance.now() - t0 > 4000) || (s.inView && !s.blank && !s.pending)) return warm().then(() => say("ready"))
+    const waited = performance.now() - t0
+    const done = (nothingSaved && !s.cards) || (s.inView && !s.blank && !s.pending)
+    // the installer has the time: every picture is waited for, and the bar is drawn once
+    if (PREPARE) { if (done || waited > 15000) return warm().then(() => say("ready")); return setTimeout(look, 50) }
+    // over the picture of the last time, the change is not seen if the canvas is complete; with none
+    // to show, the cards' shapes are better than nothing and their pictures come in one by one
+    if (done || (s.cards && !PICTURE) || waited > (PICTURE ? 1200 : 4000)) return requestAnimationFrame(() => requestAnimationFrame(() => say("ready")))
     setTimeout(look, 16)
   }
   look()

@@ -29,6 +29,9 @@ static class Program {
 
   public static string Root = Path.GetFullPath(Environment.GetEnvironmentVariable("DESIGN_EXTRACTOR_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DesignExtractor"));
 
+  /** Run by the installer: opens out of sight, does what only a first start has to do, and leaves. */
+  public static bool Prepare = Array.IndexOf(Environment.GetCommandLineArgs(), "--prepare") > 0;
+
   [STAThread] static void Main() {
     SetProcessDpiAwarenessContext(new IntPtr(-4));
     Application.EnableVisualStyles();
@@ -37,6 +40,7 @@ static class Program {
     bool first;
     // one window per library: a second start brings the first one forward
     using (new Mutex(true, name, out first)) {
+      if (!first && Prepare) return;
       if (!first) { AllowSetForegroundWindow(-1); PostMessage(new IntPtr(0xFFFF), Come, IntPtr.Zero, IntPtr.Zero); return; }
       Application.Run(new Shell());
     }
@@ -93,6 +97,7 @@ class Shell : Form {
       g.Clear(Color.FromArgb(38, 38, 38));
       g.SmoothingMode = SmoothingMode.AntiAlias;
       Fill(g, Color.FromArgb(23, 23, 23), 6 * k, 40 * k, Width - 12 * k, Height - 46 * k, 10 * k);
+      using (var f = new Font("Segoe UI Semibold", 13 * k, GraphicsUnit.Pixel)) using (var b = new SolidBrush(Color.FromArgb(235, 235, 235))) g.DrawString("Design Extractor", f, b, 11 * k, 11 * k);
       Fill(g, Color.FromArgb(38, 38, 38), Width / 2f - 180 * k, Height - 68 * k, 360 * k, 46 * k, 12 * k);
     }
     static void Fill(Graphics g, Color c, float x, float y, float w, float h, float r) {
@@ -124,15 +129,18 @@ class Shell : Form {
       var p = File.ReadAllText(Data("window.txt")).Split(',');
       var b = new Rectangle(int.Parse(p[0]), int.Parse(p[1]), int.Parse(p[2]), int.Parse(p[3]));
       foreach (var s in Screen.AllScreens) if (s.WorkingArea.IntersectsWith(b)) { Bounds = b; break; }
-      if (p[4] == "1") WindowState = FormWindowState.Maximized;
+      if (p[4] == "1" && !Program.Prepare) WindowState = FormWindowState.Maximized;
     } catch { }
+    if (Program.Prepare) { Location = new Point(-20000, -20000); ShowInTaskbar = false; }
     normal = Bounds;
     try { last = Image.FromStream(new MemoryStream(File.ReadAllBytes(Data("last.png")))); } catch { }
     cover = new Cover { Dock = DockStyle.Fill, Shot = last };
     Controls.Add(cover);
     // the server and the web view take the longest, so both are under way before the window is drawn
     Task.Run((Action)Engine);
-    web = CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Root, "profile"));
+    // out of sight, the browser would stop drawing
+    var options = Program.Prepare ? new CoreWebView2EnvironmentOptions("--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-backgrounding-occluded-windows") : null;
+    web = CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.Root, "profile"), options);
     Shown += async (s, e) => {
       Mark("window");
       try { await Start(); }
@@ -142,6 +150,8 @@ class Shell : Form {
     FormClosing += OnLeave;
   }
 
+  protected override bool ShowWithoutActivation { get { return Program.Prepare; } }
+
   protected override void OnHandleCreated(EventArgs e) {
     base.OnHandleCreated(e);
     int on = 1, acrylic = 3;
@@ -149,7 +159,7 @@ class Shell : Form {
     DwmSetWindowAttribute(Handle, 38, ref acrylic, 4);
     var m = new Margins { L = -1, R = -1, T = -1, B = -1 };
     DwmExtendFrameIntoClientArea(Handle, ref m);
-    RegisterHotKey(Handle, 1, 0x4000 | 2 | 4, 0x20); // Ctrl+Shift+Space
+    if (!Program.Prepare) RegisterHotKey(Handle, 1, 0x4000 | 2 | 4, 0x20); // Ctrl+Shift+Space
   }
 
   protected override void OnPaintBackground(PaintEventArgs e) { Cover.Glass(e.Graphics, ClientSize); }
@@ -188,6 +198,7 @@ class Shell : Form {
 
   void Fail(string what) {
     if (closing) return;
+    if (Program.Prepare) { Close(); return; }
     MessageBox.Show(this, what, "Design Extractor", MessageBoxButtons.OK, MessageBoxIcon.Error);
     ready = false;
     Close();
@@ -306,10 +317,10 @@ class Shell : Form {
     w.WebMessageReceived += OnMessage;
     var css = File.ReadAllText(Path.Combine(home, "window.css"));
     var js = File.ReadAllText(Path.Combine(home, "window.js"));
-    await w.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top === window) {const CSS = " + Quote(css) + ";\n" + js + "\n}");
+    await w.AddScriptToExecuteOnDocumentCreatedAsync("if (window.top === window) {const PREPARE = " + (Program.Prepare ? "true" : "false") + ", PICTURE = " + (last != null ? "true" : "false") + ", CSS = " + Quote(css) + ";\n" + js + "\n}");
     Mark("webview");
     w.Navigate(Origin + "/");
-    var give = Task.Delay(8000).ContinueWith(_ => { if (!closing) BeginInvoke((Action)Reveal); });
+    var give = Task.Delay(Program.Prepare ? 20000 : 8000).ContinueWith(_ => { if (!closing) BeginInvoke((Action)Reveal); });
     Resize += (s, e) => Post(WindowState == FormWindowState.Maximized ? "max" : "normal");
     Activated += (s, e) => { Post("focus"); view.Focus(); };
     Deactivate += (s, e) => Post("blur");
@@ -326,7 +337,16 @@ class Shell : Form {
     view.BringToFront();
     cover.Refresh();
     view.Focus();
+    if (Program.Prepare) { Leave(); return; }
     File.WriteAllText(Data("timings.txt"), log);
+  }
+
+  /** The picture the first real start will open with. */
+  async void Leave() {
+    await Task.Delay(500);
+    try { var shot = new MemoryStream(); await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, shot); File.WriteAllBytes(Data("last.png"), shot.ToArray()); } catch { }
+    clean = false;
+    Close();
   }
 
   void OnMessage(object s, CoreWebView2WebMessageReceivedEventArgs e) {
@@ -346,7 +366,7 @@ class Shell : Form {
     closing = true;
     e.Cancel = true;
     var b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-    File.WriteAllText(Data("window.txt"), string.Join(",", b.X, b.Y, b.Width, b.Height, WindowState == FormWindowState.Maximized ? 1 : 0));
+    if (!Program.Prepare) File.WriteAllText(Data("window.txt"), string.Join(",", b.X, b.Y, b.Width, b.Height, WindowState == FormWindowState.Maximized ? 1 : 0));
     if (clean && ready && WindowState != FormWindowState.Minimized) {
       try {
         var shot = new MemoryStream();

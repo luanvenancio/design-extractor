@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, existsSync, writeFileSync, mkdirSync } from "fs";
+import { mkdtempSync, existsSync, writeFileSync, mkdirSync, readdirSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import sharp from "sharp";
@@ -99,6 +99,7 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
     dir: "library",
     derivedDir,
     prepareModels: Effect.sync(() => void prepared.push("asked")),
+    preparePictures: Effect.void,
     modelsStatus: () => ({ at: "stopped", done: 5, total: 10 }),
     queryVectors: () => Effect.succeed({ picture: null, words: null }),
     findLinks,
@@ -208,6 +209,14 @@ describe("api", () => {
     expect(await noteOf()).toBe("");
     expect(await found()).toBe(0);
     expect((await put("missing", "x")).status).toBe(404);
+  });
+
+  it("serves the whole page at the size of the panel, and keeps it", async () => {
+    const res = await get("/captures/cap-1/screenshot?size=panel");
+    const meta = await sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    // never enlarged: this screenshot is 640 wide
+    expect([res.headers.get("content-type"), meta.width, meta.height]).toEqual(["image/jpeg", 640, 2400]);
+    expect(readdirSync(ctx.derivedDir).some((f) => f.endsWith(".page.jpg"))).toBe(true);
   });
 
   it("serves the whole screenshot", async () => {

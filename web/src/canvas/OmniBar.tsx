@@ -537,7 +537,7 @@ export function OmniBar(p: Props) {
           window.clearTimeout(closer.current)
           // the canvas, not the bar: the bar is still on its way to full width
           const canvas = frameRef.current?.closest("[data-ui]")?.parentElement
-          if (canvas) setListWidth(Math.min(560, canvas.clientWidth - 32) - 10)
+          if (canvas) setListWidth(Math.min(cur ? 680 : 560, canvas.clientWidth - 32) - 10)
           setMotion(byPointer.current)
           setClosing(false)
           setOpen(true)

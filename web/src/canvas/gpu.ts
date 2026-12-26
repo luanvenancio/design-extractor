@@ -108,6 +108,8 @@ type Card = {
   ratio: number
   base: string
   sizes: number[]
+  /** the card's shape, until it has a picture */
+  blank: Sprite | null
   /** the small picture that never leaves */
   bottom: Layer | null
   /** the picture for the current zoom, and the one fading in over it */
@@ -135,6 +137,17 @@ type Card = {
 }
 
 export type CardInfo = { base: string; sizes: number[]; ratio: number; title: string; sub: string; flag: string; badge: string }
+
+/** What a card is before its picture: the shape and colour of the card itself. */
+const BLANK = 0x222222
+const blankTexture = () => {
+  const cv = new OffscreenCanvas(2, 2)
+  const ctx = cv.getContext("2d")!
+  ctx.fillStyle = "#fff"
+  ctx.fillRect(0, 0, 2, 2)
+  // with a picture's coordinates, so it gets a picture's corners and line
+  return new Texture({ source: new ImageSource({ resource: cv.transferToImageBitmap() }), frame: new Rectangle(PICTURE_UV * 2, 0, 2, 2) })
+}
 
 const smooth = (a: number, b: number, v: number) => {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)))
@@ -174,6 +187,7 @@ export class GpuPictures {
   private dirty = true
   private dead = false
   private textAlpha = -1
+  private blank: Texture | null = null
   private snap = false
   private z = 1
   private still = matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -259,7 +273,10 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, x: 0, y: 0, k: 1, rest: false, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    const blank = new Sprite((this.blank ??= blankTexture()))
+    blank.tint = BLANK
+    box.addChild(blank)
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, rest: false, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, blank, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
   }
 
@@ -309,6 +326,7 @@ export class GpuPictures {
     if (!c) return
     for (const key of c.loads.values()) this.cancel(key)
     for (const l of [c.bottom, c.detail, c.next, c.text, c.textNext, ...c.stale]) this.drop(l)
+    c.blank?.destroy()
     c.box.destroy()
     c.tbox?.destroy({ children: true })
     this.cards.delete(id)
@@ -326,6 +344,7 @@ export class GpuPictures {
     if (c.w !== w) {
       c.w = w
       for (const l of [c.bottom, c.detail, c.next]) l?.sprite.setSize(w, w * c.ratio)
+      c.blank?.setSize(w, w * c.ratio)
       this.layoutText(c)
     }
     this.transform(c)
@@ -530,7 +549,7 @@ export class GpuPictures {
       layer.sprite.setSize(c.w, c.w * c.ratio)
       if (isBottom) {
         c.bottom = layer
-        c.box.addChildAt(layer.sprite, c.stale.length)
+        c.box.addChildAt(layer.sprite, c.stale.length + (c.blank ? 1 : 0))
         // under a picture that is already there, it has nothing to fade in from
         if (c.detail || this.still) layer.from = 0
       } else if (a.size > top) {
@@ -563,6 +582,10 @@ export class GpuPictures {
 
   // Two smooth corners on top of each other are a rough one.
   private under(c: Card) {
+    if (c.blank && c.bottom && c.bottom.from === 0) {
+      c.blank.destroy()
+      c.blank = null
+    }
     if (c.bottom) c.bottom.sprite.visible = !(c.detail && c.detail.from === 0)
   }
 

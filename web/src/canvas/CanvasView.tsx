@@ -21,9 +21,10 @@ import { CapturePanel } from "@/components/CapturePanel"
 import { ImportStatus } from "@/components/ImportStatus"
 import { versionDate } from "@/components/VersionHistory"
 import { Button } from "@/components/ui/button"
+import { FirstPages } from "@/components/FirstPages"
 import { Shortcuts } from "@/components/Shortcuts"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
+import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit, panelShotUrl, readyPicture, shotStartUrl } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
 import { savedOnly, suggestPages } from "@/lib/set-ideas"
 import { useSets } from "@/lib/sets"
@@ -52,8 +53,6 @@ type Live = {
 
 const jobNodeId = (jobId: string) => `job:${jobId}`
 /** An open set with no card yet still has a place on the canvas. */
-/** Offered while nothing is saved: pages worth looking at, that open for anyone. */
-const FIRST_PAGES = ["linear.app", "zeron.sh", "stripe.com"]
 const isEmptySet = (id: string) => id.startsWith("empty:")
 
 const NO_JOBS: Job[] = []
@@ -363,6 +362,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     s.onHover = (id) => {
       hovered.current = id
       setOver(id)
+      // what a click would show is ready by the time it comes
+      if (id && itemsRef.current.some((it) => it.id === id && it.kind === "capture")) void readyPicture(shotStartUrl(id))
       placePill()
     }
     s.onSignal = (name) => {
@@ -646,6 +647,13 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   // the order the captures read in, for the arrows and "3 of 47"
   const rest = order.current.filter((id) => !inResults.has(id) && !id.startsWith("job:"))
   const flat = [...resultIds, ...matchIds, ...rest]
+  // the captures the arrows would go to next are got ready, once the one asked for has been
+  const beside = selected ? [1, -1].map((d) => flat[flat.indexOf(selected) + d]).filter((id): id is string => !!id && byId.get(id)?.kind === "capture").join() : ""
+  useEffect(() => {
+    if (!beside) return
+    const t = window.setTimeout(() => beside.split(",").forEach((id) => (void readyPicture(shotStartUrl(id)), void readyPicture(panelShotUrl(id)))), 120)
+    return () => window.clearTimeout(t)
+  }, [beside])
   const step = (dir: 1 | -1) => {
     const next = flat[flat.indexOf(selected ?? "") + dir]
     if (!next) return
@@ -1082,18 +1090,7 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
         )}
 
         {loaded && !error && !nodes.length && !imp && (
-          <div className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
-            <h2 className="text-xl font-medium tracking-tight">Paste a link anywhere</h2>
-            <p className="mt-1.5 text-muted-foreground">Copy a site's address and press Ctrl+V. You watch it being visited and read, right where you put it. Or type an address in the bar below.</p>
-            <div className="mt-4 flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-xs text-muted-foreground">Try one</span>
-              {FIRST_PAGES.map((host) => (
-                <Button key={host} size="sm" variant="secondary" disabled={sending > 0} onClick={() => void addLinks([`https://${host}`])}>
-                  {host}
-                </Button>
-              ))}
-            </div>
-          </div>
+          <FirstPages busy={sending > 0} onCapture={(url) => void addLinks([url])} />
         )}
       </div>
 
