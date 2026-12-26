@@ -71,8 +71,8 @@ const DEAL_SPREAD_MS = 240
 /** Stepping with the arrow keys is repeated, so its pan gets there much sooner. */
 export const STEP_RATE = 18
 const INERTIA_DECAY = 4.4
-const STIFFNESS = 210
-const DAMPING = 27 // just under critical: settles fast with a hint of life
+// just under critical: settles fast with a hint of life. The desktop window is quicker, as its menus and panels are.
+const [STIFFNESS, DAMPING] = "__native" in window ? [420, 34] : [210, 27]
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 
 function ring(kind: "selected" | "hover") {

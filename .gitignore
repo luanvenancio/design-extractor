@@ -52,3 +52,7 @@ prototype/
 web/lab/cards/
 web/lab/moves/
 web/lab/panel/
+
+# built Windows app
+desktop/dist/
+desktop/.cache/

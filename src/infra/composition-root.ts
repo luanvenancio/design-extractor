@@ -47,6 +47,7 @@ export interface Library {
   readonly failures: ReturnType<typeof createFailureRepository>;
   readonly queue: CaptureQueue;
   readonly search: ReturnType<typeof makeSearch>;
+  readonly dir: string;
   readonly derivedDir: string;
   /** A search as vectors, for the sections; either is null without its model. */
   readonly queryVectors: (q: string) => Effect.Effect<QueryVectors>;
@@ -122,7 +123,7 @@ export const createLibrary = (
     }),
   );
   // the browser runs in a Node child process, started on the first capture
-  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir })).pipe(Layer.provide(BunServices.layer));
+  const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir, ...(env.CAPTURE_RUNNER ? { command: [process.execPath, env.CAPTURE_RUNNER] as const } : {}) })).pipe(Layer.provide(BunServices.layer));
 
   const searchLayer = Layer.effect(
     Search,
@@ -235,6 +236,7 @@ export const createLibrary = (
     ...services,
     blobs,
     failures: createFailureRepository(services.db),
+    dir: dataDir,
     derivedDir,
     queryVectors: (q) =>
       Effect.all({ picture: orNothing(models.embedForImages(q)), words: orNothing(models.embedText(q)) }, { concurrency: 2 }).pipe(Effect.provide(observability)),

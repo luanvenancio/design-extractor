@@ -107,6 +107,7 @@ class Sets extends HttpApiGroup.make("sets")
 
 class Models extends HttpApiGroup.make("models")
   .add(
+    HttpApiEndpoint.get("app", "/app", { success: out }),
     HttpApiEndpoint.get("modelsStatus", "/models", { success: out }),
     // asks again for a download that stopped
     HttpApiEndpoint.post("prepareModels", "/models", { success: out }),

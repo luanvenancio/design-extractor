@@ -96,6 +96,7 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
     failures,
     queue,
     search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
+    dir: "library",
     derivedDir,
     prepareModels: Effect.sync(() => void prepared.push("asked")),
     modelsStatus: () => ({ at: "stopped", done: 5, total: 10 }),
@@ -151,6 +152,10 @@ describe("api", () => {
       scale: 2,
     });
     expect(body.data[0]).toMatchObject({ id: "fail-1", reason: "The address could not be found." });
+  });
+
+  it("says which program and library this is, so the desktop window knows its own server", async () => {
+    expect(await (await get("/app")).json()).toEqual({ app: "design-extractor", library: "library" });
   });
 
   it("says where the search models are, and asks for them again", async () => {

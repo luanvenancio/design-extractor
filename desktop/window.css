@@ -1,0 +1,68 @@
+/* The interface as the desktop window shows it: its title bar, glass, and quicker, quieter motion. */
+.n-bar { position: fixed; inset: 0 0 auto 0; height: 40px; display: flex; align-items: center; padding-left: 14px; font-size: 13px; z-index: 40; app-region: drag; user-select: none; cursor: default; }
+.n-bar b { font-weight: 600; letter-spacing: -.01em; }
+.n-bar nav { margin-left: auto; display: flex; height: 100%; app-region: no-drag; }
+.n-bar nav button { width: 46px; height: 100%; display: grid; place-items: center; color: var(--foreground); }
+.n-bar nav button:hover { background: #ffffff14; }
+.n-bar nav button:active { background: #ffffff1f; }
+.n-bar nav button[data-do=close]:hover { background: #e81123; color: #fff; }
+.n-top { position: absolute; inset: 0 140px auto 0; height: 4px; cursor: ns-resize; app-region: no-drag; }
+[data-max] .n-top { display: none; }
+#root { box-sizing: border-box; padding-top: 40px; }
+html, body { background: transparent !important; }
+
+/* ---------- native ---------- */
+html:root {
+  --edge: #ffffff12;
+  &.dark {
+    --background: #171717; --card: #222; --popover: #222; --secondary: #2b2b2b; --muted: #2b2b2b; --accent: #ffffff12;
+    --border: #ffffff12; --input: #ffffff1a; --muted-foreground: rgb(235 235 235 / .62); --faint: rgb(235 235 235 / .42);
+  }
+  /* depth by light: the window is darkest, what sits in it is lighter, edges are hairlines */
+  & body { background: #0d0d0dcc !important; }
+  &[data-away] .n-bar { opacity: .55; }
+  & #root > div > div.flex { gap: 6px; padding: 0 6px 6px; }
+  & .cv { border-radius: 10px; background: var(--background); box-shadow: 0 0 0 1px var(--edge); }
+  & aside[aria-label="Capture details"] { border: 0; border-radius: 10px; box-shadow: 0 0 0 1px var(--edge); background: #1c1c1c; }
+  /* opened up, the page and its details are one sheet: same surface, one header line, a hairline between */
+  & aside[data-open=true] { border-radius: 0 10px 10px 0; }
+  & aside [data-values] { position: relative; z-index: 21; background: #1c1c1c; border-radius: inherit; }
+  & aside { --border: #2d2d2d; }
+  & aside[data-open=true] { box-shadow: none; }
+  /* the canvas is under the sheet: its edge would add to this one */
+  & .cv:has(+ aside[data-open=true]) { box-shadow: none; }
+  & aside[data-open=true] [data-values] { box-shadow: -1px 0 0 #2d2d2d; }
+  /* the last button of the panel stands under the window's own */
+  & aside [data-values] > div:first-child { padding-right: 3px; }
+  @media (min-width: 1024px) {
+    & [data-reader] { width: calc(100vw - var(--values-w) - 12px); background: #1c1c1c; border-radius: 10px 0 0 10px; overflow: hidden; }
+    & aside[data-open=true]::after { content: ""; position: absolute; inset: 0 0 0 calc(var(--values-w) - 100vw + 12px); border-radius: 10px; box-shadow: 0 0 0 1px var(--edge); pointer-events: none; z-index: 22; }
+  }
+  @media (max-width: 1023px) { & [data-reader] { top: 40px; } }
+  /* the page lies in a well, a step darker than the sheet */
+  & [data-reader] [data-shot-scroller] { background: #121212; outline: none !important; box-shadow: none !important; }
+  & .n-bar button svg { opacity: .85; }
+
+  /* the canvas controls move up into the title bar */
+  & .cv > .absolute.top-4.left-4 { display: none; }
+  & .cv > [data-ui].absolute.top-4.right-4 { position: fixed; top: 3px; right: 146px; z-index: 41; app-region: no-drag; background: transparent; border-color: transparent; }
+
+  /* no browser habits */
+  & body { user-select: none; }
+  & :is(input, textarea, pre, code, [contenteditable]) { user-select: text; }
+  & :is(button, a, [role=button], [role=option], .cv, .cv[data-over], .cv button.card) { cursor: default !important; }
+  & .cv.panning { cursor: grabbing !important; }
+  & ::-webkit-scrollbar { width: 10px; height: 10px; }
+  & ::-webkit-scrollbar-track { background: transparent; }
+  & ::-webkit-scrollbar-thumb { background: rgb(235 235 235 / .2); border: 3px solid transparent; border-radius: 9px; background-clip: content-box; }
+  & ::-webkit-scrollbar-thumb:hover { background-color: rgb(235 235 235 / .44); }
+
+  /* motion: arrives over 280 ms but answers in the first frame; hover washes in, and leaves the same way */
+  & aside[aria-label="Capture details"] { animation: n-panel 280ms cubic-bezier(.22, 1, .36, 1); }
+  & [data-slot=popover-content], & [data-slot=dropdown-menu-content] { animation: n-menu 200ms cubic-bezier(.22, 1, .36, 1) !important; }
+  & [data-slot=button] { transition: background-color 150ms cubic-bezier(.4, 0, .2, 1), color 150ms cubic-bezier(.4, 0, .2, 1), scale 120ms cubic-bezier(.22, 1, .36, 1); }
+  & [data-slot=button]:active { scale: .97; }
+}
+@keyframes n-panel { from { opacity: 0; transform: translateX(28px); } }
+@keyframes n-menu { from { opacity: 0; scale: .97; } }
+@media (prefers-reduced-motion: reduce) { aside, [data-slot] { animation: none !important; } }

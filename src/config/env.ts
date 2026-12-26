@@ -9,6 +9,8 @@ const EnvSchema = z.object({
   DATA_DIR: z.string().default("data"),
   /** Where the search models are kept, once downloaded. Unset: a "models" folder inside DATA_DIR. */
   MODELS_DIR: z.string().optional(),
+  /** The capture runner, already built, to be run with this same program. Unset: built from source and run with Node. */
+  CAPTURE_RUNNER: z.string().optional(),
   CAPTURE_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),
   /** Where traces, metrics and logs are sent (OTLP/HTTP). Unset: nothing is sent. */
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().optional(),

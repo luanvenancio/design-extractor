@@ -1,0 +1,29 @@
+# Builds the Windows app for a version tag and leaves it as a draft release, to be looked at and published by hand.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: The tag and version.json agree
+        shell: bash
+        run: test "v$(node -p "require('./desktop/version.json').version")" = "$GITHUB_REF_NAME"
+      - run: bun install --frozen-lockfile
+      - run: bun install --frozen-lockfile --cwd web
+      - run: node desktop/build.mjs --zip
+      - name: Draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes desktop/dist/DesignExtractor-win-x64.zip desktop/dist/DesignExtractor-win-x64.zip.sha256

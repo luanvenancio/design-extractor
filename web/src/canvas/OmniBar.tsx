@@ -527,7 +527,7 @@ export function OmniBar(p: Props) {
           p.onText("")
           chips({ ...filter, terms: [...(filter.terms ?? []), exact] }, "")
         }}
-        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} captures, or paste a link` : "Search, or paste a link to capture"}
+        placeholder={asking ? "Name it, then Enter" : hasFilter(filter) ? "" : cur ? "Search, or paste a link to add" : p.total ? `Search ${p.total.toLocaleString("en-US")} ${p.total === 1 ? "capture" : "captures"}, or paste a link` : "Search, or paste a link to capture"}
         aria-label="Search or add"
         autoComplete="off"
         spellCheck={false}

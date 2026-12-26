@@ -339,6 +339,7 @@ const jobHandlers = (library: Library) =>
 const modelHandlers = (library: Library) =>
   HttpApiBuilder.group(Api, "models", (handlers) =>
     handlers
+      .handle("app", () => Effect.sync(() => json({ app: "design-extractor", library: library.dir })))
       .handle("modelsStatus", () => Effect.sync(() => json(library.modelsStatus())))
       // answered at once: how the download goes is told over the socket
       .handle("prepareModels", () => Effect.forkDetach(library.prepareModels).pipe(Effect.andThen(Effect.sync(() => json(library.modelsStatus(), 202))))),

@@ -52,6 +52,8 @@ type Live = {
 
 const jobNodeId = (jobId: string) => `job:${jobId}`
 /** An open set with no card yet still has a place on the canvas. */
+/** Offered while nothing is saved: pages worth looking at, that open for anyone. */
+const FIRST_PAGES = ["linear.app", "zeron.sh", "stripe.com"]
 const isEmptySet = (id: string) => id.startsWith("empty:")
 
 const NO_JOBS: Job[] = []
@@ -404,7 +406,9 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
       else if (r ?? m) s.flyTo((r ?? m)!)
     } else if (!fitted.current && nodes.length) {
       // frame everything once the library has something in it
-      s.jumpTo(layout.bounds)
+      // (a first capture grows as it is read: the room it will take is framed, or it ends up behind the bar)
+      const bounds = (nodes.length === 1 && layout.rects.get(nodes[0]!.id)) || layout.bounds
+      s.jumpTo(nodes.some((n) => n.kind === "job") ? { ...bounds, h: Math.max(bounds.h, CARD_W * CARD_MAX_RATIO + META_H) } : bounds)
       fitted.current = true
     }
   })
@@ -1081,6 +1085,14 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
           <div className="absolute top-[44%] left-1/2 max-w-sm -translate-x-1/2 -translate-y-1/2">
             <h2 className="text-xl font-medium tracking-tight">Paste a link anywhere</h2>
             <p className="mt-1.5 text-muted-foreground">Copy a site's address and press Ctrl+V. You watch it being visited and read, right where you put it. Or type an address in the bar below.</p>
+            <div className="mt-4 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-xs text-muted-foreground">Try one</span>
+              {FIRST_PAGES.map((host) => (
+                <Button key={host} size="sm" variant="secondary" disabled={sending > 0} onClick={() => void addLinks([`https://${host}`])}>
+                  {host}
+                </Button>
+              ))}
+            </div>
           </div>
         )}
       </div>
