@@ -15,7 +15,7 @@ bun run --cwd web build
 bun src/server.ts
 ```
 
-Then open http://localhost:3000. The first search and the first capture download the language and image models.
+Then open http://localhost:3000. On the first start the search models (200 MB) are downloaded in the background into the library's folder. Everything else works meanwhile, and search uses words only until they are there; a download cut off carries on at the next start.
 
 Or with Docker: `docker compose up --build -d`.
 
@@ -23,6 +23,7 @@ Or with Docker: `docker compose up --build -d`.
 
 | Variable | Default | What it is |
 |---|---|---|
+| `MODELS_DIR` | `DATA_DIR/models` | Where the search models are kept |
 | `DATA_DIR` | `data` | The library: database, screenshots, everything |
 | `PORT` | `3000` | |
 | `HOST` | `127.0.0.1` | The interface listened on. The API has **no login**: `0.0.0.0` lets anyone on your network read and change the library |

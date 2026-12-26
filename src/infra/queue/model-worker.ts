@@ -13,7 +13,12 @@ export interface ModelWorkerOptions {
   readonly db: Database;
   /** The producers that need a model; empty while the models cannot be loaded. */
   readonly producers: Effect.Effect<readonly EnrichmentProducer<unknown>[]>;
+  /** How far a pass over many captures is; null when it is over. Not called for a few captures, which are soon done. */
+  readonly onBacklog?: (backlog: { readonly done: number; readonly total: number } | null) => void;
 }
+
+/** From how many captures a pass is long enough to be told about. */
+export const BACKLOG_WORTH_TELLING = 8;
 
 const keyOf = (id: string, p: EnrichmentProducer<unknown>) => `${id} ${p.kind} ${p.producer} ${p.producerVersion}`;
 
@@ -79,20 +84,30 @@ export const makeModelWorker = (options: ModelWorkerOptions): Effect.Effect<Mode
       const all = yield* producers;
       if (!all.length) return;
       let rows = yield* lacking(all);
+      // counted down from the most there were: a capture saved meanwhile adds to both
+      let total = rows.length;
+      const tell = (left: number) => {
+        if (total >= BACKLOG_WORTH_TELLING) options.onBacklog?.({ done: total - left, total });
+      };
+      tell(rows.length);
       for (let i = 0; i < rows.length; i++) {
         // something was saved meanwhile: list again, so the newest still goes first
         if ((yield* Queue.size(wake)) > 0) {
           yield* Queue.take(wake);
+          const left = rows.length - i;
           rows = yield* lacking(all);
+          total += Math.max(0, rows.length - left);
           i = -1;
           continue;
         }
         const missing = yield* missingFor(rows[i]!, all);
         // with nothing missing this only indexes
         yield* fill(rows[i]!, missing);
+        tell(rows.length - i - 1);
       }
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("Model results could not be filled in", cause)),
+      Effect.ensuring(Effect.sync(() => options.onBacklog?.(null))),
     );
 
     yield* Effect.forkScoped(Effect.forever(Queue.take(wake).pipe(Effect.andThen(pass))));

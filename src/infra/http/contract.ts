@@ -105,4 +105,12 @@ class Sets extends HttpApiGroup.make("sets")
   )
   .middleware(RequestShape) {}
 
-export class Api extends HttpApi.make("design-extractor").add(Captures, Jobs, Sets).prefix("/api") {}
+class Models extends HttpApiGroup.make("models")
+  .add(
+    HttpApiEndpoint.get("modelsStatus", "/models", { success: out }),
+    // asks again for a download that stopped
+    HttpApiEndpoint.post("prepareModels", "/models", { success: out }),
+  )
+  .middleware(RequestShape) {}
+
+export class Api extends HttpApi.make("design-extractor").add(Captures, Jobs, Sets, Models).prefix("/api") {}

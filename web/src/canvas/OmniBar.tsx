@@ -13,7 +13,8 @@ import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui
 import { Kbd } from "@/components/ui/kbd"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { EXAMPLES, clearSearches, filterLabel, forgetSearch, hasFilter, markCorner, recentSearches, rememberSearch, restoreSearches, setMaterial, type Filter, type FilterOption } from "@/lib/omni"
-import type { Facets } from "@/lib/api"
+import { retryModels, type Facets } from "@/lib/api"
+import { ModelRing, ModelRow, useModels } from "@/components/ModelStatus"
 import { fileRefusal } from "@/lib/links"
 import { SWATCHES, exactTerm, type Suggestion } from "@/lib/suggest"
 import { omniList, type JumpItem, type ListRow } from "@/lib/omni-list"
@@ -163,6 +164,7 @@ function Comet() {
 
 export function OmniBar(p: Props) {
   const { text, filter, status } = p
+  const models = useModels()
   const busy = useBusy(status.searching)
   const inputRef = useRef<HTMLInputElement>(null)
   const swapping = useRef(false)
@@ -590,14 +592,16 @@ export function OmniBar(p: Props) {
           <Layers /> {cur ? "Add all" : "Keep"}
         </Button>
       )}
+      {!open && <ModelRing m={models} />}
       {!status.active && !open && <Kbd className="omni-key mt-2">/</Kbd>}
     </div>
   )
 
   return (
-    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 -translate-x-1/2", cur ? "w-[min(680px,calc(100%-32px))]" : open || status.active || hasFilter(filter) || asking ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
+    <div data-ui data-motion={motion} className={cn("absolute bottom-4 left-1/2 z-[11] -translate-x-1/2", cur ? "w-[min(680px,calc(100%-32px))]" : open || status.active || hasFilter(filter) || asking ? "w-[min(560px,calc(100%-32px))]" : "w-[360px]")} style={{ "--omni-list": listWidth ? `${listWidth}px` : "100%" } as CSSProperties}>
       <div ref={frameRef} className="omni-focus" data-busy={busy}>
         <Command label="Search or add" shouldFilter={false} value={sel} onValueChange={setSel} className="h-auto border border-input shadow-[0_8px_24px_rgba(0,0,0,0.4)]" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()} onKeyDown={swapArrows}>
+          {open && <ModelRow m={models} onRetry={() => void retryModels()} />}
           {p.queue?.(open, p.onJump)}
           {list}
           {!open && <Notes p={p} />}

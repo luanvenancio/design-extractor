@@ -2,7 +2,8 @@ import { mkdirSync } from "fs";
 import path from "path";
 import * as BunServices from "@effect/platform-bun/BunServices";
 import { Cause, Context, Effect, Layer, ManagedRuntime } from "effect";
-import type { Env } from "@config/env";
+import { modelsDirOf, type Env } from "@config/env";
+import type { ModelsStatus } from "@core/domain/models-status";
 import type { IHarvester } from "@core/domain/ports";
 import type { PageLink } from "@core/domain/types";
 import type { AiError } from "@core/errors/domain";
@@ -13,6 +14,8 @@ import { MIN_VISUAL_SCORE, Search, makeSearch } from "@app/usecases/search-libra
 import { makeSubprocessHarvester } from "@infra/external/subprocess-harvester";
 import { Models, makeModels, type ModelBackend } from "@infra/external/models";
 import { observability as defaultObservability } from "@infra/observability/observability";
+import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
+import { makeModelFiles, type ModelFiles } from "@infra/external/model-files";
 import { makeModelWorker } from "@infra/queue/model-worker";
 import { CaptureQueueService, makeCaptureQueue, type CaptureQueue, type JobEvent } from "@infra/queue/in-process-queue";
 import {
@@ -47,8 +50,12 @@ export interface Library {
   readonly derivedDir: string;
   /** A search as vectors, for the sections; either is null without its model. */
   readonly queryVectors: (q: string) => Effect.Effect<QueryVectors>;
-  /** Loads the models ahead of the first search, when there is anything to search. */
-  readonly warmModels: Effect.Effect<void>;
+  /**
+   * Gets the search models if they are not here, carrying on from where a download stopped, and loads them
+   * ahead of the first search when there is anything to search. Nothing else waits for it.
+   */
+  readonly prepareModels: Effect.Effect<void>;
+  readonly modelsStatus: () => ModelsStatus;
   /** The menu links of a page, from a visit of its own outside the queue. Interrupting it cancels the visit. */
   readonly findLinks: (url: string) => Effect.Effect<PageLink[], HarvestError>;
   /** Where logs, spans and metrics go; provide it to whatever runs outside the runtime. */
@@ -59,7 +66,11 @@ export interface Library {
 /** A vector for the callers that can do without: null when the model cannot give one. */
 const orNothing = (vector: Effect.Effect<number[], AiError>) =>
   vector.pipe(
-    Effect.tapCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("The model gave no vector", cause))),
+    Effect.tapCause((cause) => {
+      // models that are still on their way are no news: the app shows how far they are
+      const expected = Cause.hasInterruptsOnly(cause) || cause.reasons.some((r) => Cause.isFailReason(r) && r.error._tag === "ModelUnavailable");
+      return expected ? Effect.void : Effect.logWarning("The model gave no vector", cause);
+    }),
     Effect.orElseSucceed(() => null),
   );
 
@@ -74,9 +85,11 @@ export const createLibrary = (
   options: {
     readonly onJobEvent: (event: JobEvent) => void;
     readonly onProgress?: (jobId: string, progress: CaptureProgress) => void;
+    readonly onModels?: (status: ModelsStatus) => void;
     readonly observability?: Layer.Layer<never>;
-    /** For tests; by default the models on this machine. */
+    /** For tests; by default the models on this machine, and the files they need. */
     readonly loadModels?: () => Promise<ModelBackend>;
+    readonly modelFiles?: ModelFiles;
   },
 ): Library => {
   const observability = options.observability ?? defaultObservability({ level: env.LOG_LEVEL });
@@ -96,7 +109,18 @@ export const createLibrary = (
       (db) => Effect.sync(() => db.close()),
     ),
   );
-  const modelsLayer = Layer.effect(Models, makeModels(options.loadModels ? { load: options.loadModels } : {}));
+  const modelsDir = modelsDirOf(env);
+  let backlog: { readonly done: number; readonly total: number } | null = null;
+  let wakeWorker: Effect.Effect<void> = Effect.void;
+  const modelFiles = options.modelFiles ?? (options.loadModels ? undefined : makeModelFiles(modelsDir));
+  const modelsLayer = Layer.effect(
+    Models,
+    makeModels({
+      load: options.loadModels ?? (() => TransformersAIAdapter.init(modelsDir)),
+      ...(modelFiles ? { files: modelFiles } : {}),
+      onStatus: () => options.onModels?.(modelsStatus()),
+    }),
+  );
   // the browser runs in a Node child process, started on the first capture
   const harvesterLayer = Layer.effect(Harvester, makeSubprocessHarvester({ workDir })).pipe(Layer.provide(BunServices.layer));
 
@@ -129,7 +153,16 @@ export const createLibrary = (
         ...quickProducers,
         ...(ready ? [textEmbeddingProducer(blobs, models), visualEmbeddingProducer(blobs, models), sectionsProducer(blobs, models)] : []),
       ]);
-      const worker = yield* makeModelWorker({ db, producers: workerProducers });
+      const worker = yield* makeModelWorker({
+        db,
+        producers: workerProducers,
+        onBacklog: (now) => {
+          const told = backlog !== now;
+          backlog = now;
+          if (told && models.status().at === "ready") options.onModels?.(modelsStatus());
+        },
+      });
+      wakeWorker = worker.wake;
       const captureSite = makeCaptureSite({
         db,
         captures: createCaptureRepository(db, blobs),
@@ -182,11 +215,21 @@ export const createLibrary = (
       return { db: yield* Database, queue: yield* CaptureQueueService, search: yield* Search, harvester: yield* Harvester, models: yield* Models };
     }),
   );
-  const warmModels = Effect.suspend(() =>
-    services.db.query("SELECT 1 FROM captures LIMIT 1").get()
+  function modelsStatus(): ModelsStatus {
+    const now = models.status();
+    return now.at === "ready" && backlog ? { at: "reading", ...backlog } : now;
+  }
+  const warm = Effect.suspend(() =>
+    models.status().at === "ready" && services.db.query("SELECT 1 FROM captures LIMIT 1").get()
       ? Effect.asVoid(Effect.all([orNothing(models.embedText("warm")), orNothing(models.embedForImages("warm"))]))
       : Effect.void,
-  ).pipe(Effect.provide(observability));
+  );
+  // what was saved without the models is gone through as soon as they are here
+  const prepareModels = models.prepare.pipe(
+    Effect.andThen(Effect.suspend(() => wakeWorker)),
+    Effect.andThen(warm),
+    Effect.provide(observability),
+  );
 
   return {
     ...services,
@@ -195,7 +238,8 @@ export const createLibrary = (
     derivedDir,
     queryVectors: (q) =>
       Effect.all({ picture: orNothing(models.embedForImages(q)), words: orNothing(models.embedText(q)) }, { concurrency: 2 }).pipe(Effect.provide(observability)),
-    warmModels,
+    prepareModels,
+    modelsStatus,
     findLinks: (url) => harvester.links(url),
     observability,
     shutdown: () => runtime.dispose().finally(unlock),

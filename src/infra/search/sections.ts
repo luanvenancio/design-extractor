@@ -35,7 +35,8 @@ export const cropSection = async (source: string | Buffer, section: { top: numbe
 export const sectionsProducer = (blobs: BlobStore, models: IModels): EnrichmentProducer<SectionsPayload> => ({
   kind: "sections",
   producer: "dom-blocks",
-  producerVersion: "v1",
+  // v2: vectors from the compressed models
+  producerVersion: "v2",
   compute: (capture) =>
     Effect.gen(function* () {
       const fail = (cause: unknown) => new EnrichmentFailed({ kind: "sections", cause });
@@ -91,7 +92,7 @@ const allSections = (db: Database) => {
     .query(
       `SELECT c.id, c.url, e.payload_json,
               (SELECT payload_json FROM enrichments s WHERE s.capture_id = c.id AND s.kind = 'signals' ORDER BY s.created_at DESC LIMIT 1) AS signals
-       FROM captures c JOIN enrichments e ON e.capture_id = c.id AND e.kind = 'sections'
+       FROM captures c JOIN enrichments e ON e.rowid = (SELECT rowid FROM enrichments WHERE capture_id = c.id AND kind = 'sections' ORDER BY created_at DESC, rowid DESC LIMIT 1)
        WHERE c.status != 'blocked'
          AND NOT EXISTS (SELECT 1 FROM captures n WHERE n.url = c.url AND (n.captured_at > c.captured_at OR (n.captured_at = c.captured_at AND n.rowid > c.rowid)))`,
     )

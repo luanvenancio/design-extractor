@@ -336,6 +336,14 @@ const jobHandlers = (library: Library) =>
       ),
   );
 
+const modelHandlers = (library: Library) =>
+  HttpApiBuilder.group(Api, "models", (handlers) =>
+    handlers
+      .handle("modelsStatus", () => Effect.sync(() => json(library.modelsStatus())))
+      // answered at once: how the download goes is told over the socket
+      .handle("prepareModels", () => Effect.forkDetach(library.prepareModels).pipe(Effect.andThen(Effect.sync(() => json(library.modelsStatus(), 202))))),
+  );
+
 const badName = () => problem(`A set's name is 1 to ${MAX_SET_NAME} characters`, 400);
 const setNotFound = () => problem("Set not found", 404);
 const setName = (raw: string) => {
@@ -420,7 +428,7 @@ const reporting = HttpRouter.middleware(
 
 export const createApiHandler = (library: Library): { handler: (req: Request) => Promise<Response>; dispose: () => Promise<void> } => {
   const api = HttpApiBuilder.layer(Api).pipe(
-    Layer.provide([captureHandlers(library), jobHandlers(library), setHandlers(library)]),
+    Layer.provide([captureHandlers(library), jobHandlers(library), setHandlers(library), modelHandlers(library)]),
     Layer.provide(requestShape),
     Layer.provide(HttpServer.layerServices),
   );

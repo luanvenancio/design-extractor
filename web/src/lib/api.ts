@@ -293,6 +293,35 @@ const remember = (msg: ProgressMsg) => {
   sinks.get(msg.jobId)?.(msg)
 }
 
+// ---------- the search models ----------
+
+/** Where they are. Keep in step with ModelsStatus in src/core/domain/models-status.ts. Downloads are in bytes. */
+export type ModelsStatus = { at: "getting" | "stopped" | "reading"; done: number; total: number } | { at: "ready" }
+
+let models: ModelsStatus | null = null
+const modelSinks = new Set<(m: ModelsStatus) => void>()
+const tellModels = (m: ModelsStatus) => {
+  models = m
+  modelSinks.forEach((sink) => sink(m))
+}
+
+/** Hears where the search models are: what is known now, then every change. */
+export function watchModels(sink: (m: ModelsStatus) => void): () => void {
+  modelSinks.add(sink)
+  if (models) sink(models)
+  return () => void modelSinks.delete(sink)
+}
+
+const askModels = (method: "GET" | "POST") =>
+  fetch("/api/models", { method })
+    .then((r) => (r.ok ? (r.json() as Promise<ModelsStatus>) : null))
+    .then((m) => m && tellModels(m))
+    // the socket reconnects by itself and asks again
+    .catch(() => {})
+
+/** Asks for a download that stopped to carry on. */
+export const retryModels = () => askModels("POST")
+
 /**
  * Everything on the canvas, newest first, and the captures still being made. The list is
  * refetched when a job finishes: it is small (no pixels), and the server is the one truth.
@@ -347,7 +376,8 @@ export function useLibrary() {
     const connect = () => {
       socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`)
       socket.onmessage = (m) => {
-        const msg = JSON.parse(m.data as string) as JobMsg | ProgressMsg
+        const msg = JSON.parse(m.data as string) as JobMsg | ProgressMsg | ({ type: "models" } & ModelsStatus)
+        if (msg.type === "models") return tellModels(msg)
         if (msg.type === "frame" || msg.type === "progress") return remember(msg)
         if (msg.type !== "job") return
         // a cancelled job leaves nothing: its card goes at once
@@ -362,6 +392,7 @@ export function useLibrary() {
       socket.onopen = () => {
         setConnected(true)
         void syncJobs()
+        void askModels("GET")
       }
       socket.onclose = () => {
         if (alive) setConnected(false)

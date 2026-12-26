@@ -89,6 +89,7 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
       onInterrupted: () => Effect.void,
           }).pipe(Scope.provide(Scope.makeUnsafe())),
   );
+  const prepared: string[] = [];
   const library: Library = {
     db,
     blobs,
@@ -96,7 +97,8 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
     queue,
     search: makeSearch({ db, failures, embed: () => Effect.succeed(null), minVectorScore: 0.3 }),
     derivedDir,
-    warmModels: Effect.void,
+    prepareModels: Effect.sync(() => void prepared.push("asked")),
+    modelsStatus: () => ({ at: "stopped", done: 5, total: 10 }),
     queryVectors: () => Effect.succeed({ picture: null, words: null }),
     findLinks,
     observability: recordLogs().layer,
@@ -123,7 +125,7 @@ const build = async (findLinks: Library["findLinks"] = () => Effect.die("no brow
       status: "complete",
       degradedReasons: [],
     }));
-  return { api: client(library), library, events, derivedDir, capture };
+  return { api: client(library), library, events, derivedDir, capture, prepared };
 };
 
 describe("api", () => {
@@ -149,6 +151,14 @@ describe("api", () => {
       scale: 2,
     });
     expect(body.data[0]).toMatchObject({ id: "fail-1", reason: "The address could not be found." });
+  });
+
+  it("says where the search models are, and asks for them again", async () => {
+    expect(await (await get("/models")).json()).toEqual({ at: "stopped", done: 5, total: 10 });
+    const again = await ctx.api.request("/models", { method: "POST" });
+    expect(again.status).toBe(202);
+    await Bun.sleep(5);
+    expect(ctx.prepared).toEqual(["asked"]);
   });
 
   it("returns one capture in full: reasons in words, palette with positions, signals", async () => {

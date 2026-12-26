@@ -6,6 +6,8 @@
 import path from "path";
 import { Effect } from "effect";
 import { MIN_VISUAL_SCORE, makeSearch } from "@app/usecases/search-library.usecase";
+import { loadEnv, modelsDirOf } from "@config/env";
+import { makeModelFiles } from "@infra/external/model-files";
 import { TransformersAIAdapter } from "@infra/external/ai-transformers.adapter";
 import { openDatabase } from "@infra/sqlite/db";
 import { createFailureRepository } from "@infra/sqlite/failure-repository";
@@ -15,7 +17,9 @@ if (!dir) throw new Error("usage: bun eval/real.ts <library folder> [queries.jso
 
 const queries = (await Bun.file(file).json()) as { q: string; expect: string[] }[];
 const db = openDatabase(path.join(dir, "library.db"));
-const models = await TransformersAIAdapter.init();
+const modelsDir = modelsDirOf({ ...loadEnv(), DATA_DIR: dir });
+await makeModelFiles(modelsDir).get(() => {});
+const models = await TransformersAIAdapter.init(modelsDir);
 const vector = (run: () => Promise<number[]>) => Effect.promise(run);
 const { search } = makeSearch({
   db,

@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import type { DatabaseError } from "@core/errors/domain";
 import { query } from "@infra/sqlite/query";
+import { VISUAL_EMBEDDING_PRODUCER } from "@infra/search/producers";
 import type { Database } from "bun:sqlite";
 import type { CaptureStatus, ColorPalettePayload, SignalsPayload } from "@core/domain/capture";
 import { judge, readingOf, type VersionFacts, type Verdict } from "@core/logic/considerable-change";
@@ -18,7 +19,10 @@ const latestPayload = <T>(db: Database, id: string, kind: string): T | null => {
 const factsOf = (db: Database, row: Row): VersionFacts => {
   const signals = latestPayload<SignalsPayload>(db, row.id, "signals");
   const palette = latestPayload<ColorPalettePayload>(db, row.id, "color_palette");
-  const embedding = latestPayload<{ vector: number[] }>(db, row.id, "visual_embedding");
+  // vectors of different models are not comparable: one from an earlier model says nothing here
+  const embedding = db
+    .query(`SELECT payload_json FROM enrichments WHERE capture_id = ? AND kind = 'visual_embedding' AND producer = ? AND producer_version = ?`)
+    .get(row.id, VISUAL_EMBEDDING_PRODUCER.producer, VISUAL_EMBEDDING_PRODUCER.version) as { payload_json: string } | null;
   return {
     contentHash: row.content_hash,
     status: row.status,
@@ -29,7 +33,7 @@ const factsOf = (db: Database, row: Row): VersionFacts => {
     pageHeight: signals?.pageHeight ?? null,
     contentWidth: signals?.mainContentWidth ?? null,
     palette: palette?.colors ?? [],
-    embedding: embedding?.vector ?? null,
+    embedding: embedding ? (JSON.parse(embedding.payload_json) as { vector: number[] }).vector : null,
   };
 };
 
