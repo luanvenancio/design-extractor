@@ -25,12 +25,12 @@ export function soften(el: HTMLElement) {
 
 /** The full page arrives over the canvas, scaling up from the side the panel is on. */
 export function arrive(reader: HTMLElement) {
-  reader.style.transformOrigin = "100% 50%"
+  // it comes out from under the panel, whose left side it is
   return reader.animate(
     [
-      { opacity: 0, transform: "scale(0.975)" },
+      { opacity: 0, transform: "translateX(28px)" },
       { opacity: 1, transform: "none" },
     ],
-    { duration: 140, easing: EASE }
+    { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
   )
 }

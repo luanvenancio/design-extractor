@@ -23,7 +23,7 @@
 //
 // What stays in DOM, above this canvas: cards that are being captured, failed cards, added
 // images and videos, group labels and match scores. The Surface keeps the two in step.
-import { Container, ImageSource, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
+import { Container, ImageSource, Rectangle, Sprite, Texture, TextureSource, autoDetectRenderer, generateTextureBatchBitGl, getMaxTexturesPerBatch, type Renderer, type WebGLRenderer } from "pixi.js"
 import { toast } from "sonner"
 
 const FADE_MS = 140
@@ -40,6 +40,10 @@ const TEXT_BURST_MS = 1.5
 const CARD_W = 240
 const META_H = 46 // the title and address block under the picture, in card pixels
 const CORNER = 8 / CARD_W // the card's 8 px radius, as a share of its width
+/** Moves a picture's texture coordinates clear of everyone else's, which is how the shader knows one. */
+const PICTURE_UV = 2
+/** How light the line inside a picture's edge is: it keeps near-black pages from losing their edge. */
+const HAIRLINE = 0.12
 /** How small a card gets while it is pressed. */
 const PRESS_SCALE = 0.99
 const FONT = `"Geist Variable", sans-serif`
@@ -58,13 +62,35 @@ const SOFTWARE = { willReadFrequently: true } as const
 // would by itself (a negative level-of-detail bias) keeps the smoothness and gives the
 // sharpness back. PixiJS has no setting for it, so the one line of its sprite shader that
 // samples the texture is rewritten before the renderer is made.
+//
+// The same place cuts a picture's rounded corners and draws the line inside its edge. Both are
+// worked out from the size the card has on screen at that moment, so the corner is smooth and the
+// line is one whole pixel at every zoom. Part of the picture itself, they were scaled with it: soft
+// when it was drawn smaller, thick and rough when larger.
 const LOD_BIAS = -0.7
 let sharpened = false
 function sharpenSampling() {
   if (sharpened) return
   sharpened = true
   const bit = generateTextureBatchBitGl(getMaxTexturesPerBatch()) as { fragment?: { main?: string } }
-  if (bit.fragment?.main) bit.fragment.main = bit.fragment.main.replace(/texture\((uTextures\[\d+\]), vUV\)/g, `texture($1, vUV, ${LOD_BIAS.toFixed(2)})`)
+  if (!bit.fragment?.main) return
+  const line = Math.max(1, Math.round((window.devicePixelRatio || 1) * 0.75)).toFixed(1)
+  // PixiJS moves the version line to the top of the program; without it there is no fwidth
+  bit.fragment.main = `
+    #version 300 es
+    float isPicture = step(1.5, vUV.x);
+    vec2 uv = vec2(vUV.x - ${PICTURE_UV.toFixed(1)} * isPicture, vUV.y);
+    vec2 size = 1.0 / max(fwidth(vUV), vec2(1e-6));
+    ${bit.fragment.main.replace(/texture\((uTextures\[\d+\]), vUV\)/g, `texture($1, uv, ${LOD_BIAS.toFixed(2)})`)}
+    if (isPicture > 0.5) {
+      float radius = size.x * ${CORNER.toFixed(6)};
+      vec2 q = abs(uv - 0.5) * size - size * 0.5 + radius;
+      float edge = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+      float inside = clamp(0.5 - edge, 0.0, 1.0);
+      float border = inside - clamp(0.5 - ${line} - edge, 0.0, 1.0);
+      outColor = mix(outColor, vec4(1.0), border * ${HAIRLINE} * smoothstep(20.0, 80.0, size.x)) * inside;
+    }
+  `
 }
 
 type Layer = { sprite: Sprite; size: number; bytes: number; from: number }
@@ -76,6 +102,8 @@ type Card = {
   x: number
   y: number
   k: number
+  /** it has arrived where it belongs, so it may sit on whole pixels */
+  rest: boolean
   w: number
   ratio: number
   base: string
@@ -146,6 +174,8 @@ export class GpuPictures {
   private dirty = true
   private dead = false
   private textAlpha = -1
+  private snap = false
+  private z = 1
   private still = matchMedia("(prefers-reduced-motion: reduce)").matches
   private viewport: HTMLElement
   private wake: () => void
@@ -219,6 +249,7 @@ export class GpuPictures {
   resize(w: number, h: number) {
     if (!this.renderer || w < 1 || h < 1) return
     this.renderer.resize(w, h, window.devicePixelRatio || 1)
+    for (const c of this.cards.values()) this.transform(c)
     this.dirty = true
   }
 
@@ -228,7 +259,7 @@ export class GpuPictures {
     if (this.cards.has(id)) return
     const box = new Container()
     this.cardLayer.addChild(box)
-    this.cards.set(id, { box, x: 0, y: 0, k: 1, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
+    this.cards.set(id, { box, x: 0, y: 0, k: 1, rest: false, w: 0, ratio: info.ratio, base: info.base, sizes: info.sizes, bottom: null, detail: null, next: null, stale: [], want: 0, loads: new Map(), title: info.title, sub: info.sub, flag: info.flag, badge: info.badge, badgeSprite: null, fitted: null, tbox: null, text: null, textNext: null, textWant: 0, textQueued: false })
     this.dirty = true
   }
 
@@ -286,11 +317,12 @@ export class GpuPictures {
     this.dirty = true
   }
 
-  place(id: string, x: number, y: number, w: number) {
+  place(id: string, x: number, y: number, w: number, rest: boolean) {
     const c = this.cards.get(id)
     if (!c) return
     c.x = x
     c.y = y
+    c.rest = rest
     if (c.w !== w) {
       c.w = w
       for (const l of [c.bottom, c.detail, c.next]) l?.sprite.setSize(w, w * c.ratio)
@@ -300,9 +332,15 @@ export class GpuPictures {
     this.dirty = true
   }
 
-  camera(x: number, y: number, z: number) {
+  /** With `snap`, cards at rest are drawn from whole pixel to whole pixel (x and y have to be whole too). */
+  camera(x: number, y: number, z: number, snap: boolean) {
     this.world.position.set(x, y)
     this.world.scale.set(z)
+    if (snap !== this.snap || (snap && z !== this.z)) {
+      this.snap = snap
+      this.z = z
+      for (const c of this.cards.values()) this.transform(c)
+    }
     // text is unreadable below about half size: it fades out there instead of popping
     const a = smooth(0.4, 0.5, z)
     if (a !== this.textAlpha) {
@@ -369,7 +407,7 @@ export class GpuPictures {
     const key = this.nextKey++
     c.loads.set(size, key)
     this.requests.set(key, { id, size })
-    this.worker.postMessage({ type: "load", key, url: `${c.base}?w=${size}`, radius: CORNER, edge: 1 / CARD_W })
+    this.worker.postMessage({ type: "load", key, url: `${c.base}?w=${size}` })
   }
 
   private cancel(key: number) {
@@ -427,13 +465,14 @@ export class GpuPictures {
 
   private sourceOptions = { autoGenerateMipmaps: true, scaleMode: "linear", mipmapFilter: "linear", alphaMode: "premultiplied-alpha" } as const
 
-  private layer(source: TextureSource, size: number, pixels: number, now: number): Layer {
+  private layer(source: TextureSource, size: number, pixels: number, now: number, picture = false): Layer {
     const bytes = Math.round(pixels * 4 * 1.34)
     this.textureBytes += bytes
-    return { sprite: new Sprite(new Texture({ source })), size, bytes, from: now }
+    const { width, height } = source
+    return { sprite: new Sprite(new Texture(picture ? { source, frame: new Rectangle(PICTURE_UV * width, 0, width, height) } : { source })), size, bytes, from: now }
   }
 
-  /** A whole bitmap, uploaded in one go. For small pictures and for text. */
+  /** A whole bitmap, uploaded in one go. For text. */
   private layerFrom(bitmap: ImageBitmap, size: number, now: number) {
     // Smaller copies of itself (mipmaps), blended: drawn at any size below its own it stays
     // smooth, which is what makes zooming out a continuous change and not a swap.
@@ -487,7 +526,7 @@ export class GpuPictures {
       }
       this.arrived.shift()
       c.loads.delete(a.size)
-      const layer = this.layer(source, a.size, a.width * a.height, now)
+      const layer = this.layer(source, a.size, a.width * a.height, now, true)
       layer.sprite.setSize(c.w, c.w * c.ratio)
       if (isBottom) {
         c.bottom = layer
@@ -515,10 +554,16 @@ export class GpuPictures {
         c.box.addChild(layer.sprite)
       }
       layer.sprite.alpha = layer.from ? 0 : 1
+      this.under(c)
       if (layer.from) this.fading.add(a.id)
       else this.settle(a.id, c)
       this.dirty = true
     }
+  }
+
+  // Two smooth corners on top of each other are a rough one.
+  private under(c: Card) {
+    if (c.bottom) c.bottom.sprite.visible = !(c.detail && c.detail.from === 0)
   }
 
   // A card has stopped changing: promote what faded in, let go of what it covered.
@@ -539,6 +584,7 @@ export class GpuPictures {
       c.text = c.textNext
       c.textNext = null
     }
+    this.under(c)
     this.dirty = true
     this.onSettled?.(id)
   }
@@ -792,6 +838,22 @@ export class GpuPictures {
 
   // shrinks toward the middle of the picture
   private transform(c: Card) {
+    if (this.snap && c.rest && c.k === 1 && c.w) {
+      const px = this.z * (window.devicePixelRatio || 1)
+      const on = (v: number) => Math.round(v * px) / px
+      const h = c.w * c.ratio
+      const x = on(c.x)
+      const y = on(c.y)
+      const bottom = on(c.y + h)
+      c.box.position.set(x, y)
+      c.box.scale.set((on(c.x + c.w) - x) / c.w, (bottom - y) / h)
+      if (c.tbox) {
+        c.tbox.position.set(x, bottom - h)
+        c.tbox.scale.set(1)
+        c.tbox.alpha = c.box.alpha
+      }
+      return
+    }
     const x = c.x + (c.w * (1 - c.k)) / 2
     const y = c.y + (c.w * c.ratio * (1 - c.k)) / 2
     for (const box of [c.box, c.tbox]) {

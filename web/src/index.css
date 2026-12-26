@@ -141,6 +141,12 @@
     --invert-foreground: #1b1b1b;
 }
 
+/* The full page is focused by the app, so its keys work: a frame around the whole view would point at nothing. */
+[data-reader] [data-shot-scroller]:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

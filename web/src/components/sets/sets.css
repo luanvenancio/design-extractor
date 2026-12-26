@@ -1,9 +1,10 @@
-/* What is drawn over cards (which the GPU draws). The rings keep their size on screen at any zoom:
-   --z is handed to them by the engine. */
+/* What is drawn over cards (which the GPU draws), in screen pixels: the canvas places it, exactly on
+   the picture, every frame. */
 .set-mark { position: absolute; left: 0; top: 0; pointer-events: none; border-radius: 8px; }
-.set-mark.ring { box-shadow: 0 0 0 calc(2px / min(1, var(--z, 1))) var(--ring); }
+/* one line that starts a pixel inside the picture, as the selection does: two that meet at its edge leave a seam */
+.set-mark.ring::after { content: ""; position: absolute; inset: calc(1px / var(--dpr, 1)); border-radius: calc(var(--r, 8px) - 1px / var(--dpr, 1)); box-shadow: 0 0 0 calc(var(--line-selected) + 1px / var(--dpr, 1)) var(--ring); }
 .set-mark.dim { background: rgba(27, 27, 27, 0.76); }
-.set-mark > i { position: absolute; right: 8px; top: 8px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ring); color: #111; font: 700 13px/1 sans-serif; font-style: normal; transform: scale(clamp(1, calc(0.8 / var(--z, 1)), 5)); transform-origin: 100% 0; }
+.set-mark > i { position: absolute; right: calc(8px * var(--z, 1)); top: calc(8px * var(--z, 1)); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ring); color: #111; font: 700 13px/1 sans-serif; font-style: normal; transform: scale(clamp(var(--z, 1), 0.8, calc(5 * var(--z, 1)))); transform-origin: 100% 0; }
 .set-empty { display: grid; place-items: center; height: 160px; border: 1px dashed var(--input); border-radius: 8px; font-size: 12px; color: var(--muted-foreground); text-align: center; padding: 16px; }
 /* beside an open group's title; it grows with the title, so both stay readable zoomed out */
 .set-title-actions { display: inline-flex; align-items: center; align-self: center; gap: 6px; margin-left: auto; padding-left: 12px; pointer-events: auto; }
@@ -13,7 +14,9 @@
 /* Add, added and remove on a card. The frame is in screen pixels, placed by the canvas every frame. */
 .card-add { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none; container-type: inline-size; }
 /* out to the picture's edge: a gap, even of a pixel, reads as a white border on a light page */
-.ca-shade { position: absolute; inset: 0; translate: 0 calc(-1 * var(--lift, 0px)); border-radius: inherit; background: linear-gradient(to top, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.32) 20px, rgba(0, 0, 0, 0.12) 40px, transparent 60px); animation: ca-fade 160ms ease-out; }
+/* the button may be lifted clear of the search bar; the shade then reaches up to it from the card's foot,
+   since a shade that moved with it ended in the middle of the picture */
+.ca-shade { position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(to top, rgba(0, 0, 0, 0.55) var(--lift, 0px), rgba(0, 0, 0, 0.32) calc(var(--lift, 0px) + 20px), rgba(0, 0, 0, 0.12) calc(var(--lift, 0px) + 40px), transparent calc(var(--lift, 0px) + 60px)); animation: ca-fade 160ms ease-out; }
 .ca-row { position: absolute; inset: auto 8px calc(8px + var(--lift, 0px)) 8px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 /* each control grows from the corner it sits in: in fast, out faster */
 .ca-row button { animation: ca-rise 180ms cubic-bezier(0.23, 1, 0.32, 1) backwards; transform-origin: 100% 100%; }

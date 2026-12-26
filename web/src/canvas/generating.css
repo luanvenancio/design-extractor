@@ -11,7 +11,6 @@
   overflow: hidden;
   border-radius: 8px;
   background: var(--card);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
 }
 
 .g-shot.failed {
@@ -179,6 +178,30 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* the step being done: one light, left to right, then a rest */
+.g-cap.working {
+  width: fit-content;
+  max-width: 100%;
+  color: transparent;
+  background: linear-gradient(100deg, #8c8c8c 40%, #fff 50%, #8c8c8c 60%) 100% 0 / 300% 100%;
+  background-clip: text;
+  animation: g-light 1.8s linear infinite;
+}
+
+@keyframes g-light {
+  to {
+    background-position: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .g-cap.working {
+    animation: none;
+    color: #a6a6a6;
+    background: none;
+  }
 }
 
 .g-frame {

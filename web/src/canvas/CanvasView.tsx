@@ -16,12 +16,12 @@ import { SetPicker, type At } from "@/components/sets/SetPicker"
 import { SetsMenu } from "@/components/sets/SetsMenu"
 import { TitleActions } from "@/components/sets/TitleActions"
 import "@/components/sets/sets.css"
-import { CaptureCard, FailedCard, GeneratingCard, captureRatio, sectionRatio } from "@/components/cards"
+import { CARD_MAX_RATIO, CaptureCard, FailedCard, GeneratingCard, captureRatio, sectionRatio } from "@/components/cards"
 import { CapturePanel } from "@/components/CapturePanel"
 import { ImportStatus } from "@/components/ImportStatus"
 import { versionDate } from "@/components/VersionHistory"
 import { Button } from "@/components/ui/button"
-import { Kbd } from "@/components/ui/kbd"
+import { Shortcuts } from "@/components/Shortcuts"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fetchCapturesById, fetchFacets, fetchSimilar, hostOf, imageBase, removeFailure, retryFailure, searchLibrary, searchSections, startCaptures, titleOf, type Capture, type Facets, type Failure, type Item, type Job, type SectionHit } from "@/lib/api"
 import { fileRefusal } from "@/lib/links"
@@ -53,22 +53,6 @@ type Live = {
 const jobNodeId = (jobId: string) => `job:${jobId}`
 /** An open set with no card yet still has a place on the canvas. */
 const isEmptySet = (id: string) => id.startsWith("empty:")
-
-const SHORTCUTS: [string[], string][] = [
-  [["Ctrl", "V"], "Add a link where the pointer is"],
-  [["Drop"], "Add links by dropping them"],
-  [["/"], "Search or add (also Ctrl K)"],
-  [["Ctrl", "scroll"], "Zoom"],
-  [["+", "-"], "Zoom in and out"],
-  [["F"], "Fit everything"],
-  [["Click"], "Open a capture's details"],
-  [["Double-click"], "Fly to a capture"],
-  [["Space"], "Full page, in the details"],
-  [["←", "→"], "Step through captures"],
-  [["S"], "Add to a set"],
-  [["Shift", "click"], "Select several (or drag a rectangle)"],
-  [["Esc"], "Go back one level, or clear the search"],
-]
 
 const NO_JOBS: Job[] = []
 
@@ -339,7 +323,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
     if (resultIds.length) groups.unshift({ key: "results", label: split ? active.name : results ? (results.label ?? queryLabel(results.q, results.filter)) : opened!.name, ids: resultIds })
     else if (emptyId) groups.unshift({ key: "results", label: opened!.name, ids: [emptyId], total: 0 })
     if (matchIds.length) groups.unshift({ key: "matches", label: `Not in the set${results!.q ? `, matching “${results!.q}”` : results!.filter.type || results!.filter.status ? `: ${queryLabel("", results!.filter)}` : ""}. Click to add`, ids: matchIds })
-    return computeLayout(groups, (id) => (isEmptySet(id) ? 160 : heightOf(byId.get(id))), sticky.current)
+    return computeLayout(groups, (id) => (isEmptySet(id) ? 160 : heightOf(byId.get(id))), sticky.current, (id) => {
+      // a page being captured is nearly always taller than its card can show
+      const n = byId.get(id)
+      return n?.kind === "job" && !overs.current.has(n.job.id) ? CARD_W * CARD_MAX_RATIO + META_H : heightOf(n)
+    })
   }
   const layout = buildLayout()
   layoutRef.current = layout
@@ -782,29 +770,20 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
   follow.current = () => {
     const e = engine.current
     if (!e) return
-    const { x, y, z } = e.cam
-    const px = (v: number) => Math.round(v * devicePixelRatio) / devicePixelRatio
+    const foot = viewportRef.current!.clientHeight - 72
     viewportRef.current!.querySelectorAll<HTMLElement>("[data-follow]").forEach((el) => {
-      const id = el.dataset.follow!
-      const t = e.targetOf(id)
-      const at = e.positionOf(id) ?? t
-      if (!t || !at) return
-      if (!el.classList.contains("card-add")) {
-        el.style.width = `${t.w}px`
-        el.style.height = `${t.h - META_H}px`
-        el.style.transform = `translate(${at.x}px, ${at.y}px)`
-        return
+      const f = e.frameOf(el.dataset.follow!)
+      if (!f) return
+      el.style.width = `${f.w}px`
+      el.style.height = `${f.h}px`
+      el.style.borderRadius = `${f.r}px`
+      el.style.transform = `translate(${f.x}px, ${f.y}px)`
+      if (el.classList.contains("set-mark")) {
+        el.style.setProperty("--z", String(e.view.z))
+        el.style.setProperty("--r", `${f.r}px`)
       }
-      // on the screen, edge to edge with the picture, half a pixel past it so no light edge shows
-      const left = px(x + at.x * z - 0.5)
-      const top = px(y + at.y * z - 0.5)
-      const height = px(y + (at.y + t.h - META_H) * z + 0.5) - top
-      el.style.width = `${px(x + (at.x + t.w) * z + 0.5) - left}px`
-      el.style.height = `${height}px`
-      el.style.borderRadius = `${8 * z}px`
       // a card taller than the view keeps its button on screen, above the bar at the bottom
-      el.style.setProperty("--lift", `${Math.max(0, Math.min(top + height - (viewportRef.current!.clientHeight - 72), height - 44))}px`)
-      el.style.transform = `translate(${left}px, ${top}px)`
+      else el.style.setProperty("--lift", `${Math.max(0, Math.min(f.y + f.h - foot, f.h - 44))}px`)
     })
   }
   useLayoutEffect(() => {
@@ -981,9 +960,11 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
               <div className="set-empty">{opened!.archived ? "No saved pages in this set." : "Nothing here yet. Add pages to this set from the canvas, or paste a link."}</div>
             </div>
           )}
-          <CardMarks marks={marks} />
         </div>
-        <div className="cv-over">{cardBars()}</div>
+        <div className="cv-over">
+          <CardMarks marks={marks} />
+          {cardBars()}
+        </div>
         {lasso && <Lasso box={lasso} />}
         {marked.length > 0 && <SelectionBar count={marked.length} onSets={() => pickFor(urlsOf(marked))} onClear={() => setMarked([])} />}
         {picking && <SetPicker store={store} urls={picking.urls} at={picking.at} covers={(x) => covers(x.urls)} onUsed={setTarget} onClose={() => setPicking(null)} />}
@@ -1077,20 +1058,8 @@ export function CanvasView({ items, jobs: allJobs, connected, loaded, error, onJ
                 ?
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80">
-              <h3 className="mb-2 text-[13px] font-medium">Shortcuts</h3>
-              <ul className="flex flex-col gap-1.5 text-xs">
-                {SHORTCUTS.map(([keys, what]) => (
-                  <li key={what} className="flex items-center gap-2">
-                    <span className="flex shrink-0 gap-1">
-                      {keys.map((k) => (
-                        <Kbd key={k}>{k}</Kbd>
-                      ))}
-                    </span>
-                    <span className="text-muted-foreground">{what}</span>
-                  </li>
-                ))}
-              </ul>
+            <PopoverContent align="end" sideOffset={10} aria-label="Shortcuts" className="w-[640px] max-w-[calc(100vw-24px)] rounded-xl p-5">
+              <Shortcuts />
             </PopoverContent>
           </Popover>
         </div>

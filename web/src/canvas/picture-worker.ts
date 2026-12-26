@@ -1,9 +1,8 @@
 // Fetches and decodes card pictures away from the main thread, so a
-// picture arriving never costs the canvas a frame. The rounded corners are cut and the hairline
-// is drawn here, once, which lets the GPU draw every card as a plain rectangle.
+// picture arriving never costs the canvas a frame. Its rounded corners and the line inside its
+// edge are drawn by the GPU, at the size the card has on screen (see gpu.ts).
 
-/** radius and edge are shares of the picture width: the card corner, and its 1 px hairline */
-type Load = { type: "load"; key: number; url: string; radius: number; edge: number }
+type Load = { type: "load"; key: number; url: string }
 type Cancel = { type: "cancel"; key: number }
 
 // Handing decoded pixels to the GPU costs about 5 ms per million of them (measured), and that
@@ -27,24 +26,13 @@ self.onmessage = async (e: MessageEvent<Load | Cancel>) => {
     if (!res.ok) throw new Error(`The picture answered ${res.status}`)
     const raw = await createImageBitmap(await res.blob())
     if (ac.signal.aborted) return raw.close()
-    const canvas = new OffscreenCanvas(raw.width, raw.height)
-    const ctx = canvas.getContext("2d")!
-    ctx.beginPath()
-    ctx.roundRect(0, 0, raw.width, raw.height, raw.width * m.radius)
-    ctx.clip()
-    ctx.drawImage(raw, 0, 0)
-    // the hairline that keeps near-black and near-white screenshots from losing their edge.
-    // Twice the width, because the outer half falls outside the clip.
-    ctx.lineWidth = 2 * raw.width * m.edge
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
-    ctx.stroke()
     const { width, height } = raw
-    raw.close()
     const strips: ImageBitmap[] = []
-    if (width * height <= STRIP_PIXELS * 1.5) strips.push(canvas.transferToImageBitmap())
+    if (width * height <= STRIP_PIXELS * 1.5) strips.push(raw)
     else {
       const rows = Math.max(16, Math.floor(STRIP_PIXELS / width))
-      for (let y = 0; y < height; y += rows) strips.push(await createImageBitmap(canvas, 0, y, width, Math.min(rows, height - y)))
+      for (let y = 0; y < height; y += rows) strips.push(await createImageBitmap(raw, 0, y, width, Math.min(rows, height - y)))
+      raw.close()
     }
     if (ac.signal.aborted) return strips.forEach((b) => b.close())
     ;(self as unknown as Worker).postMessage({ key: m.key, width, height, strips }, strips)

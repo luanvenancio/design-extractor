@@ -10,7 +10,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import type { SetView } from "@/lib/set-ideas"
 import type { Sets } from "@/lib/sets"
 import { archiveSet, deleteSet } from "./actions"
-import { FLOAT, ROUND_BTN } from "./chrome"
+import { COVER, FLOAT, ROUND_BTN } from "./chrome"
 
 type Props = {
   store: Sets
@@ -35,7 +35,7 @@ export function SetsMenu({ store, auto, current, covers, onPick, onPeek, onNew }
     return (
       <div key={s.id} data-set={s.id} className="relative">
         <button onClick={() => onPick(s.id)} onMouseEnter={() => onPeek(s.id)} onFocus={() => onPeek(s.id)} className={`w-full rounded-md p-1.5 text-left hover:bg-secondary ${current === s.id ? "bg-secondary" : ""}`}>
-          <span className={`grid h-20 grid-cols-4 gap-0.5 overflow-hidden rounded-md bg-card shadow-[0_0_0_1px_rgba(255,255,255,0.07)] ${s.archived ? "opacity-60" : ""}`}>
+          <span className={`${COVER} h-20 grid-cols-4 gap-0.5 ${s.archived ? "opacity-60" : ""}`}>
             {pictures.slice(0, 4).map((src) => (
               <img key={src} src={src} alt="" className="h-20 w-full min-w-0 object-cover object-top" />
             ))}
@@ -129,7 +129,7 @@ export function SetsMenu({ store, auto, current, covers, onPick, onPeek, onNew }
               const pictures = covers(s)
               return (
                 <button key={s.id} data-set={s.id} onClick={() => onPick(s.id)} onMouseEnter={() => onPeek(s.id)} onFocus={() => onPeek(s.id)} className={`flex h-12 w-full shrink-0 items-center gap-3 rounded-md px-1.5 text-left hover:bg-secondary ${current === s.id ? "bg-secondary" : ""}`}>
-                  <span className="grid size-9 shrink-0 grid-cols-2 grid-rows-2 gap-px overflow-hidden rounded bg-card ring-1 ring-foreground/10">
+                  <span className={`${COVER} size-9 shrink-0 grid-cols-2 grid-rows-2 gap-px`}>
                     {pictures.slice(0, 4).map((src) => (
                       <img key={src} src={src} alt="" className="size-full min-h-0 object-cover object-top" />
                     ))}

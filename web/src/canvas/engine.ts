@@ -20,6 +20,7 @@
 //  - zoom eased toward a target and anchored to the pointer
 //  - camera flights that any input cancels
 
+import { CARD_W, META_H } from "./layout"
 import { GpuPictures, type CardInfo } from "./gpu"
 import type { Rect } from "./layout"
 
@@ -33,6 +34,8 @@ type Node = {
   vy: number
   placed: boolean
   asleep: boolean
+  /** a failed card: an element, with the same outlines as the drawn ones */
+  failed: boolean
   pic?: Picture | null
   /** GPU only: the element is not rendered (out of view, or too small to read) */
   hidden?: boolean
@@ -82,6 +85,9 @@ function ring(kind: "selected" | "hover") {
 
 export class Surface {
   cam = { x: 0, y: 0, z: 1 }
+  /** The camera as drawn. Unless it is zooming or flying it moves by whole pixels, and cards at rest
+   * sit on them: an edge between two pixels is drawn over both, which reads as a soft border. */
+  view = { x: 0, y: 0, z: 1, snap: false }
   onCamera: (() => void) | null = null
   onBackgroundDoubleClick: ((sx: number, sy: number) => void) | null = null
   onNodeDoubleClick: ((id: string) => void) | null = null
@@ -152,6 +158,7 @@ export class Surface {
     this.gpu = new GpuPictures(viewport, () => this.wake())
     this.gpu.onSettled = (id) => this.pictureSettled(id)
     viewport.classList.add("gpu")
+    this.lineWidths()
     // under the elements and the controls, over the pictures
     viewport.insertBefore(this.selectedRing, world)
     viewport.insertBefore(this.hoverRing, world)
@@ -201,6 +208,7 @@ export class Surface {
       if (e.button === 1) e.preventDefault()
       this.pressed = e.button === 0 ? this.hit(sx, sy) : null
       if (this.pressed) this.gpu.press(this.pressed, true)
+      this.wake()
     })
     on("pointermove", (e) => {
       const [sx, sy] = local(e)
@@ -298,7 +306,7 @@ export class Surface {
     const prev = this.nodes.get(id)
     if (prev?.el === el) return
     if (prev) this.forget(id)
-    const n: Node = { el, x: 0, y: 0, vx: 0, vy: 0, placed: false, asleep: false }
+    const n: Node = { el, x: 0, y: 0, vx: 0, vy: 0, placed: false, asleep: false, failed: !!el.querySelector(".hatch") }
     this.nodes.set(id, n)
     this.pictureOf(id, n)
     if (n.pic && !n.keep) {
@@ -328,7 +336,9 @@ export class Surface {
     for (const [id, el] of els) this.attach(id, el)
     for (const [id, n] of this.nodes) this.refresh(id, n)
     // found once per React commit: looking for them on every zoom frame cost a tenth of the frame
-    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score, .set-mark"))
+    this.scaled = Array.from(this.world.querySelectorAll<HTMLElement>(".cv-label > div, .card-score"))
+    // a card that is an element draws its own lines, which must not grow with the zoom
+    for (const n of this.nodes.values()) if (!n.pic) this.scaled.push(n.el)
     this.counterScale()
     for (const [id, n] of this.nodes) {
       if (!n.pic) continue
@@ -360,13 +370,16 @@ export class Surface {
     n.placed = true
     n.asleep = false
     this.move(n)
-    this.gpu.place(id, n.x, n.y, t.w)
+    this.gpu.place(id, n.x, n.y, t.w, false)
   }
 
   // An element is only live content here: a layer each made every appearing card cost about
   // 1.5 ms, so they share the world's layer instead.
   private move(n: Node) {
-    n.el.style.transform = `translate(${n.x}px, ${n.y}px)`
+    const px = this.view.z * (window.devicePixelRatio || 1)
+    const on = (v: number) => (this.view.snap && n.asleep ? Math.round(v * px) / px : v)
+    n.el.style.transform = `translate(${on(n.x)}px, ${on(n.y)}px)`
+    if (n.failed) n.el.style.width = `${on(n.x + CARD_W) - on(n.x)}px`
   }
 
   /** The card that is selected. */
@@ -375,23 +388,46 @@ export class Surface {
     this.wake()
   }
 
+  /** Where a card's picture is on screen right now: everything drawn over a card is placed from this. */
+  frameOf(id: string) {
+    const n = this.nodes.get(id)
+    const t = this.targets.get(id)
+    if (!t) return null
+    const { x: cx, y: cy, z, snap } = this.view
+    const at = n?.placed ? n : t
+    const k = this.gpu.has(id) ? this.gpu.scaleOf(id) : 1
+    const h = n?.pic ? t.w * n.pic.ratio : t.h - META_H
+    const dpr = window.devicePixelRatio || 1
+    const on = (v: number) => (snap && n?.asleep && k === 1 ? Math.round(v * z * dpr) / dpr : v * z)
+    const left = on(at.x + (t.w * (1 - k)) / 2)
+    const top = on(at.y + (h * (1 - k)) / 2)
+    return { x: cx + left, y: cy + top, w: on(at.x + (t.w * (1 + k)) / 2) - left, h: on(at.y + (h * (1 + k)) / 2) - top, r: 8 * z * k }
+  }
+
   // The outlines of the selected card and the one under the pointer. They are elements because
-  // the canvas is not anti-aliased: the browser draws their corners smooth at any zoom.
+  // they are drawn over the elements of a card too. The line starts one pixel inside the picture:
+  // two smooth corners that only touch let what is behind them through.
   private outline(el: HTMLElement, id: string | null) {
     const n = id ? this.nodes.get(id) : undefined
-    const t = id ? this.targets.get(id) : undefined
-    const on = !!n?.pic && !!t && n.placed && !this.next && this.gpu.has(id!)
+    const on = !!n?.placed && !this.next && (n.pic ? this.gpu.has(id!) : n.failed)
     el.toggleAttribute("data-on", on)
-    if (!on) return
-    const k = this.gpu.scaleOf(id!)
-    const w = t!.w * this.cam.z
-    const h = w * n!.pic!.ratio
-    const x = n!.x * this.cam.z + this.cam.x + (w * (1 - k)) / 2
-    const y = n!.y * this.cam.z + this.cam.y + (h * (1 - k)) / 2
-    el.style.transform = `translate(${x}px, ${y}px)`
-    el.style.width = `${w * k}px`
-    el.style.height = `${h * k}px`
-    el.style.borderRadius = `${(w * k * 8) / t!.w}px`
+    const f = on ? this.frameOf(id!) : null
+    if (!f) return
+    const px = 1 / (window.devicePixelRatio || 1)
+    el.style.transform = `translate(${f.x + px}px, ${f.y + px}px)`
+    el.style.width = `${f.w - 2 * px}px`
+    el.style.height = `${f.h - 2 * px}px`
+    el.style.borderRadius = `${Math.max(0, f.r - px)}px`
+  }
+
+  // Lines are a whole number of the screen's pixels: at 150%, 1 px would be one and a half.
+  private lineWidths() {
+    const dpr = window.devicePixelRatio || 1
+    const px = (v: number) => `${Math.max(1, Math.round(v * dpr)) / dpr}px`
+    this.viewport.style.setProperty("--dpr", String(dpr))
+    this.viewport.style.setProperty("--px", px(0.75))
+    this.viewport.style.setProperty("--line-hover", px(1.3))
+    this.viewport.style.setProperty("--line-selected", px(2))
   }
 
   private outlines() {
@@ -477,7 +513,7 @@ export class Surface {
       if (!t || !n.placed) continue
       Object.assign(n, { x: t.x, y: t.y, vx: 0, vy: 0, asleep: true })
       this.move(n)
-      this.gpu.place(id, t.x, t.y, t.w)
+      this.gpu.place(id, t.x, t.y, t.w, true)
     }
     this.apply(targets)
     const f = this.held
@@ -613,10 +649,18 @@ export class Surface {
   }
 
   private applyCam() {
-    const { x, y, z } = this.cam
+    const snap = !this.zoom && !this.fly
+    const dpr = window.devicePixelRatio || 1
+    const on = (v: number) => (snap ? Math.round(v * dpr) / dpr : v)
+    const { z } = this.cam
+    const x = on(this.cam.x)
+    const y = on(this.cam.y)
+    const again = snap !== this.view.snap || (snap && z !== this.view.z)
+    this.view = { x, y, z, snap }
+    if (again) for (const n of this.nodes.values()) if (!n.hidden && n.placed) this.move(n)
     this.world.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${z})`
     if (z !== this.scaledAt) this.counterScale()
-    this.gpu.camera(x, y, z)
+    this.gpu.camera(x, y, z, snap)
     this.cull()
     this.wake()
     this.checkHover()
@@ -915,7 +959,8 @@ export class Surface {
       this.cam.y = vh / 2 - cy * this.cam.z
       active = camMoved = true
     }
-    if (camMoved) this.applyCam()
+    // a flight that was cut short still has to come to rest on whole pixels
+    if (camMoved || this.view.snap !== (!this.zoom && !this.fly)) this.applyCam()
 
     let travelling = false
     for (const [id, n] of this.nodes) {
@@ -935,7 +980,7 @@ export class Surface {
         n.asleep = true
       } else active = travelling = true
       if (!n.hidden) this.move(n)
-      this.gpu.place(id, n.x, n.y, t.w)
+      this.gpu.place(id, n.x, n.y, t.w, n.asleep)
     }
 
     if (this.cullMore || (this.cullWaiting && !this.zoom && !this.fly)) {
