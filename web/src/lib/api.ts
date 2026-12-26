@@ -328,7 +328,7 @@ export type ModelsStatus = { at: "getting" | "stopped" | "reading"; done: number
 export type SetupStatus = { at: "setup"; done: number; total: number } | { at: "setup-stopped" }
 type Desktop = { up: Promise<void>; setup: SetupStatus | null; again: () => void }
 /** The window the app runs in, when that is not a browser (desktop/window.js). */
-export const desktop = (window as { __desktop?: Desktop }).__desktop
+export const desktop = (globalThis as { __desktop?: Desktop }).__desktop
 
 type Status = ModelsStatus | SetupStatus
 let models: Status | null = desktop?.setup ?? null
@@ -337,7 +337,8 @@ const tellModels = (m: Status) => {
   models = m
   modelSinks.forEach((sink) => sink(m))
 }
-window.addEventListener("desktop:setup", (e) => {
+if (desktop)
+  window.addEventListener("desktop:setup", (e) => {
   const m = (e as CustomEvent<SetupStatus | null>).detail
   if (m) tellModels(m)
 })
