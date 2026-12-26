@@ -62,3 +62,7 @@ Then open http://localhost:18888. Without `OTEL_EXPORTER_OTLP_ENDPOINT` nothing 
 ## Tests
 
 `bun test`
+
+## Licence
+
+[MIT](LICENSE)
