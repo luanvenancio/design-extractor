@@ -33,7 +33,7 @@ const server = Bun.serve({
   // a search right after the start waits for the models to load, though never for them to download
   idleTimeout: 120,
   fetch(req, srv) {
-    if (!mayAsk(req.headers, open)) return new Response("Forbidden", { status: 403 });
+    if (!mayAsk(req, open)) return new Response("Forbidden", { status: 403 });
     const { pathname } = new URL(req.url);
     if (pathname === "/ws") {
       if (srv.upgrade(req)) return undefined;
