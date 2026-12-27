@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "Design Extractor",
+  "description": "Save the page you are on to your Design Extractor library.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6TZLppGm9FF1kIb9RVMfmQnV+7gsDd/PhiwA8hzhqvMzElr/tTWtrF1s5JVb7JHnlcGaqip50qSPLUMUXyU7+S7pXSIMU47iRuMovdCKHrusgt+fyh/i/ZUlymxJUpuqDz977l4eBFmO0uCfS1qzmyp0tLDpQbvv/+4FPZO1Uck5HXeRg5ycuWHMcUMTxGHiWSSJWd0tjponQtXon6OVyS/5ww+soI96dwpWyDHaN7xeTsierAUWHDkgdxEznGZPzLTqLL3t7rUvfnQrTo6Unms2Ty2tVvlhA340WceRki+ODzrOtV/Turb7hKI2ffevjvTF/Yp1qwlrW1Os9mE3BQIDAQAB",
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "action": {
+    "default_title": "Save to Design Extractor",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      }
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ]
+}

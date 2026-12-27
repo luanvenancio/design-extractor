@@ -12,6 +12,10 @@ irm https://raw.githubusercontent.com/luanvenancio/design-extractor/master/deskt
 
 The window opens within a few seconds and finishes setting up (57 MB) while you use it. The same line updates it. It needs 64-bit Windows 10 or 11 and no administrator rights. More in [desktop/](desktop/README.md).
 
+## Save from the browser
+
+The [extension](extension/README.md) saves the page you are on with one click.
+
 ## Run it from the source
 
 You need [Bun](https://bun.sh), [Node.js](https://nodejs.org) (the browser is driven from it) and Edge, Chrome or Playwright's Chromium.
